@@ -36,6 +36,13 @@ fn main() {
 
 #[cfg(feature = "windows-manifest")]
 fn embed_resource() {
+    println!("cargo:rerun-if-env-changed=CHERT_DEV_SKIP_EXE_RESOURCES");
+    if std::env::var("PROFILE").as_deref() == Ok("debug")
+        && std::env::var("CHERT_DEV_SKIP_EXE_RESOURCES").as_deref() == Ok("1")
+    {
+        // The local Chert editor embeds this manifest through its final MSVC link.
+        return;
+    }
     let resource_dir = std::path::Path::new("resources/windows");
     let manifest = resource_dir.join("gpui.manifest.xml");
     let rc_file = resource_dir.join("gpui.rc");

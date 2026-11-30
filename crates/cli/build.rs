@@ -32,6 +32,11 @@ fn main() {
         println!("cargo:rerun-if-env-changed=RELEASE_CHANNEL");
         println!("cargo:rerun-if-env-changed=GITHUB_RUN_NUMBER");
 
-        windows_resources::compile(false).expect("failed to compile Windows resources");
+        println!("cargo:rerun-if-env-changed=CHERT_DEV_SKIP_EXE_RESOURCES");
+        if std::env::var("PROFILE").as_deref() != Ok("debug")
+            || std::env::var("CHERT_DEV_SKIP_EXE_RESOURCES").as_deref() != Ok("1")
+        {
+            windows_resources::compile(false).expect("failed to compile Windows resources");
+        }
     }
 }

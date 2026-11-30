@@ -208,7 +208,18 @@ fn main() {
 
         #[cfg(windows)]
         {
-            windows_resources::compile(false).expect("failed to compile Windows resources");
+            println!("cargo:rerun-if-env-changed=CHERT_DEV_SKIP_EXE_RESOURCES");
+            let skip_resources = std::env::var("PROFILE").as_deref() == Ok("debug")
+                && std::env::var("CHERT_DEV_SKIP_EXE_RESOURCES").as_deref() == Ok("1");
+            if skip_resources {
+                println!("cargo:warning=Building the local editor without Windows icon and version resources");
+                let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/../gpui/resources/windows/gpui.manifest.xml");
+                println!("cargo:rerun-if-changed={manifest}");
+                println!("cargo:rustc-link-arg-bin=zed=/MANIFEST:EMBED");
+                println!("cargo:rustc-link-arg-bin=zed=/MANIFESTINPUT:{manifest}");
+            } else {
+                windows_resources::compile(false).expect("failed to compile Windows resources");
+            }
         }
     }
 
