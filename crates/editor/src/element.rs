@@ -696,17 +696,12 @@ impl EditorElement {
         register_action(editor, window, Editor::context_menu_last);
         register_action(editor, window, Editor::display_cursor_names);
         register_action(editor, window, Editor::open_active_item_in_terminal);
-        register_action(editor, window, Editor::spawn_nearest_task);
         register_action(editor, window, Editor::open_selections_in_multibuffer);
         register_action(editor, window, Editor::toggle_bookmark);
         register_action(editor, window, Editor::toggle_bookmark_with_label);
         register_action(editor, window, Editor::edit_bookmark);
         register_action(editor, window, Editor::go_to_next_bookmark);
         register_action(editor, window, Editor::go_to_previous_bookmark);
-        register_action(editor, window, Editor::toggle_breakpoint);
-        register_action(editor, window, Editor::edit_log_breakpoint);
-        register_action(editor, window, Editor::enable_breakpoint);
-        register_action(editor, window, Editor::disable_breakpoint);
         register_action(editor, window, Editor::toggle_read_only);
         register_action(editor, window, Editor::reload_file);
 
@@ -6207,9 +6202,19 @@ impl EditorElement {
                                 cx.theme().colors().scrollbar_thumb_background
                             }
                         };
+                        let cross_axis = axis.invert();
+                        let track_size = thumb_bounds.size.along(cross_axis);
+                        let grip_size = track_size.min(px(6.));
+                        let grip_origin = thumb_bounds.origin.apply_along(cross_axis, |origin| {
+                            origin + (track_size - grip_size) / 2.
+                        });
+                        let grip_bounds = Bounds::new(
+                            grip_origin,
+                            thumb_bounds.size.apply_along(cross_axis, |_| grip_size),
+                        );
                         window.paint_quad(quad(
-                            thumb_bounds,
-                            Corners::default(),
+                            grip_bounds,
+                            Corners::all(px(3.)),
                             scrollbar_thumb_color,
                             scrollbar_edges,
                             cx.theme().colors().scrollbar_thumb_border,
@@ -7126,7 +7131,7 @@ pub fn render_breadcrumb_text(
 ) -> gpui::AnyElement {
     const MAX_SEGMENTS: usize = 12;
 
-    let element = h_flex().flex_grow_1().text_ui(cx);
+    let element = h_flex().flex_grow_1().text_ui(cx).text_size(px(12.));
 
     let prefix_end_ix = cmp::min(segments.len(), MAX_SEGMENTS / 2);
     let suffix_start_ix = cmp::max(
@@ -7153,6 +7158,7 @@ pub fn render_breadcrumb_text(
             text_style.font_weight = font.weight;
         }
         text_style.color = Color::Muted.color(cx);
+        text_style.font_size = px(12.).into();
 
         if index == 0
             && !workspace::TabBarSettings::get_global(cx).show
@@ -7212,7 +7218,7 @@ pub fn render_breadcrumb_text(
                                     h_flex()
                                         .gap_1()
                                         .justify_between()
-                                        .child(Label::new("Show Symbol Outline"))
+                                        .child(Label::new("打开符号大纲"))
                                         .child(ui::KeyBinding::for_action_in(
                                             &zed_actions::outline::ToggleOutline,
                                             &focus_handle,
@@ -7227,7 +7233,7 @@ pub fn render_breadcrumb_text(
                                             .pt_1()
                                             .border_t_1()
                                             .border_color(cx.theme().colors().border_variant)
-                                            .child(Label::new("Right-Click to Copy Path")),
+                                            .child(Label::new("右键复制路径")),
                                     )
                                 })
                                 .into_any_element()

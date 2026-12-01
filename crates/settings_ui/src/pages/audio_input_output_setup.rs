@@ -8,7 +8,7 @@ use util::ResultExt;
 
 use crate::{SettingField, SettingsFieldMetadata, SettingsUiFile, update_settings_file};
 
-pub(crate) const SYSTEM_DEFAULT: &str = "System Default";
+pub(crate) const SYSTEM_DEFAULT: &str = "系统默认";
 
 pub(crate) fn get_current_device(
     current_id: Option<&DeviceId>,
@@ -90,6 +90,7 @@ where
         menu,
     )
     .style(DropdownStyle::Outlined)
+    .trigger_height(gpui::px(40.)).trigger_icon(ui::IconName::ChevronDown)
     .full_width(true)
     .when_some(aria_label, |this, label| this.aria_label(label))
     .when_some(aria_description, |this, description| {

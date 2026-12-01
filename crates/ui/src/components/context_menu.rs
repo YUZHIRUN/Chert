@@ -294,6 +294,7 @@ pub struct ContextMenu {
     rebuild_parent_on_confirm: bool,
     fixed_width: Option<DefiniteLength>,
     spacing: ListItemSpacing,
+    form_options: bool,
     main_menu: Option<Entity<ContextMenu>>,
     main_menu_observed_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     // Docs aide-related fields
@@ -430,6 +431,7 @@ impl ContextMenu {
                     rebuild_parent_on_confirm: false,
                     fixed_width: None,
                     spacing: ListItemSpacing::default(),
+                form_options: false,
                     main_menu: None,
                     main_menu_observed_bounds: Rc::new(Cell::new(None)),
                     documentation_aside: None,
@@ -473,6 +475,7 @@ impl ContextMenu {
                 rebuild_parent_on_confirm: self.rebuild_parent_on_confirm,
                 fixed_width: None,
                 spacing: self.spacing,
+                form_options: self.form_options,
                 main_menu: self.main_menu.clone(),
                 main_menu_observed_bounds: Rc::new(Cell::new(None)),
                 documentation_aside: None,
@@ -524,6 +527,7 @@ impl ContextMenu {
         self.rebuild_parent_on_confirm = new_menu.rebuild_parent_on_confirm;
         self.fixed_width = new_menu.fixed_width;
         self.spacing = new_menu.spacing;
+        self.form_options = new_menu.form_options;
         self.documentation_aside = None;
         self.aside_trigger_bounds.borrow_mut().clear();
         self.content_focus_handle = new_menu.content_focus_handle;
@@ -1005,6 +1009,11 @@ impl ContextMenu {
             .unwrap_or_else(|| self.focus_handle.clone())
     }
 
+    pub fn form_options(mut self) -> Self {
+        self.form_options = true;
+        self
+    }
+
     pub fn fixed_width(mut self, width: DefiniteLength) -> Self {
         self.fixed_width = Some(width);
         self
@@ -1444,6 +1453,7 @@ impl ContextMenu {
                 rebuild_parent_on_confirm: false,
                 fixed_width: None,
                 spacing: ListItemSpacing::default(),
+                form_options: false,
                 documentation_aside: None,
                 aside_trigger_bounds: Rc::new(RefCell::new(HashMap::default())),
                 main_menu: Some(parent_entity),
@@ -1805,6 +1815,8 @@ impl ContextMenu {
                 ListItem::new(ix)
                     .inset(true)
                     .spacing(self.spacing)
+                    .height(px(32.))
+                    .rounded()
                     .disabled(disabled)
                     .aria_role(Role::MenuItem)
                     .when(is_active_descendant, |item| item.aria_active_descendant())
@@ -1850,7 +1862,7 @@ impl ContextMenu {
                                             ),
                                         )
                                     })
-                                    .child(Label::new(label.clone()).color(if disabled {
+                                    .child(Label::new(label.clone()).size(LabelSize::Custom(rems_from_px(12_f32))).color(if disabled {
                                         Color::Disabled
                                     } else {
                                         Color::Default
@@ -2008,7 +2020,7 @@ impl ContextMenu {
                         )
                     },
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(Label::new(label.clone()).size(LabelSize::Custom(rems_from_px(12_f32))).color(label_color).truncate())
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(
                         Icon::from_path(custom_path.clone())
@@ -2030,7 +2042,7 @@ impl ContextMenu {
                         )
                     },
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(Label::new(label.clone()).size(LabelSize::Custom(rems_from_px(12_f32))).color(label_color).truncate())
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(
                         Icon::from_external_svg(custom_icon_svg.clone())
@@ -2046,13 +2058,14 @@ impl ContextMenu {
                     *icon_position == IconPosition::Start && toggle.is_none(),
                     |flex| flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color)),
                 )
-                .child(Label::new(label.clone()).color(label_color).truncate())
+                .child(Label::new(label.clone()).size(LabelSize::Custom(rems_from_px(12_f32))).color(label_color).truncate())
                 .when(*icon_position == IconPosition::End, |flex| {
                     flex.child(Icon::new(*icon_name).size(*icon_size).color(icon_color))
                 })
                 .into_any_element()
         } else {
             Label::new(label.clone())
+                .size(LabelSize::Custom(rems_from_px(12_f32)))
                 .color(label_color)
                 .truncate()
                 .into_any_element()
@@ -2095,6 +2108,8 @@ impl ContextMenu {
                     .group_name("label_container")
                     .inset(true)
                     .spacing(self.spacing)
+                    .height(if self.form_options { px(36.) } else { px(32.) })
+                    .rounded()
                     .disabled(*disabled)
                     .aria_role(if toggle.is_some() {
                         Role::MenuItemCheckBox
@@ -2207,7 +2222,7 @@ impl ContextMenu {
 
                                 div()
                                     .ml_4()
-                                    .child(binding.disabled(*disabled))
+                                    .child(binding.size(rems_from_px(11_f32)).disabled(*disabled))
                                     .when(*disabled && documentation_aside.is_some(), |parent| {
                                         parent.invisible()
                                     })
@@ -2348,6 +2363,7 @@ impl ContextMenu {
             rebuild_parent_on_confirm: false,
             fixed_width: None,
             spacing: ListItemSpacing::default(),
+                form_options: false,
             main_menu: None,
             main_menu_observed_bounds: Rc::new(Cell::new(None)),
             documentation_aside: None,
@@ -2441,6 +2457,7 @@ impl Render for ContextMenu {
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)
                 .elevation_2(cx)
+                .rounded(if self.form_options { px(10.) } else { px(8.) })
                 .flex()
                 .flex_row()
                 .flex_shrink_0()
@@ -2448,7 +2465,8 @@ impl Render for ContextMenu {
                     v_flex()
                         .id("context-menu")
                         .role(Role::Menu)
-                        .max_h(vh(0.75, window))
+                        .max_h(if self.form_options { (window.viewport_size().height * 0.42).min(px(320.)).into() } else { vh(0.75, window) })
+                        .when(self.form_options, |list| list.p(px(6.)))
                         .flex_shrink_0()
                         .child(menu_bounds_measure)
                         .when_some(self.fixed_width, |this, width| {
@@ -2540,7 +2558,7 @@ impl Render for ContextMenu {
                             if only_embedded_views {
                                 this.children(items)
                             } else {
-                                this.child(List::new().children(items))
+                                this.child(div().p(rems_from_px(5_f32)).child(List::new().children(items)))
                             }
                         }),
                 )

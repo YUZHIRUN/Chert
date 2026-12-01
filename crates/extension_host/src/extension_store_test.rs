@@ -560,11 +560,11 @@ async fn test_extension_store(cx: &mut TestAppContext) {
         assert_eq!(
             theme_registry.list_names(),
             [
+                theme::DEFAULT_DARK_THEME,
                 "Monokai Dark",
                 "Monokai Light",
                 "Monokai Pro Dark",
                 "Monokai Pro Light",
-                "One Dark",
             ]
         );
     });
@@ -655,12 +655,12 @@ async fn test_extension_store(cx: &mut TestAppContext) {
         assert_eq!(
             theme_registry.list_names(),
             [
+                theme::DEFAULT_DARK_THEME,
                 "Gruvbox",
                 "Monokai Dark",
                 "Monokai Light",
                 "Monokai Pro Dark",
                 "Monokai Pro Light",
-                "One Dark",
             ]
         );
     });
@@ -720,12 +720,12 @@ async fn test_extension_store(cx: &mut TestAppContext) {
         assert_eq!(
             theme_registry.list_names(),
             [
+                theme::DEFAULT_DARK_THEME,
                 "Gruvbox",
                 "Monokai Dark",
                 "Monokai Light",
                 "Monokai Pro Dark",
                 "Monokai Pro Light",
-                "One Dark",
             ]
         );
 

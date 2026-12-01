@@ -71,7 +71,7 @@ use zed_actions::preview::{
     markdown::OpenPreview as OpenMarkdownPreview, svg::OpenPreview as OpenSvgPreview,
 };
 
-pub const MAX_TAB_TITLE_LEN: usize = 24;
+pub const MAX_TAB_TITLE_LEN: usize = 36;
 
 impl FollowableItem for Editor {
     fn remote_id(&self) -> Option<ViewId> {
@@ -827,11 +827,17 @@ impl Item for Editor {
                     )
                 })
                 .single_line()
+                .size(LabelSize::Custom(rems_from_px(12_f32)))
+                .weight(if params.selected {
+                    gpui::FontWeight::SEMIBOLD
+                } else {
+                    gpui::FontWeight::MEDIUM
+                })
                 .color(label_color)
                 .when(params.truncate_title_middle, |this| {
                     this.truncate_middle().flex_1()
                 })
-                .when(params.preview, |this| this.italic())
+
                 .when(was_deleted, |this| this.strikethrough()),
             )
             .when_some(description, |this, description| {

@@ -168,7 +168,7 @@ impl SkillCreatorPage {
 
         let name_editor = cx.new(|cx| {
             InputField::new(window, cx, "my-new-skill")
-                .label("Name")
+                .label("名称")
                 .tab_index(NAME_FIELD_TAB_INDEX)
                 .tab_stop(true)
         });
@@ -179,9 +179,9 @@ impl SkillCreatorPage {
             InputField::new(
                 window,
                 cx,
-                "e.g., Fill the PR description following this template.",
+                "例如，按模板填写合并请求的说明。",
             )
-            .label("Description")
+            .label("说明")
             .tab_index(DESCRIPTION_FIELD_TAB_INDEX)
             .tab_stop(true)
         });
@@ -193,7 +193,7 @@ impl SkillCreatorPage {
                 buffer
             });
             let mut editor = Editor::for_buffer(buffer, None, window, cx);
-            editor.set_placeholder_text("Add skill content…", window, cx);
+            editor.set_placeholder_text("输入技能内容…", window, cx);
             editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
             editor.set_show_gutter(false, cx);
             editor.set_show_wrap_guides(false, cx);
@@ -397,7 +397,7 @@ impl SkillCreatorPage {
     fn recompute_body_error(&mut self, cx: &App) {
         let body = self.current_body(cx);
         self.body_error = if body.trim().is_empty() {
-            Some("Body is required.")
+            Some("请输入技能正文。")
         } else {
             None
         };
@@ -443,7 +443,7 @@ impl SkillCreatorPage {
             Ok(imported) => self.apply_imported_skill(imported, window, cx),
             Err(err) => {
                 self.save_error = Some(SharedString::from(format!(
-                    "Couldn't read shared skill: {err}"
+                    "无法读取共享技能。{err}"
                 )));
                 cx.notify();
             }
@@ -704,20 +704,19 @@ impl SkillCreatorPage {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(Label::new("Import from URL"))
-                    .child(Label::new("(optional)").color(Color::Muted)),
+                    .child(Label::new("从链接导入"))
+                    .child(Label::new("（可选）").color(Color::Muted)),
             )
             .child(self.url_editor.clone())
             .child(match &self.url_import_status {
                 UrlImportStatus::Idle => Label::new(
-                    "Paste a GitHub .md URL to fetch it and fill out the form. \
-                     For private files, Zed retries using GITHUB_TOKEN, if set.",
+                    "粘贴 GitHub 上的 Markdown 文件链接即可导入。对于私有文件，Chert 会尝试使用已配置的 GITHUB_TOKEN。",
                 )
                 .size(LabelSize::Small)
                 .color(Color::Muted)
                 .into_any_element(),
                 UrlImportStatus::Fetching => {
-                    LoadingLabel::new("Fetching and parsing…").into_any_element()
+                    LoadingLabel::new("正在获取并解析…").into_any_element()
                 }
                 UrlImportStatus::Error(error) => h_flex()
                     .gap_1()
@@ -744,7 +743,7 @@ impl SkillCreatorPage {
             .child(
                 v_flex()
                     .gap_2()
-                    .child(Label::new("Front-matter"))
+                    .child(Label::new("文件头信息"))
                     .child(self.name_editor.clone())
                     .child(self.description_editor.clone()),
             )
@@ -755,7 +754,7 @@ impl SkillCreatorPage {
                     .flex_grow_1()
                     .flex_shrink_0()
                     .gap_2()
-                    .child(Label::new("Skill Content"))
+                    .child(Label::new("技能内容"))
                     .child(self.render_body_field(window, cx))
                     .when_some(self.body_error, |this, error| {
                         this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
@@ -768,9 +767,9 @@ impl SkillCreatorPage {
 
         SwitchField::new(
             "disable-model-invocation",
-            Some("Disable model invocation"),
+            Some("禁止模型主动调用"),
             Some(
-                "Hide this skill from the model's catalog. It can still be invoked via slash command."
+                "对模型隐藏此技能。仍可通过斜杠命令调用。"
                     .into(),
             ),
             toggle_state,
@@ -836,7 +835,7 @@ impl SkillCreatorPage {
 
     fn render_footer(&self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let saving = self.saving;
-        let main_action = if saving { "Saving…" } else { "Save Skill" };
+        let main_action = if saving { "Saving…" } else { "保存技能" };
 
         v_flex()
             .w_full()
@@ -988,12 +987,12 @@ async fn fetch_imported_skill_from_url_with_github_token(
 
     if body.len() > MAX_SKILL_FILE_SIZE {
         anyhow::bail!(
-            "SKILL.md file exceeds maximum size of {}KB",
+            "SKILL.md 超过 {} KB 的大小限制。",
             MAX_SKILL_FILE_SIZE / 1024
         );
     }
 
-    let content = String::from_utf8(body).context("GitHub response was not valid UTF-8")?;
+    let content = String::from_utf8(body).context("GitHub 返回的内容不是有效的 UTF-8 文本。")?;
     parse_imported_skill(&content, raw_url.as_str())
 }
 
@@ -1023,12 +1022,12 @@ async fn fetch_skill_url(
     let mut response = http_client
         .send(request)
         .await
-        .with_context(|| format!("failed to fetch {raw_url}"))?;
+        .with_context(|| format!("无法获取 {raw_url}"))?;
 
     let status = response.status();
     if github_token.is_some() && status.is_redirection() {
         anyhow::bail!(
-            "GitHub returned an unexpected redirect ({}) for the authenticated request to {raw_url}",
+            "向 {raw_url} 发出的已验证请求收到了意外重定向（{}）",
             status.as_u16()
         );
     }
@@ -1038,18 +1037,18 @@ async fn fetch_skill_url(
         .take(MAX_SKILL_FILE_SIZE as u64 + 1)
         .read_to_end(&mut body)
         .await
-        .context("failed to read response body")?;
+        .context("无法读取响应内容")?;
 
     Ok((status, body))
 }
 
 fn github_fetch_error(status: StatusCode, body: &[u8]) -> anyhow::Error {
     let mut message = if status == StatusCode::NOT_FOUND {
-        "GitHub returned 404 while fetching the skill; no repository exists at this URL, or it is private"
+        "GitHub 返回 404。仓库不存在或未公开。"
             .to_string()
     } else {
         format!(
-            "GitHub returned {} while fetching the skill",
+            "获取技能时 GitHub 返回 {}",
             status.as_u16()
         )
     };
@@ -1068,17 +1067,17 @@ pub(crate) fn is_supported_skill_url(input: &str) -> bool {
 }
 
 fn github_raw_url(input: &str) -> Result<String> {
-    let url = Url::parse(input.trim()).context("Enter a valid GitHub URL")?;
+    let url = Url::parse(input.trim()).context("请输入有效的 GitHub 链接")?;
     if url.scheme() != "https" {
         anyhow::bail!("GitHub skill URLs must use https://");
     }
 
     let host = url
         .host_str()
-        .ok_or_else(|| anyhow!("Enter a valid GitHub URL"))?;
+        .ok_or_else(|| anyhow!("请输入有效的 GitHub 链接"))?;
     let path_segments = url
         .path_segments()
-        .ok_or_else(|| anyhow!("Enter a valid GitHub URL"))?
+        .ok_or_else(|| anyhow!("请输入有效的 GitHub 链接"))?
         .collect::<Vec<_>>();
 
     match host {
@@ -1087,17 +1086,17 @@ fn github_raw_url(input: &str) -> Result<String> {
             ensure_markdown_path(&path_segments)?;
             Ok(url.into())
         }
-        _ => anyhow::bail!("Paste a GitHub .md URL"),
+        _ => anyhow::bail!("粘贴 GitHub 上的 Markdown 文件链接"),
     }
 }
 
 fn github_blob_raw_url(path_segments: &[&str]) -> Result<String> {
     let [owner, repo, kind, reference, file_path @ ..] = path_segments else {
-        anyhow::bail!("Paste a GitHub blob URL that points to a .md file");
+        anyhow::bail!("请粘贴 GitHub 文件页面中指向 .md 文件的链接");
     };
 
     if *kind != "blob" {
-        anyhow::bail!("Paste a GitHub blob URL that points to a .md file");
+        anyhow::bail!("请粘贴 GitHub 文件页面中指向 .md 文件的链接");
     }
 
     ensure_markdown_path(file_path)?;
@@ -1109,11 +1108,11 @@ fn github_blob_raw_url(path_segments: &[&str]) -> Result<String> {
 
 fn ensure_markdown_path(path_segments: &[&str]) -> Result<()> {
     let Some(file_name) = path_segments.last() else {
-        anyhow::bail!("Paste a GitHub .md URL");
+        anyhow::bail!("粘贴 GitHub 上的 Markdown 文件链接");
     };
 
     if !file_name.to_ascii_lowercase().ends_with(".md") {
-        anyhow::bail!("Paste a GitHub URL that points to a .md file");
+        anyhow::bail!("请粘贴指向 .md 文件的 GitHub 链接");
     }
 
     Ok(())
@@ -1206,7 +1205,7 @@ async fn write_skill_to_disk(
         Err(err) => {
             return Err(err).with_context(|| {
                 format!(
-                    "failed to check whether {} already exists",
+                    "无法检查 {} 是否已存在",
                     skill_dir.display()
                 )
             });
@@ -1217,11 +1216,11 @@ async fn write_skill_to_disk(
 
     fs.create_dir(&skill_dir)
         .await
-        .with_context(|| format!("failed to create skill directory {}", skill_dir.display()))?;
+        .with_context(|| format!("无法创建技能目录 {}", skill_dir.display()))?;
     let skill_file_path = skill_dir.join(SKILL_FILE_NAME);
     fs.write(&skill_file_path, content.as_bytes())
         .await
-        .with_context(|| format!("failed to write {}", skill_file_path.display()))?;
+        .with_context(|| format!("无法写入 {}", skill_file_path.display()))?;
 
     Ok(skill_file_path)
 }
@@ -1243,11 +1242,11 @@ async fn write_skill_to_worktree(
     let Some(host_check) = project.read_with(cx, |project, cx| {
         project.host_path_is_dir(&skill_dir_abs_path, cx)
     }) else {
-        anyhow::bail!("You can't create skills in a project someone shared with you.");
+        anyhow::bail!("不能在他人共享给你的工程中创建技能。");
     };
     let existing_is_dir = host_check.await.with_context(|| {
         format!(
-            "failed to check whether {} already exists",
+            "无法检查 {} 是否已存在",
             skill_dir_abs_path.display()
         )
     })?;
@@ -1268,7 +1267,7 @@ async fn write_skill_to_worktree(
             )
         })
         .await
-        .with_context(|| format!("failed to write {}", skill_file_abs_path.display()))?;
+        .with_context(|| format!("无法写入 {}", skill_file_abs_path.display()))?;
 
     Ok(skill_file_abs_path)
 }
@@ -1280,14 +1279,13 @@ fn existing_skill_path_error(
 ) -> anyhow::Error {
     if is_dir {
         anyhow!(
-            "A skill named \"{name}\" already exists at {}. Pick a different name.",
+            "已有名为“{name}”的技能位于 {}。请使用其他名称。",
             skill_dir.display()
         )
     } else {
         // Without this check, creating the directory fails with a vague "File exists" error.
         anyhow!(
-            "A file (not a skill directory) already exists at {}. \
-             Delete it or pick a different skill name.",
+            "路径 {} 已被同名文件占用。请删除该文件或换一个技能名称。",
             skill_dir.display()
         )
     }
@@ -1305,7 +1303,7 @@ fn format_skill_file(
         disable_model_invocation,
     };
     let frontmatter = serde_yaml_ng::to_string(&metadata)
-        .context("failed to serialize skill frontmatter as YAML")?;
+        .context("无法将技能文件头转换为 YAML")?;
 
     let mut content = String::with_capacity(frontmatter.len() + body.len() + 16);
     content.push_str("---\n");
@@ -1699,7 +1697,7 @@ mod tests {
             "error should report the skill size limit, got: {message}"
         );
         assert!(
-            !message.contains("failed to read response body"),
+            !message.contains("无法读取响应内容"),
             "reader should not be polled past the limit, got: {message}"
         );
     }

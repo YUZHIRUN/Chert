@@ -13204,7 +13204,7 @@ async fn test_delete_prompt_escapes_markdown_in_file_name(cx: &mut gpui::TestApp
 
     assert_eq!(
         message,
-        "Are you sure you want to permanently delete `__somefile__`?"
+        "确定要永久删除 `__somefile__` 吗？"
     );
 }
 

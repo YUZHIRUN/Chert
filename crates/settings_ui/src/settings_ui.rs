@@ -9,7 +9,7 @@ use editor::{Editor, EditorEvent};
 use futures::{StreamExt, channel::mpsc};
 use fuzzy::StringMatchCandidate;
 use gpui::{
-    Action, App, AsyncApp, AvailableSpace, ClipboardItem, DEFAULT_ADDITIONAL_WINDOW_SIZE, Div,
+    Action, App, AsyncApp, AvailableSpace, ClipboardItem, Div,
     Entity, FocusHandle, Focusable, Global, KeyContext, ListState, ReadGlobal as _, Role,
     ScrollHandle, Stateful, Subscription, Task, TitlebarOptions, UniformListScrollHandle,
     WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, container_query, div,
@@ -55,7 +55,7 @@ use zed_actions::{
 
 use crate::components::{
     EnumVariantDropdown, NumberField, NumberFieldMode, NumberFieldType, SettingsInputField,
-    SettingsSectionHeader, font_picker, icon_theme_picker, render_ollama_model_picker,
+    SettingsSectionHeader, font_picker, icon_theme_label, icon_theme_picker, render_ollama_model_picker,
     text_field_a11y_state, theme_picker,
 };
 use crate::pages::{
@@ -488,20 +488,6 @@ pub fn init(cx: &mut App) {
                 let window_handle = window.window_handle().downcast::<MultiWorkspace>();
                 open_settings_editor(None, None, window_handle, cx);
             })
-            .register_action(|workspace, _: &OpenProjectSettings, window, cx| {
-                let window_handle = window.window_handle().downcast::<MultiWorkspace>();
-                let target_worktree_id = workspace
-                    .project()
-                    .read(cx)
-                    .visible_worktrees(cx)
-                    .find_map(|tree| {
-                        tree.read(cx)
-                            .root_entry()?
-                            .is_dir()
-                            .then_some(tree.read(cx).id())
-                    });
-                open_settings_editor(None, target_worktree_id, window_handle, cx);
-            })
             .register_action(
                 |_, _: &zed_actions::assistant::OpenSkillCreator, window, cx| {
                     let window_handle = window.window_handle().downcast::<MultiWorkspace>();
@@ -531,18 +517,7 @@ fn init_renderers(cx: &mut App) {
                     settings_window,
                     item,
                     settings_file,
-                    Button::new("open-in-settings-file", "Edit in settings.json")
-                        .style(ButtonStyle::Outlined)
-                        .size(ButtonSize::Medium)
-                        .tab_index(0_isize)
-                        .tooltip(Tooltip::for_action_title_in(
-                            "Edit in settings.json",
-                            &OpenCurrentFile,
-                            &settings_window.focus_handle,
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_current_settings_file(window, cx);
-                        }))
+                    Label::new("此项暂不支持图形编辑").color(Color::Muted)
                         .into_any_element(),
                     sub_field,
                     cx,
@@ -761,7 +736,7 @@ fn open_settings_editor_to_page(
             .iter()
             .position(|entry| entry.is_root && entry.title.eq_ignore_ascii_case(&page))
         else {
-            log::error!("settings page not found: {page}");
+            log::error!("未找到设置页：{page}");
             return;
         };
 
@@ -789,7 +764,7 @@ fn open_settings_editor_at_target(
         cx: &mut Context<SettingsWindow>,
     ) {
         if path.starts_with("languages.$(language)") {
-            log::error!("language-specific settings links are not currently supported");
+            log::error!("暂不支持特定语言的设置链接");
             return;
         }
 
@@ -874,15 +849,15 @@ fn open_settings_editor_with(
 
     // We have to defer this to get the workspace off the stack.
     cx.defer(move |cx| {
-        let current_rem_size: f32 = theme_settings::ThemeSettings::get_global(cx)
-            .ui_font_size(cx)
-            .into();
-
-        let default_bounds = DEFAULT_ADDITIONAL_WINDOW_SIZE;
-        let default_rem_size = 16.0;
-        let scale_factor = current_rem_size / default_rem_size;
-        let scaled_bounds: gpui::Size<Pixels> = default_bounds.map(|axis| axis * scale_factor);
-        let display_id = cx.active_display().map(|display| display.id());
+        let display = cx.active_display();
+        let display_id = display.as_ref().map(|display| display.id());
+        let preferred = gpui::size(px(960.), px(680.));
+        let available = display.as_ref().map(|display| display.visible_bounds().size)
+            .unwrap_or(preferred);
+        let bounds = gpui::size(
+            preferred.width.min((available.width - px(48.)).max(px(1.))),
+            preferred.height.min((available.height - px(48.)).max(px(1.))),
+        );
 
         let app_id = ReleaseChannel::global(cx).app_id();
         let window_decorations = match std::env::var("ZED_WINDOW_DECORATIONS") {
@@ -897,7 +872,7 @@ fn open_settings_editor_with(
         cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Zed — Settings".into()),
+                    title: Some("Chert 设置".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(12.0), px(12.0))),
                 }),
@@ -913,10 +888,10 @@ fn open_settings_editor_with(
                     // otherwise, the space used to display the actual content
                     // gets so small that certain sections grow too tall due
                     // to intense text wrapping.
-                    width: SIDEBAR_WIDTH + CONTENT_MIN_WIDTH,
-                    height: px(240.0),
+                    width: (SIDEBAR_WIDTH + CONTENT_MIN_WIDTH).min(bounds.width),
+                    height: px(360.).min(bounds.height),
                 }),
-                window_bounds: Some(WindowBounds::centered(display_id, scaled_bounds, cx)),
+                window_bounds: Some(WindowBounds::centered(display_id, bounds, cx)),
                 display_id,
                 ..Default::default()
             },
@@ -1000,23 +975,31 @@ pub struct SettingsWindow {
     pub(crate) last_copied_skill_directory_path: Option<PathBuf>,
     /// State for the active "add OpenAI/Anthropic-compatible provider" form sub-page, if open.
     pub(crate) llm_provider_form: Option<LlmProviderForm>,
-    /// Stable focus handle for the LLM "Add Provider" button, so it can show a
+    /// Stable focus handle for the LLM "添加服务" button, so it can show a
     /// focus ring when the page auto-focuses it on open (which happens via mouse,
     /// where `focus_visible` styling would otherwise be suppressed).
     pub(crate) llm_provider_add_focus_handle: FocusHandle,
     /// State for the active "add/edit custom MCP server" form sub-page, if open.
     pub(crate) mcp_server_form: Option<McpServerForm>,
-    /// Stable focus handle for the MCP "Add Server" button, so it can show a
+    /// Stable focus handle for the MCP "添加服务器" button, so it can show a
     /// focus ring when the page auto-focuses it on open (which happens via mouse,
     /// where `focus_visible` styling would otherwise be suppressed).
     pub(crate) mcp_add_server_focus_handle: FocusHandle,
     /// State for the active "add/edit custom external agent" form sub-page, if open.
     pub(crate) custom_agent_form: Option<CustomAgentForm>,
-    /// Stable focus handle for the external agents "Add Agent" button, so it can
+    /// Stable focus handle for the external agents "添加助手" button, so it can
     /// show a focus ring when the page auto-focuses it on open (which happens via
     /// mouse, where `focus_visible` styling would otherwise be suppressed).
     pub(crate) external_agent_add_focus_handle: FocusHandle,
     skill_creator_page: Option<(Entity<pages::SkillCreatorPage>, Subscription)>,
+}
+
+fn settings_word_matches(word: &str, query: &str) -> bool {
+    if query.is_ascii() {
+        word.starts_with(query)
+    } else {
+        word.contains(query)
+    }
 }
 
 struct SearchDocument {
@@ -1157,9 +1140,9 @@ impl SettingsPageItem {
                 let field_renderer =
                     renderers.get(&AnySettingField::type_id(setting_item.field.as_ref()));
                 let field_renderer_or_warning =
-                    field_renderer.ok_or("NO RENDERER").and_then(|renderer| {
+                    field_renderer.ok_or("无可用控件").and_then(|renderer| {
                         if cfg!(debug_assertions) && !found {
-                            Err("NO DEFAULT")
+                            Err("无默认值")
                         } else {
                             Ok(renderer)
                         }
@@ -1247,9 +1230,9 @@ impl SettingsPageItem {
                         .child(
                             Button::new(
                                 ("sub-page".into(), sub_page_link.title.clone()),
-                                "Configure",
+                                "配置",
                             )
-                            .aria_label(format!("Configure {}", sub_page_link.title))
+                            .aria_label(format!("配置{}", sub_page_link.title))
                             .tab_index(0_isize)
                             .end_icon(
                                 Icon::new(IconName::ChevronRight)
@@ -1429,25 +1412,33 @@ fn render_settings_item_layout(
     h_flex()
         .id(title)
         .min_w_0()
+        .min_h(px(42.))
+        .gap(px(12.))
         .justify_between()
+        .py(px(8.))
         .child(
             v_flex()
                 .relative()
                 .w_full()
                 .max_w_2_3()
                 .min_w_0()
+                .gap(px(4.))
                 .child(
                     h_flex()
                         .w_full()
                         .gap_1()
-                        .child(Label::new(SharedString::new_static(title)))
+                        .child(
+                            Label::new(SharedString::new_static(title))
+                                .size(LabelSize::Custom(rems_from_px(13_f32)))
+                                .weight(gpui::FontWeight::SEMIBOLD),
+                        )
                         .when_some(reset_fn, |this, reset_to_default| {
                             this.child(
                                 IconButton::new("reset-to-default-btn", IconName::Undo)
                                     .icon_color(Color::Muted)
                                     .icon_size(IconSize::Small)
-                                    .aria_label("Reset to Default")
-                                    .tooltip(Tooltip::text("Reset to Default"))
+                                    .aria_label("恢复默认值")
+                                    .tooltip(Tooltip::text("恢复默认值"))
                                     .on_click(move |_, window, cx| {
                                         reset_to_default(window, cx);
                                     }),
@@ -1455,7 +1446,7 @@ fn render_settings_item_layout(
                         })
                         .when_some(modified_in, |this, modified_in| {
                             this.child(
-                                Label::new(format!("\u{2014}  Modified in {modified_in}"))
+                                Label::new(format!("已在 {modified_in} 修改"))
                                     .color(Color::Muted)
                                     .size(LabelSize::Small),
                             )
@@ -1463,7 +1454,7 @@ fn render_settings_item_layout(
                 )
                 .child(
                     Label::new(SharedString::new_static(description))
-                        .size(LabelSize::Small)
+                        .size(LabelSize::Custom(rems_from_px(12_f32)))
                         .color(Color::Muted)
                         .render_code_spans(),
                 ),
@@ -1519,9 +1510,9 @@ fn render_settings_item(
                     )
                     .tooltip(|_, cx| {
                         Tooltip::with_meta(
-                            "Overridden by Organization",
+                            "由组织管理",
                             None,
-                            "Contact your organization admins to adjust this setting.",
+                            "请联系组织管理员调整此设置。",
                             cx,
                         )
                     }),
@@ -1578,8 +1569,8 @@ fn render_settings_item_link(
                 .icon_color(link_icon_color)
                 .icon_size(IconSize::Small)
                 .shape(IconButtonShape::Square)
-                .aria_label("Copy Link")
-                .tooltip(Tooltip::text("Copy Link"))
+                .aria_label("复制设置链接")
+                .tooltip(Tooltip::text("复制设置链接"))
                 .when_some(json_path, |this, path| {
                     this.on_click(cx.listener(move |this, _, _, cx| {
                         let link = format!("zed://settings/{}", path);
@@ -1722,7 +1713,7 @@ fn all_language_names(cx: &App) -> Vec<SharedString> {
         .languages
         .language_names()
         .into_iter()
-        .filter(|name| name.as_ref() != "Zed Keybind Context")
+        .filter(|name| name.as_ref() != "键位上下文")
         .map(Into::into)
         .collect()
 }
@@ -1802,7 +1793,7 @@ impl SettingsWindow {
         let current_file = SettingsUiFile::User;
         let search_bar = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search settings…", window, cx);
+            editor.set_placeholder_text("搜索设置名称或说明…", window, cx);
             editor
         });
         cx.subscribe(&search_bar, |this, _, event: &EditorEvent, cx| {
@@ -2353,7 +2344,7 @@ impl SettingsWindow {
                             query_words.iter().all(|query_word| {
                                 doc.words
                                     .iter()
-                                    .any(|doc_word| doc_word.starts_with(query_word))
+                                    .any(|doc_word| settings_word_matches(doc_word, query_word))
                             })
                         })
                         .map(|doc| doc.id)
@@ -2468,6 +2459,9 @@ impl SettingsWindow {
                     SettingsPageItem::SubPageLink(sub_page_link) => {
                         json_path = sub_page_link.json_path;
                         let mut parts = vec![page.title, header_str, sub_page_link.title.as_ref()];
+                        if let Some(description) = sub_page_link.description.as_ref() {
+                            parts.push(description.as_ref());
+                        }
                         parts.extend(sub_page_link.search_aliases);
                         documents.push(SearchDocument {
                             id: key_index,
@@ -2489,6 +2483,7 @@ impl SettingsWindow {
                                 page.title,
                                 header_str,
                                 action_link.title.as_ref(),
+                                action_link.description.as_deref().unwrap_or_default(),
                             ]),
                         });
                         push_candidates(
@@ -2567,84 +2562,10 @@ impl SettingsWindow {
     #[track_caller]
     fn fetch_files(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
         self.worktree_root_dirs.clear();
-        let prev_files = self.files.clone();
-        let settings_store = cx.global::<SettingsStore>();
-        let mut ui_files = vec![];
-        let mut all_files = settings_store.get_all_files();
-        if !all_files.contains(&settings::SettingsFile::User) {
-            all_files.push(settings::SettingsFile::User);
-        }
-        for file in all_files {
-            let Some(settings_ui_file) = SettingsUiFile::from_settings(file) else {
-                continue;
-            };
-            if settings_ui_file.is_server() {
-                continue;
-            }
-
-            if let Some(worktree_id) = settings_ui_file.worktree_id() {
-                let directory_name = all_projects(self.original_window.as_ref(), cx)
-                    .find_map(|project| project.read(cx).worktree_for_id(worktree_id, cx))
-                    .map(|worktree| worktree.read(cx).root_name());
-
-                let Some(directory_name) = directory_name else {
-                    log::error!(
-                        "No directory name found for settings file at worktree ID: {}",
-                        worktree_id
-                    );
-                    continue;
-                };
-
-                self.worktree_root_dirs
-                    .insert(worktree_id, directory_name.as_unix_str().to_string());
-            }
-
-            let focus_handle = prev_files
-                .iter()
-                .find_map(|(prev_file, handle)| {
-                    (prev_file == &settings_ui_file).then(|| handle.clone())
-                })
-                .unwrap_or_else(|| cx.focus_handle().tab_index(0).tab_stop(true));
-            ui_files.push((settings_ui_file, focus_handle));
-        }
-
-        ui_files.reverse();
-
-        if self.original_window.is_some() {
-            let mut missing_worktrees = Vec::new();
-
-            for worktree in all_projects(self.original_window.as_ref(), cx)
-                .flat_map(|project| project.read(cx).visible_worktrees(cx))
-                .filter(|tree| !self.worktree_root_dirs.contains_key(&tree.read(cx).id()))
-            {
-                let worktree = worktree.read(cx);
-                let worktree_id = worktree.id();
-                let Some(directory_name) = worktree.root_dir().and_then(|file| {
-                    file.file_name()
-                        .map(|os_string| os_string.to_string_lossy().to_string())
-                }) else {
-                    continue;
-                };
-
-                missing_worktrees.push((worktree_id, directory_name));
-                let path = RelPath::empty().to_owned().into_arc();
-
-                let settings_ui_file = SettingsUiFile::Project((worktree_id, path));
-
-                let focus_handle = prev_files
-                    .iter()
-                    .find_map(|(prev_file, handle)| {
-                        (prev_file == &settings_ui_file).then(|| handle.clone())
-                    })
-                    .unwrap_or_else(|| cx.focus_handle().tab_index(0).tab_stop(true));
-
-                ui_files.push((settings_ui_file, focus_handle));
-            }
-
-            self.worktree_root_dirs.extend(missing_worktrees);
-        }
-
-        self.files = ui_files;
+        let focus_handle = self.files.iter()
+            .find_map(|(file, focus)| matches!(file, SettingsUiFile::User).then(|| focus.clone()))
+            .unwrap_or_else(|| cx.focus_handle().tab_index(0).tab_stop(true));
+        self.files = vec![(SettingsUiFile::User, focus_handle)];
         let current_file_still_exists = self
             .files
             .iter()
@@ -2690,7 +2611,7 @@ impl SettingsWindow {
                     .filter(|query_word| {
                         title_lower
                             .split_whitespace()
-                            .any(|title_word| title_word.starts_with(*query_word))
+                            .any(|title_word| settings_word_matches(title_word, query_word))
                     })
                     .count();
                 (logical_index, index, matching_words)
@@ -2701,7 +2622,7 @@ impl SettingsWindow {
         if let Some((logical_index, navbar_entry_index)) = best_match.or(first_entry) {
             self.open_navbar_entry_page(navbar_entry_index);
             self.navbar_scroll_handle
-                .scroll_to_item(logical_index + 1, gpui::ScrollStrategy::Top);
+                .scroll_to_item(logical_index, gpui::ScrollStrategy::Top);
         }
     }
 
@@ -2715,7 +2636,7 @@ impl SettingsWindow {
                     query_words.iter().all(|query_word| {
                         title_lower
                             .split_whitespace()
-                            .any(|title_word| title_word.starts_with(query_word))
+                            .any(|title_word| settings_word_matches(title_word, query_word))
                     })
                 }
                 _ => false,
@@ -2833,147 +2754,19 @@ impl SettingsWindow {
         }
     }
 
-    fn render_files_header(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<SettingsWindow>,
-    ) -> impl IntoElement {
-        static OVERFLOW_LIMIT: usize = 1;
-
-        let file_button =
-            |ix, file: &SettingsUiFile, focus_handle, cx: &mut Context<SettingsWindow>| {
-                Button::new(
-                    ix,
-                    self.display_name(&file)
-                        .expect("Files should always have a name"),
-                )
-                .toggle_state(file == &self.current_file)
-                .selected_style(ButtonStyle::Tinted(ui::TintColor::Accent))
-                .track_focus(focus_handle)
-                .on_click(cx.listener({
-                    let focus_handle = focus_handle.clone();
-                    move |this, _: &gpui::ClickEvent, window, cx| {
-                        this.change_file(ix, window, cx);
-                        focus_handle.focus(window, cx);
-                    }
-                }))
-            };
-
-        let this = cx.entity();
-
-        let selected_file_ix = self
-            .files
-            .iter()
-            .enumerate()
-            .skip(OVERFLOW_LIMIT)
-            .find_map(|(ix, (file, _))| {
-                if file == &self.current_file {
-                    Some(ix)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(OVERFLOW_LIMIT);
-        let edit_in_json_id = SharedString::new(format!("edit-in-json-{}", selected_file_ix));
-
-        h_flex()
-            .id("settings-ui-files-header")
-            .role(Role::Group)
-            .aria_label("Settings File")
-            .w_full()
-            .gap_1()
-            .justify_between()
-            .track_focus(&self.files_focus_handle)
-            .tab_group()
-            .tab_index(HEADER_GROUP_TAB_INDEX)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .children(
-                        self.files.iter().enumerate().take(OVERFLOW_LIMIT).map(
-                            |(ix, (file, focus_handle))| file_button(ix, file, focus_handle, cx),
-                        ),
-                    )
-                    .when(self.files.len() > OVERFLOW_LIMIT, |div| {
-                        let (file, focus_handle) = &self.files[selected_file_ix];
-
-                        div.child(file_button(selected_file_ix, file, focus_handle, cx))
-                            .when(self.files.len() > OVERFLOW_LIMIT + 1, |div| {
-                                div.child(
-                                    DropdownMenu::new(
-                                        "more-files",
-                                        format!("+{}", self.files.len() - (OVERFLOW_LIMIT + 1)),
-                                        ContextMenu::build(window, cx, move |mut menu, _, _| {
-                                            for (mut ix, (file, focus_handle)) in self
-                                                .files
-                                                .iter()
-                                                .enumerate()
-                                                .skip(OVERFLOW_LIMIT + 1)
-                                            {
-                                                let (display_name, focus_handle) =
-                                                    if selected_file_ix == ix {
-                                                        ix = OVERFLOW_LIMIT;
-                                                        (
-                                                            self.display_name(&self.files[ix].0),
-                                                            self.files[ix].1.clone(),
-                                                        )
-                                                    } else {
-                                                        (
-                                                            self.display_name(&file),
-                                                            focus_handle.clone(),
-                                                        )
-                                                    };
-
-                                                menu = menu.entry(
-                                                    display_name
-                                                        .expect("Files should always have a name"),
-                                                    None,
-                                                    {
-                                                        let this = this.clone();
-                                                        move |window, cx| {
-                                                            this.update(cx, |this, cx| {
-                                                                this.change_file(ix, window, cx);
-                                                            });
-                                                            focus_handle.focus(window, cx);
-                                                        }
-                                                    },
-                                                );
-                                            }
-
-                                            menu
-                                        }),
-                                    )
-                                    .style(DropdownStyle::Subtle)
-                                    .trigger_tooltip(Tooltip::text("View Other Projects"))
-                                    .trigger_icon(IconName::ChevronDown)
-                                    .attach(gpui::Anchor::BottomLeft)
-                                    .offset(gpui::Point {
-                                        x: px(0.0),
-                                        y: px(2.0),
-                                    })
-                                    .tab_index(0),
-                                )
-                            })
-                    }),
-            )
-            .child(
-                Button::new(edit_in_json_id, "Edit in settings.json")
-                    .tab_index(0_isize)
-                    .style(ButtonStyle::OutlinedGhost)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Edit in settings.json",
-                        &OpenCurrentFile,
-                        &self.focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_current_settings_file(window, cx);
-                    })),
-            )
+    fn render_files_header(&self, _: &mut Window, _: &mut Context<SettingsWindow>) -> impl IntoElement {
+        Label::new(if self.has_query {
+            "搜索设置"
+        } else {
+            self.pages.get(self.current_page_index()).map_or("个人设置", |page| page.title)
+        })
+        .size(LabelSize::Custom(rems_from_px(17_f32)))
+        .weight(gpui::FontWeight::SEMIBOLD)
     }
 
     pub(crate) fn display_name(&self, file: &SettingsUiFile) -> Option<String> {
         match file {
-            SettingsUiFile::User => Some("User".to_string()),
+            SettingsUiFile::User => Some("个人设置".to_string()),
             SettingsUiFile::Project((worktree_id, path)) => self
                 .worktree_root_dirs
                 .get(&worktree_id)
@@ -3029,28 +2822,28 @@ impl SettingsWindow {
         h_flex()
             .id("settings-ui-search")
             .role(Role::SearchInput)
-            .aria_label("Search Settings")
+            .aria_label("搜索设置")
             .aria_value(a11y_value)
             .track_focus(&self.search_bar.focus_handle(cx))
             .a11y_synthetic_children(a11y_text_runs)
-            .py_1()
-            .pl_1p5()
-            .pr_0p5()
-            .h_7()
+            .px(px(12.))
+            .h(px(40.))
             .mb_3()
-            .gap_1p5()
-            .rounded_sm()
+            .gap(px(6.))
+            .rounded(px(8.))
             .bg(cx.theme().colors().editor_background)
             .border_1()
-            .border_color(cx.theme().colors().border)
-            .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
+            .border_color(cx.theme().colors().border_variant)
+            .hover(|style| style.border_color(cx.theme().colors().text.opacity(0.18)))
+            .focus(|style| crate::components::field_focus(style, cx))
+            .child(Icon::new(IconName::MagnifyingGlass).size(IconSize::Small).color(Color::Muted))
             .child(self.search_bar.clone())
             .when(has_query, |this| {
                 this.child(
                     IconButton::new("clear-btn", IconName::Close)
                         .icon_color(Color::Muted)
                         .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Clear"))
+                        .tooltip(Tooltip::text("清除搜索"))
                         .on_click(cx.listener(|settings_window, _, window, cx| {
                             settings_window.clear_search(window, cx);
                         })),
@@ -3074,9 +2867,9 @@ impl SettingsWindow {
                 .visible_navbar_entries()
                 .any(|(_, entry)| entry.focus_handle.is_focused(window))
         {
-            "Focus Content"
+            "聚焦设置内容"
         } else {
-            "Focus Navbar"
+            "聚焦设置目录"
         };
 
         let mut key_context = KeyContext::new_with_defaults(cx.platform_info().os);
@@ -3206,7 +2999,7 @@ impl SettingsWindow {
             }))
             .w(SIDEBAR_WIDTH)
             .h_full()
-            .p_2p5()
+            .p(px(14.))
             .when(cfg!(target_os = "macos"), |this| this.pt_10())
             .flex_none()
             .border_r_1()
@@ -3217,7 +3010,7 @@ impl SettingsWindow {
                 v_flex()
                     .id("settings-ui-nav")
                     .role(Role::Tree)
-                    .aria_label("Settings Navigation")
+                    .aria_label("设置目录")
                     .flex_1()
                     .overflow_hidden()
                     .track_focus(&self.navbar_focus_handle.focus_handle(cx))
@@ -3226,10 +3019,10 @@ impl SettingsWindow {
                     .child(
                         uniform_list(
                             "settings-ui-nav-bar",
-                            visible_count + 1,
+                            visible_count,
                             cx.processor(move |this, range: Range<usize>, _, cx| {
                                 this.visible_navbar_entries()
-                                    .skip(range.start.saturating_sub(1))
+                                    .skip(range.start)
                                     .take(range.len())
                                     .map(|(entry_index, entry)| {
                                         TreeViewItem::new(
@@ -3372,7 +3165,7 @@ impl SettingsWindow {
                 .position(|(index, _)| index == navbar_entry_index)
         {
             self.navbar_scroll_handle
-                .scroll_to_item(logical_entry_index + 1, scroll_strategy);
+                .scroll_to_item(logical_entry_index, scroll_strategy);
         }
 
         // Page scroll handle updates the active item index
@@ -3527,7 +3320,7 @@ impl SettingsWindow {
                 }),
             )
             .style(DropdownStyle::Subtle)
-            .trigger_tooltip(Tooltip::text("Change Scope"))
+            .trigger_tooltip(Tooltip::text("切换设置范围"))
             .attach(gpui::Anchor::BottomLeft)
             .offset(gpui::Point {
                 x: px(0.0),
@@ -3574,9 +3367,9 @@ impl SettingsWindow {
             .items_center()
             .justify_center()
             .gap_1()
-            .child(Label::new("No Results"))
+            .child(Label::new("没有匹配的设置"))
             .child(
-                Label::new(format!("No settings match \"{}\"", search_query))
+                Label::new(format!("没有找到与「{search_query}」匹配的设置"))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
@@ -3598,7 +3391,7 @@ impl SettingsWindow {
             }))
             .id("settings-ui-page")
             .role(Role::Group)
-            .aria_label("Settings Content")
+            .aria_label("设置内容")
             .size_full();
 
         let has_active_search = !self.search_bar.read(cx).is_empty(cx);
@@ -3614,23 +3407,9 @@ impl SettingsWindow {
                 })
                 .last();
 
-            let root_nav_label = self
-                .navbar_entries
-                .iter()
-                .find(|entry| entry.is_root && entry.page_index == self.current_page_index())
-                .map(|entry| entry.title);
-
             let render_item = cx.processor(move |settings_window, index, window, cx| {
                 if index == 0 {
-                    return div()
-                        .px_8()
-                        .when(settings_window.sub_page_stack.is_empty(), |element| {
-                            element.when_some(root_nav_label, |element, title| {
-                                element
-                                    .child(Label::new(title).size(LabelSize::Large).mt_2().mb_3())
-                            })
-                        })
-                        .into_any_element();
+                    return div().into_any_element();
                 }
 
                 let mut visible_items = settings_window.visible_page_items();
@@ -3825,8 +3604,7 @@ impl SettingsWindow {
         if let Some(current_sub_page) = self.sub_page_stack.last() {
             let is_skills_page =
                 current_sub_page.link.json_path == Some(AGENT_SKILLS_SETTINGS_PATH);
-            let is_llm_providers_page = current_sub_page.link.json_path == Some("llm_providers")
-                && current_sub_page.link.title.as_ref() == "LLM Providers";
+            let is_llm_providers_page = current_sub_page.link.json_path == Some("llm_providers");
             let is_external_agents_page = current_sub_page.link.json_path == Some("agent_servers");
             let is_mcp_servers_page = current_sub_page.link.json_path == Some("context_servers");
 
@@ -3852,27 +3630,12 @@ impl SettingsWindow {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .when(current_sub_page.link.in_json, |this| {
-                            this.child(
-                                Button::new("open-in-settings-file", "Edit in settings.json")
-                                    .tab_index(0_isize)
-                                    .style(ButtonStyle::OutlinedGhost)
-                                    .tooltip(Tooltip::for_action_title_in(
-                                        "Edit in settings.json",
-                                        &OpenCurrentFile,
-                                        &self.focus_handle,
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_current_settings_file(window, cx);
-                                    })),
-                            )
-                        })
                         .when(is_llm_providers_page, |this| {
                             this.child(pages::render_add_llm_provider_popover(self, window, cx))
                         })
                         .when(is_skills_page, |this| {
                             this.child(
-                                Button::new("open-skill-creator", "Create Skill")
+                                Button::new("open-skill-creator", "新建技能")
                                     .tab_index(0_isize)
                                     .style(ButtonStyle::OutlinedGhost)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -3928,16 +3691,7 @@ impl SettingsWindow {
                             .child(Label::new(label))
                             .child(Label::new(error).size(LabelSize::Small).color(Color::Muted)),
                     )
-                    .action_slot(
-                        div().pr_1().pb_1().child(
-                            Button::new("fix-in-json", "Fix in settings.json")
-                                .tab_index(0_isize)
-                                .style(ButtonStyle::Tinted(ui::TintColor::Warning))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_current_settings_file(window, cx);
-                                })),
-                        ),
-                    )
+
             }
 
             let parse_error = error.parse_error();
@@ -3947,7 +3701,7 @@ impl SettingsWindow {
                 .gap_2()
                 .when_some(parse_error, |this, err| {
                     this.child(banner(
-                        "Failed to load your settings. Some values may be incorrect and changes may be lost.",
+                        "无法读取设置。部分选项可能显示不正确，修改也可能无法保存。",
                         err,
                         &mut self.shown_errors,
                         cx,
@@ -3955,17 +3709,17 @@ impl SettingsWindow {
                 })
                 .map(|this| match &error.migration_status {
                     settings::MigrationStatus::Succeeded => this.child(banner(
-                        "Your settings are out of date, and need to be updated.",
+                        "设置文件版本较旧，需要更新。",
                         match &self.current_file {
-                            SettingsUiFile::User => "They can be automatically migrated to the latest version.",
-                            SettingsUiFile::Server(_) | SettingsUiFile::Project(_)  => "They must be manually migrated to the latest version."
+                            SettingsUiFile::User => "可以自动迁移到当前版本。",
+                            SettingsUiFile::Server(_) | SettingsUiFile::Project(_)  => "需要手动迁移到当前版本。"
                         }.to_string(),
                         &mut self.shown_errors,
                         cx,
                     )),
                     settings::MigrationStatus::Failed { error: err } if !parse_failed => this
                         .child(banner(
-                            "Your settings file is out of date, automatic migration failed",
+                            "无法自动更新旧版设置文件",
                             err.clone(),
                             &mut self.shown_errors,
                             cx,
@@ -3997,10 +3751,10 @@ impl SettingsWindow {
                         v_flex()
                             .my_0p5()
                             .gap_0p5()
-                            .child(Label::new("Restricted Mode"))
+                            .child(Label::new("受限模式"))
                             .child(
                                 Label::new(
-                                    "This project is in restricted mode. Some project settings may not apply.",
+                                    "此工程处于受限模式，部分工程设置可能无法生效。",
                                 )
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
@@ -4008,7 +3762,7 @@ impl SettingsWindow {
                     )
                     .action_slot(
                         div().pr_2().pb_1().child(
-                            Button::new("manage-trust", "Manage Trust")
+                            Button::new("manage-trust", "管理工程信任")
                                 .style(ButtonStyle::Tinted(ui::TintColor::Warning))
                                 .on_click(cx.listener(move |_this, _, window, cx| {
                                     if let Some(original_window) = original_window {
@@ -4435,7 +4189,7 @@ impl SettingsWindow {
         self.skill_creator_page = Some((page.clone(), subscription));
 
         let sub_page_link = SubPageLink {
-            title: "Create Skill".into(),
+            title: "创建技能".into(),
             r#type: SubPageType::SkillCreator,
             description: None,
             search_aliases: &[],
@@ -4445,7 +4199,7 @@ impl SettingsWindow {
             render: pages::render_skill_creator_page,
         };
 
-        self.push_sub_page(sub_page_link, "Agent".into(), window, cx);
+        self.push_sub_page(sub_page_link, "AI 助手".into(), window, cx);
 
         let creating_from_url = !matches!(open_mode, pages::SkillCreatorOpenMode::Url { .. });
         page.update(cx, |page, cx| {
@@ -4503,7 +4257,7 @@ impl SettingsWindow {
                             .take(item_index)
                             .rev()
                             .find_map(|item| item.header_text().map(SharedString::new_static))
-                            .unwrap_or_else(|| "Settings".into());
+                            .unwrap_or_else(|| "设置".into());
 
                         self.push_sub_page(sub_page_link.clone(), section_header, window, cx);
                         return true;
@@ -4572,7 +4326,6 @@ impl SettingsWindow {
     fn retry_llm_provider_authentication(&self, cx: &mut Context<Self>) {
         if self.sub_page_stack.last().is_some_and(|sub_page| {
             sub_page.link.json_path == Some("llm_providers")
-                && sub_page.link.title.as_ref() == "LLM Providers"
         }) && !DisableAiSettings::get_global(cx).disable_ai
         {
             language_model::LanguageModelRegistry::global(cx)
@@ -4650,6 +4403,14 @@ impl SettingsWindow {
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
+        if let Some(title_bar) = &self.title_bar {
+            title_bar.update(cx, |bar, _| bar.set_children([
+                h_flex().px(px(14.)).gap(px(8.))
+                    .child(Icon::new(IconName::Settings).size(IconSize::Small).color(Color::Accent))
+                    .child(Label::new("Chert 设置").weight(gpui::FontWeight::SEMIBOLD))
+                    .into_any_element(),
+            ]));
+        }
 
         client_side_decorations(
             v_flex()
@@ -4661,9 +4422,6 @@ impl Render for SettingsWindow {
                         .id("settings-window")
                         .key_context("SettingsWindow")
                         .track_focus(&self.focus_handle)
-                        .on_action(cx.listener(|this, _: &OpenCurrentFile, window, cx| {
-                            this.open_current_settings_file(window, cx);
-                        }))
                         .on_action(|_: &Minimize, window, _cx| {
                             window.minimize_window();
                         })
@@ -4870,7 +4628,7 @@ impl ProjectSettingsUpdateQueue {
         let task = cx.spawn(async move |mut cx| {
             while let Some(entry) = rx.next().await {
                 if let Err(err) = Self::process_entry(entry, &mut cx).await {
-                    log::error!("Failed to update project settings: {err:?}");
+                    log::error!("无法更新工程设置。{err:?}");
                 }
             }
         });
@@ -4880,7 +4638,7 @@ impl ProjectSettingsUpdateQueue {
     fn enqueue(cx: &mut App, entry: ProjectSettingsUpdateEntry) {
         cx.update_global::<Self, _>(|queue, _cx| {
             if let Err(err) = queue.tx.unbounded_send(entry) {
-                log::error!("Failed to enqueue project settings update: {err}");
+                log::error!("无法提交工程设置更新。{err}");
             }
         });
     }
@@ -4929,14 +4687,14 @@ impl ProjectSettingsUpdateQueue {
                 cached_buffer
                     .update(cx, |buffer, cx| buffer.reload(cx))
                     .await
-                    .context("Failed to reload settings file")?;
+                    .context("无法重新载入设置文件")?;
             }
             cached_buffer
         } else {
             let buffer = buffer_store
                 .update(cx, |store, cx| store.open_buffer(project_path.clone(), cx))
                 .await
-                .context("Failed to open settings file")?;
+                .context("无法打开设置文件")?;
 
             let _ = settings_window.update(cx, |this, _cx| {
                 this.project_setting_file_buffers
@@ -4960,7 +4718,7 @@ impl ProjectSettingsUpdateQueue {
         buffer_store
             .update(cx, |store, cx| store.save_buffer(buffer, cx))
             .await
-            .context("Failed to save settings file")?;
+            .context("无法保存设置文件")?;
 
         Ok(())
     }
@@ -4982,7 +4740,7 @@ fn update_project_setting_file(
                 .zip(Some(project))
         })
     else {
-        anyhow::bail!("Could not find project with worktree id: {}", worktree_id);
+        anyhow::bail!("未找到工作树编号为 {} 的工程", worktree_id);
     };
 
     let entry = ProjectSettingsUpdateEntry {
@@ -5114,6 +4872,7 @@ fn render_toggle_button<B: Into<bool> + From<bool> + Copy>(
     };
 
     Switch::new("toggle_button", toggle_state)
+        .color(ui::SwitchColor::Custom(cx.theme().colors().text_accent.opacity(0.45)))
         .tab_index(0_isize)
         .aria_label(title)
         .when(!description.is_empty(), |this| {
@@ -5231,9 +4990,11 @@ fn render_picker_trigger_button(id: SharedString, label: SharedString) -> Button
         .aria_role(Role::ComboBox)
         .tab_index(0_isize)
         .style(ButtonStyle::Outlined)
-        .size(ButtonSize::Medium)
+        .height(px(40.))
+        .width(px(164.))
+        .label_size(LabelSize::Custom(rems_from_px(13_f32)))
         .end_icon(
-            Icon::new(IconName::ChevronUpDown)
+            Icon::new(IconName::ChevronDown)
                 .size(IconSize::Small)
                 .color(Color::Muted),
         )
@@ -5397,7 +5158,7 @@ fn render_icon_theme_picker(
     let handle = ui::PopoverMenuHandle::default();
     PopoverMenu::new("icon-theme-picker")
         .trigger(wire_picker_trigger_a11y(
-            render_picker_trigger_button("icon_theme_picker_trigger".into(), current_value.clone())
+            render_picker_trigger_button("icon_theme_picker_trigger".into(), icon_theme_label(&current_value).into())
                 .aria_label(title)
                 .when(!description.is_empty(), |this| {
                     this.aria_description(description)
@@ -7109,7 +6870,7 @@ pub mod test {
                 1,
                 "Skills sub-page should stay open when switching scope"
             );
-            assert_eq!(settings_window.sub_page_stack[0].link.title, "Skills");
+            assert_eq!(settings_window.sub_page_stack[0].link.title, "技能");
             assert_eq!(
                 displayed_skill_names(settings_window, cx),
                 ["project-skill"]
@@ -7410,7 +7171,7 @@ pub mod test {
                 .collect();
             assert_eq!(
                 titles,
-                ["Skills", "Create Skill"],
+                ["技能", "创建技能"],
                 "skill creator should be pushed on top of the skills page"
             );
             assert!(
@@ -7503,7 +7264,7 @@ pub mod test {
                     .collect();
                 assert_eq!(
                     titles,
-                    ["Skills", "Create Skill"],
+                    ["技能", "创建技能"],
                     "skill creator should be pushed on top of the skills page"
                 );
             })
@@ -7671,7 +7432,7 @@ mod project_settings_update_tests {
         let fs = FakeFs::new(cx.executor());
         let tree = if let Some(settings_content) = initial_settings {
             json!({
-                ".zed": {
+                ".chert": {
                     "settings.json": settings_content
                 },
                 "src": { "main.rs": "" }
@@ -7688,7 +7449,7 @@ mod project_settings_update_tests {
             (worktree.read(cx).id(), worktree.downgrade())
         });
 
-        let rel_path: Arc<RelPath> = RelPath::from_unix_str(".zed/settings.json")
+        let rel_path: Arc<RelPath> = RelPath::from_unix_str(".chert/settings.json")
             .expect("valid path")
             .into_arc();
         let project_path = ProjectPath {
@@ -7918,7 +7679,7 @@ mod project_settings_update_tests {
 
         let file_content = setup
             .fs
-            .load("/project/.zed/settings.json".as_ref())
+            .load("/project/.chert/settings.json".as_ref())
             .await
             .unwrap();
         assert_eq!(
@@ -7951,7 +7712,7 @@ mod project_settings_update_tests {
         setup
             .fs
             .save(
-                "/project/.zed/settings.json".as_ref(),
+                "/project/.chert/settings.json".as_ref(),
                 &r#"{ "tab_size": 99 }"#.into(),
                 Default::default(),
             )

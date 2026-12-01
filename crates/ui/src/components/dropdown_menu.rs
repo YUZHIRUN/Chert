@@ -23,6 +23,7 @@ pub struct DropdownMenu {
     id: ElementId,
     label: LabelKind,
     trigger_size: ButtonSize,
+    trigger_height: Option<Pixels>,
     trigger_tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>>,
     trigger_icon: Option<IconName>,
     style: DropdownStyle,
@@ -49,6 +50,7 @@ impl DropdownMenu {
             id: id.into(),
             label: LabelKind::Text(label.into()),
             trigger_size: ButtonSize::Default,
+            trigger_height: None,
             trigger_tooltip: None,
             trigger_icon: Some(IconName::ChevronUpDown),
             style: DropdownStyle::default(),
@@ -75,6 +77,7 @@ impl DropdownMenu {
             id: id.into(),
             label: LabelKind::Element(label),
             trigger_size: ButtonSize::Default,
+            trigger_height: None,
             trigger_tooltip: None,
             trigger_icon: Some(IconName::ChevronUpDown),
             style: DropdownStyle::default(),
@@ -99,6 +102,11 @@ impl DropdownMenu {
 
     pub fn trigger_size(mut self, size: ButtonSize) -> Self {
         self.trigger_size = size;
+        self
+    }
+
+    pub fn trigger_height(mut self, height: Pixels) -> Self {
+        self.trigger_height = Some(height);
         self
     }
 
@@ -247,6 +255,12 @@ impl RenderOnce for DropdownMenu {
                         })
                         .when(full_width, |this| this.full_width())
                         .size(trigger_size)
+                        .when_some(self.trigger_height, |this, height| {
+                            this.height(height)
+                                .when(!full_width, |this| this.width(px(164.)))
+                                .align_end_icon()
+                                .label_size(LabelSize::Custom(rems_from_px(13_f32)))
+                        })
                         .disabled(self.disabled)
                         .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index)),
                 ),
@@ -274,6 +288,7 @@ impl RenderOnce for DropdownMenu {
                         })
                         .when(full_width, |this| this.full_width())
                         .size(trigger_size)
+                        .when_some(self.trigger_height, |this, height| this.height(height.into()))
                         .disabled(self.disabled)
                         .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index)),
                 ),

@@ -765,6 +765,7 @@ impl RenderOnce for ButtonLike {
             ButtonStyle::Outlined | ButtonStyle::OutlinedGhost | ButtonStyle::OutlinedCustom(_)
         );
 
+        let form_select = self.aria_role == Some(Role::ComboBox) && self.height.is_some();
         let active_background = self
             .active_background
             .unwrap_or_else(|| style.active(cx).background);
@@ -823,6 +824,12 @@ impl RenderOnce for ButtonLike {
             })
             .border_color(style.enabled(self.layer, cx).border_color)
             .bg(style.enabled(self.layer, cx).background)
+            .when(form_select, |this| {
+                let colors = cx.theme().colors();
+                this.rounded(px(8.)).px(px(12.)).justify_between()
+                    .bg(colors.editor_background).border_1().border_color(colors.text.opacity(0.12))
+
+            })
             .when(self.disabled, |this| {
                 if self.cursor_style == CursorStyle::PointingHand {
                     this.cursor_not_allowed()
@@ -836,9 +843,20 @@ impl RenderOnce for ButtonLike {
                 let focus_color = |refinement: StyleRefinement| refinement.bg(hover_background);
 
                 this.cursor(self.cursor_style)
-                    .hover(focus_color)
+                    .hover(|style| {
+                        if form_select {
+                            style.bg(cx.theme().colors().editor_background)
+                                .border_color(cx.theme().colors().text.opacity(0.18))
+                        } else {
+                            focus_color(style)
+                        }
+                    })
                     .map(|this| {
-                        if is_outlined {
+                        if form_select {
+                            let accent = cx.theme().colors().text_accent;
+                            this.focus_visible(|style| style.border_color(accent.opacity(0.5))
+                                .shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), accent.opacity(0.16)).spread_radius(px(3.))]))
+                        } else if is_outlined {
                             this.focus_visible(|s| {
                                 s.border_color(cx.theme().colors().border_focused)
                             })

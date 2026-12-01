@@ -111,12 +111,12 @@ impl SearchOption {
 
     pub fn label(&self) -> &'static str {
         match self {
-            SearchOption::WholeWord => "Match Whole Words",
-            SearchOption::CaseSensitive => "Match Case Sensitivity",
-            SearchOption::IncludeIgnored => "Also search files ignored by configuration",
-            SearchOption::Regex => "Use Regular Expressions",
-            SearchOption::OneMatchPerLine => "One Match Per Line",
-            SearchOption::Backwards => "Search Backwards",
+            SearchOption::WholeWord => "全词匹配",
+            SearchOption::CaseSensitive => "区分大小写",
+            SearchOption::IncludeIgnored => "同时搜索配置中忽略的文件",
+            SearchOption::Regex => "使用正则表达式",
+            SearchOption::OneMatchPerLine => "每行只匹配一次",
+            SearchOption::Backwards => "反向搜索",
         }
     }
 

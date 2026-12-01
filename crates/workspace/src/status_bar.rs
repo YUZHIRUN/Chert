@@ -14,7 +14,7 @@ use ui::{ContextMenu, Divider, IconPosition, Indicator, Tooltip, prelude::*, rig
 /// Describes how a status-bar item can be hidden by the user.
 ///
 /// Every [`StatusItemView`] must either provide this (so that the user gets a
-/// "Hide Button" entry in the right-click menu) or explicitly return `None`
+/// "隐藏按钮" entry in the right-click menu) or explicitly return `None`
 /// to opt out. Returning `None` should be reserved for items that are
 /// already conditional on some other setting exposed elsewhere (e.g., the
 /// activity indicator, which disappears on its own once there's no work to
@@ -53,7 +53,7 @@ pub trait StatusItemView: Render {
     ///
     /// Implementors that return `None` must be inherently conditional on
     /// another user-exposed setting; otherwise, they should return `Some` so
-    /// that the status bar can show a "Hide Button" entry in its
+    /// that the status bar can show a "隐藏按钮" entry in its
     /// right-click menu.
     fn hide_setting(&self, cx: &App) -> Option<HideStatusItem>;
 }
@@ -127,7 +127,7 @@ impl Render for StatusBar {
             // steps through them, and arrow keys move between them once focus is
             // inside.
             .role(Role::Toolbar)
-            .aria_label("Status bar")
+            .aria_label("状态栏")
             .tab_group()
             .on_key_down(
                 cx.listener(|status_bar, event: &gpui::KeyDownEvent, window, cx| {
@@ -150,7 +150,12 @@ impl Render for StatusBar {
             .w_full()
             .justify_between()
             .gap(DynamicSpacing::Base08.rems(cx))
-            .p(DynamicSpacing::Base04.rems(cx))
+            .h(rems_from_px(24_f32))
+            .px(DynamicSpacing::Base06.rems(cx))
+            .text_size(rems_from_px(11_f32))
+            .text_color(cx.theme().colors().text_muted)
+            .border_t_1()
+            .border_color(cx.theme().colors().border_variant)
             .bg(cx.theme().colors().status_bar_background)
             .map(|el| match window.window_decorations() {
                 Decorations::Server => el,
@@ -266,7 +271,7 @@ impl StatusBar {
                         .indicator_border_color(Some(indicator_border))
                 })
                 .tooltip(move |_, cx| {
-                    Tooltip::for_action("Open Threads Sidebar", &ToggleWorkspaceSidebar, cx)
+                    Tooltip::for_action("打开会话侧栏", &ToggleWorkspaceSidebar, cx)
                 })
                 .on_click(move |_, window, cx| {
                     if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
@@ -312,10 +317,10 @@ fn render_hideable_item(
         .into_any_element()
 }
 
-/// Appends a "Hide Button" entry aligned with surrounding toggleable entries.
+/// Appends a "隐藏按钮" entry aligned with surrounding toggleable entries.
 pub fn add_hide_button_entry(menu: ContextMenu, hide: HideStatusItem) -> ContextMenu {
     menu.toggleable_entry(
-        "Hide Button",
+        "隐藏按钮",
         false,
         IconPosition::Start,
         None,

@@ -704,9 +704,9 @@ impl GitPanel {
 
     pub(super) fn render_changes_mode_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label: SharedString = match (self.is_branch_mode(), self.branch_base.effective()) {
-            (true, Some(base_ref)) => format!("Since {base_ref}").into(),
-            (true, None) => "Branch Changes".into(),
-            (false, _) => "Uncommitted".into(),
+            (true, Some(base_ref)) => format!("自 {base_ref} 起").into(),
+            (true, None) => "分支改动".into(),
+            (false, _) => "未提交".into(),
         };
         let panel = cx.weak_entity();
 
@@ -720,7 +720,7 @@ impl GitPanel {
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     ),
-                Tooltip::text("Choose Which Changes to Show"),
+                Tooltip::text("选择显示的改动"),
             )
             .menu(move |window, cx| Some(Self::changes_mode_menu(panel.clone(), window, cx)))
             .anchor(Anchor::TopLeft)
@@ -735,10 +735,10 @@ impl GitPanel {
             .read_with(cx, |panel, _| panel.is_branch_mode())
             .unwrap_or(false);
         ContextMenu::build(window, cx, move |menu, _, _| {
-            // The check goes at the end so "Uncommitted" lines up with the
+            // The check goes at the end so "未提交" lines up with the
             // submenu trigger, which has no check slot.
             menu.toggleable_entry(
-                "Uncommitted",
+                "未提交",
                 !is_branch_mode,
                 IconPosition::End,
                 Some(ShowUncommittedChanges.boxed_clone()),
@@ -753,7 +753,7 @@ impl GitPanel {
                     }
                 },
             )
-            .submenu("Compare Against Base", move |menu, window, cx| {
+            .submenu("与基准比较", move |menu, window, cx| {
                 Self::compare_against_base_submenu(menu, panel.clone(), window, cx)
             })
         })

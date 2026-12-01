@@ -3,7 +3,7 @@ mod persistence;
 
 use std::{
     cmp::{self, Reverse},
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -38,6 +38,22 @@ actions!(command_palette, [RemoveSelected]);
 pub fn init(cx: &mut App) {
     CommandPaletteSettings::register(cx);
     command_palette_hooks::init(cx);
+    CommandPaletteFilter::update_global(cx, |filter, _| {
+        for namespace in [
+            "app_menu",
+            "cli",
+            "debugger",
+            "debug_panel",
+            "task",
+            "repl",
+            "dev_container",
+            "collab_panel",
+            "feedback",
+            "keymap_editor",
+        ] {
+            filter.hide_namespace(namespace);
+        }
+    });
     cx.observe_new(CommandPalette::register).detach();
 }
 
@@ -119,6 +135,23 @@ impl CommandPalette {
     ) -> Self {
         let filter = CommandPaletteFilter::try_global(cx);
 
+        fn collect_labels(menu: gpui::OwnedMenu, labels: &mut HashMap<&'static str, Vec<(Box<dyn Action>, SharedString)>>) {
+            for item in menu.items {
+                match item {
+                    gpui::OwnedMenuItem::Submenu(menu) => collect_labels(menu, labels),
+                    gpui::OwnedMenuItem::Action { name, action, .. } => {
+                        labels.entry(action.name()).or_default().push((action, name.into()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut menu_labels = HashMap::new();
+        for menu in cx.get_menus().unwrap_or_default() {
+            collect_labels(menu, &mut menu_labels);
+        }
+
         let commands = window
             .available_actions(cx)
             .into_iter()
@@ -128,7 +161,11 @@ impl CommandPalette {
                 }
 
                 Some(Command {
-                    name: SharedString::from(humanize_action_name(action.name())),
+                    name: menu_labels.get(action.name())
+                        .and_then(|items| items.iter().find(|(item, _)| item.partial_eq(action.as_ref())))
+                        .map(|(_, label)| label.clone())
+                        .or_else(|| localized_command_name(action.name()).map(SharedString::from))
+                        .unwrap_or_else(|| SharedString::from(humanize_action_name(action.name()))),
                     action,
                     usage: None,
                 })
@@ -458,9 +495,9 @@ impl CommandPaletteDelegate {
             })
             .child(
                 ButtonLike::new(("remove-command-history", ix))
-                    .aria_label("Remove from Command History")
+                    .aria_label("从命令历史移除")
                     .tooltip(Tooltip::for_action_title(
-                        "Remove from Command History",
+                        "从命令历史移除",
                         &RemoveSelected,
                     ))
                     .child(
@@ -521,7 +558,7 @@ impl PickerDelegate for CommandPaletteDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Execute a command...".into()
+        "搜索并执行命令…".into()
     }
 
     fn select_history(
@@ -607,13 +644,27 @@ impl PickerDelegate for CommandPaletteDelegate {
                 for command in &mut commands {
                     command.usage = command_usage.get(&command.name).copied();
                 }
-                commands.sort_by_key(|command| (Reverse(command.usage), command.name.clone()));
+                commands.sort_by_key(|command| {
+                    let localized = command
+                        .name
+                        .chars()
+                        .any(|character| ('一'..='鿿').contains(&character));
+                    (Reverse(command.usage), !localized, command.name.clone())
+                });
 
-                let candidates = commands
+                let mut candidates = commands
                     .iter()
                     .enumerate()
-                    .map(|(ix, command)| StringMatchCandidate::new(ix, &command.name))
+                    .map(|(ix, command)| StringMatchCandidate::new(ix * 2, &command.name))
                     .collect::<Vec<_>>();
+
+                if !query.is_empty() {
+                    candidates.extend(commands.iter().enumerate().filter_map(|(index, command)| {
+                        let alias = humanize_action_name(command.action.name());
+                        (alias != command.name.as_ref())
+                            .then(|| StringMatchCandidate::new(index * 2 + 1, alias))
+                    }));
+                }
 
                 let mut matches = fuzzy_nucleo::match_strings_async(
                     &candidates,
@@ -625,6 +676,17 @@ impl PickerDelegate for CommandPaletteDelegate {
                     executor,
                 )
                 .await;
+
+                let mut matched_commands = HashSet::new();
+                matches.retain_mut(|result| {
+                    let alias_match = result.candidate_id % 2 == 1;
+                    result.candidate_id /= 2;
+                    if alias_match {
+                        result.string = commands[result.candidate_id].name.clone();
+                        result.positions.clear();
+                    }
+                    matched_commands.insert(result.candidate_id)
+                });
 
                 let used_commands = commands
                     .iter()
@@ -713,18 +775,6 @@ impl PickerDelegate for CommandPaletteDelegate {
 
     fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         if secondary {
-            if self.matches.is_empty() {
-                return;
-            }
-            let Some(selected_command) = self.selected_command() else {
-                return;
-            };
-            let action_name = selected_command.action.name();
-            let open_keymap = Box::new(zed_actions::ChangeKeybinding {
-                action: action_name.to_string(),
-            });
-            window.dispatch_action(open_keymap, cx);
-            self.dismissed(window, cx);
             return;
         }
 
@@ -775,6 +825,7 @@ impl PickerDelegate for CommandPaletteDelegate {
             ListItem::new(ix)
                 .inset(true)
                 .spacing(ListItemSpacing::Sparse)
+                .height(px(32.))
                 .toggle_state(selected)
                 .child(
                     h_flex()
@@ -797,7 +848,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                                     &*command.action,
                                     &self.previous_focus_handle,
                                     cx,
-                                ))
+                                ).map(|binding| binding.size(rems_from_px(11_f32))))
                                 .when(command.usage.is_some(), |this| {
                                     this.child(Self::render_history_button(
                                         ix,
@@ -812,48 +863,27 @@ impl PickerDelegate for CommandPaletteDelegate {
 
     fn render_footer(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
-        let selected_command = self.selected_command()?;
-        let keybind =
-            KeyBinding::for_action_in(&*selected_command.action, &self.previous_focus_handle, cx);
-
-        let focus_handle = &self.previous_focus_handle;
-        let keybinding_buttons = if keybind.has_binding(window) {
-            Button::new("change", "Change Keybinding…")
-                .key_binding(
-                    KeyBinding::for_action_in(&menu::SecondaryConfirm, focus_handle, cx)
-                        .map(|kb| kb.size(rems_from_px(12_f32))),
-                )
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
-                })
-        } else {
-            Button::new("add", "Add Keybinding…")
-                .key_binding(
-                    KeyBinding::for_action_in(&menu::SecondaryConfirm, focus_handle, cx)
-                        .map(|kb| kb.size(rems_from_px(12_f32))),
-                )
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
-                })
-        };
+        self.selected_command()?;
 
         Some(
             h_flex()
                 .w_full()
-                .p_1p5()
-                .gap_1()
-                .justify_end()
+                .px(px(12.))
+                .py(px(5.))
+                .justify_between()
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
-                .child(keybinding_buttons)
+                .child(Label::new("↑ ↓  选择命令").size(LabelSize::Small).color(Color::Muted))
                 .child(
-                    Button::new("run-action", "Run")
+                    Button::new("run-action", "执行")
+                        .style(ButtonStyle::Filled)
+                        .size(ButtonSize::Medium)
                         .key_binding(
-                            KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
+                            KeyBinding::for_action(&menu::Confirm, cx)
+                                .map(|binding| binding.size(rems_from_px(11_f32))),
                         )
                         .on_click(|_, window, cx| {
                             window.dispatch_action(menu::Confirm.boxed_clone(), cx)
@@ -862,6 +892,39 @@ impl PickerDelegate for CommandPaletteDelegate {
                 .into_any(),
         )
     }
+}
+
+fn localized_command_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "auto_update::ViewReleaseNotes" => "查看发布说明",
+        "auto_update::ViewReleaseNotesLocally" => "查看本地发布说明",
+        "buffer_search::DeployReplace" => "在文件内替换",
+        "buffer_search::Dismiss" => "关闭文件搜索",
+        "buffer_search::UseSelectionForFind" => "查找所选文字",
+        "editor::GoToDiagnostic" => "跳转到下一条诊断",
+        "editor::GoToPreviousDiagnostic" => "跳转到上一条诊断",
+        "editor::GoToDefinition" => "跳转到定义",
+        "editor::GoToTypeDefinition" => "跳转到类型定义",
+        "editor::GoToImplementation" => "跳转到实现",
+        "editor::FindAllReferences" => "查找所有引用",
+        "editor::ToggleCodeActions" => "显示代码操作",
+        "editor::ToggleOutline" => "打开文件大纲",
+        "editor::ToggleSoftWrap" => "切换软换行",
+        "editor::ToggleInlayHints" => "切换行内提示",
+        "editor::ToggleLineNumbers" => "切换行号",
+        "editor::ToggleMinimap" => "切换代码小地图",
+        "editor::FoldAll" => "折叠全部",
+        "editor::UnfoldAll" => "展开全部",
+        "editor::SortLinesCaseSensitive" => "对行排序（区分大小写）",
+        "editor::SortLinesCaseInsensitive" => "对行排序（不区分大小写）",
+        "file_finder::Toggle" => "快速打开文件",
+        "outline::ToggleOutline" => "打开符号大纲",
+        "project_search::ToggleFocus" => "工程搜索",
+        "terminal_panel::ToggleFocus" => "切换到终端",
+        "workspace::CopyPath" => "复制文件路径",
+        "workspace::CopyRelativePath" => "复制相对路径",
+        _ => return None,
+    })
 }
 
 pub fn humanize_action_name(name: &str) -> String {

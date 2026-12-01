@@ -725,7 +725,7 @@ async fn batch_trash_warns_about_unsaved_changes(cx: &mut gpui::TestAppContext) 
     });
 
     cx.redo().await;
-    cx.assert_prompt("1 of these has unsaved changes, which will be lost.");
+    cx.assert_prompt("其中 1 项有未保存的修改，这些修改将会丢失。");
 
     cx.answer("Cancel");
     cx.assert_fs_state_is(&["a.txt", "b.txt"]);

@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use smallvec::SmallVec;
-use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
+use ui::{ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 
 use platform_title_bar::TitleBarSettings;
 
@@ -196,8 +196,8 @@ impl ApplicationMenu {
                         .style(ButtonStyle::Subtle)
                         .icon_size(IconSize::Small)
                         .tab_index(0isize)
-                        .aria_label("Application menu"),
-                        Tooltip::text("Open Application Menu"),
+                        .aria_label("应用菜单"),
+                        Tooltip::text("打开应用菜单"),
                     )
                     .with_handle(handle),
             )
@@ -207,6 +207,17 @@ impl ApplicationMenu {
         let current_handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
+        let menu_label: SharedString = match menu_name.as_ref() {
+            "Chert" => "Chert".into(),
+            "File" => "文件".into(),
+            "Edit" => "编辑".into(),
+            "Selection" => "选择".into(),
+            "View" => "视图".into(),
+            "Go" => "跳转".into(),
+            "Window" => "窗口".into(),
+            "Help" => "帮助".into(),
+            _ => menu_name.clone(),
+        };
         let entry = entry.clone();
 
         let all_handles: Vec<_> = self
@@ -224,13 +235,28 @@ impl ApplicationMenu {
                         Self::build_menu_from_items(entry.clone(), window, cx).into()
                     })
                     .trigger(
-                        Button::new(
-                            SharedString::from(format!("{}-menu-trigger", menu_name)),
-                            menu_name,
-                        )
-                        .style(ButtonStyle::Subtle)
-                        .label_size(LabelSize::Small)
-                        .tab_index(0isize),
+                        ButtonLike::new(SharedString::from(format!("{}-menu-trigger", menu_name)))
+                            .style(ButtonStyle::Subtle)
+                            .height(px(32.).into())
+                            .toggle_state(current_handle.is_deployed())
+                            .aria_label(menu_label.clone())
+                            .child(
+                                div().px(px(10.)).child(
+                                    Label::new(menu_label)
+                                        .size(LabelSize::Custom(rems_from_px(15_f32)))
+                                        .weight(
+                                            if current_handle.is_deployed() || menu_name == "Chert" {
+                                                gpui::FontWeight::SEMIBOLD
+                                            } else {
+                                                gpui::FontWeight::MEDIUM
+                                            },
+                                        )
+                                        .when(menu_name == "Chert", |label| {
+                                            label.color(Color::Accent)
+                                        }),
+                                ),
+                            )
+                            .tab_index(0isize),
                     )
                     .with_handle(current_handle.clone()),
             )
@@ -359,7 +385,7 @@ impl Render for ApplicationMenu {
             .key_context("ApplicationMenu")
             .flex()
             .flex_row()
-            .gap_x_1()
+            .gap(px(2.))
             .when(!all_menus_shown && !self.entries.is_empty(), |this| {
                 this.child(self.render_application_menu(&self.entries[0]))
             })
@@ -525,7 +551,7 @@ mod tests {
 
         cx.update(|cx| {
             cx.set_menus(vec![
-                Menu::new("Zed").items([MenuItem::action(
+                Menu::new("Chert").items([MenuItem::action(
                     "Settings",
                     OpenApplicationMenu(String::new()),
                 )]),
@@ -537,7 +563,7 @@ mod tests {
 
         let zed_handle = cx.update(|window, cx| {
             let zed_handle = app_menu.read_with(cx, |app_menu, _| {
-                menu_entry(&app_menu.entries, "Zed").handle.clone()
+                menu_entry(&app_menu.entries, "Chert").handle.clone()
             });
             zed_handle.show(window, cx);
             zed_handle

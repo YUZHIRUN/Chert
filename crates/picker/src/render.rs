@@ -70,7 +70,9 @@ impl<D: PickerDelegate> Render for Picker<D> {
         // off.
         let has_preview = self.preview.is_some();
         let content = div()
-            .when(self.draws_own_container(), |this| this.elevation_3(cx))
+            .when(self.draws_own_container(), |this| {
+                this.elevation_3(cx).rounded(px(10.))
+            })
             .when(has_preview, |this| this.overflow_hidden())
             .child(content);
 
@@ -110,11 +112,22 @@ impl<D: PickerDelegate> Picker<D> {
             })
             .child(
                 h_flex()
-                    .h_9()
-                    .px_2p5()
+                    .h(px(32.))
+                    .mx(px(8.))
+                    .my(px(6.))
+                    .px(px(8.))
+                    .gap(px(6.))
                     .flex_none()
-                    .overflow_hidden()
-                    .child(div().flex_1().child(editor.render(window, cx)))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if self.focus_handle(cx).contains_focused(window, cx) {
+                        cx.theme().colors().border_focused
+                    } else {
+                        cx.theme().colors().border_variant
+                    })
+                    .bg(cx.theme().colors().editor_background)
+                    .child(Icon::new(IconName::MagnifyingGlass).size(IconSize::Small).color(Color::Muted))
+                    .child(div().flex_1().min_w_0().child(editor.render(window, cx)))
                     .children(self.delegate.searchbar_trailer(window, cx))
                     .when(self.delegate.supports_multi_select(), |this| {
                         this.child(self.render_multi_select_toggle(cx))
@@ -134,7 +147,7 @@ impl<D: PickerDelegate> Picker<D> {
             .icon_size(IconSize::Small)
             .toggle_state(active)
             .tooltip(move |_window, cx| {
-                Tooltip::for_action_in("Toggle Multi Select", &ToggleMultiSelect, &focus_handle, cx)
+                Tooltip::for_action_in("切换多选模式", &ToggleMultiSelect, &focus_handle, cx)
             })
             .on_click(cx.listener(|_, _, window, cx| {
                 window.dispatch_action(ToggleMultiSelect.boxed_clone(), cx);

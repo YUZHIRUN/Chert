@@ -117,7 +117,7 @@ pub fn init(cx: &mut App) {
                         workspace.activate_item(&existing, true, true, window, cx);
                     } else {
                         let settings_page = cx
-                            .new(|cx| WelcomePage::new(workspace.weak_handle(), false, window, cx));
+                            .new(|cx| WelcomePage::new(workspace.weak_handle(), window, cx));
                         workspace.add_item_to_active_pane(
                             Box::new(settings_page),
                             None,
@@ -189,7 +189,7 @@ pub fn show_onboarding_view(app_state: Arc<AppState>, cx: &mut App) -> Task<anyh
         |workspace, window, cx| {
             {
                 workspace.toggle_dock(DockPosition::Left, window, cx);
-                let onboarding_page = Onboarding::new(workspace, cx);
+                let onboarding_page = cx.new(|cx| WelcomePage::new(workspace.weak_handle(), window, cx));
                 workspace.add_item_to_center(Box::new(onboarding_page.clone()), window, cx);
 
                 window.focus(&onboarding_page.focus_handle(cx), cx);
@@ -472,7 +472,7 @@ fn go_to_welcome_page(cx: &mut App) {
                 pane.activate_item(idx, true, true, window, cx);
             } else {
                 let item = Box::new(
-                    cx.new(|cx| WelcomePage::new(workspace.weak_handle(), false, window, cx)),
+                    cx.new(|cx| WelcomePage::new(workspace.weak_handle(), window, cx)),
                 );
                 pane.add_item(item, true, true, Some(onboarding_idx), window, cx);
             }

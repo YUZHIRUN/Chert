@@ -1671,6 +1671,7 @@ pub struct Workspace {
     status_bar: Entity<StatusBar>,
     pub(crate) modal_layer: Entity<ModalLayer>,
     toast_layer: Entity<ToastLayer>,
+    activity_bar: Option<Box<dyn Fn(&Workspace, &mut Window, &mut Context<Workspace>) -> AnyElement>>,
     titlebar_item: Option<AnyView>,
     window_tabs_item: Option<AnyView>,
     titlebar_focus_handle: FocusHandle,
@@ -2171,6 +2172,7 @@ impl Workspace {
             status_bar,
             modal_layer,
             toast_layer,
+            activity_bar: None,
             titlebar_item: None,
             window_tabs_item: None,
             titlebar_focus_handle: cx.focus_handle(),
@@ -3513,6 +3515,10 @@ impl Workspace {
 
     pub fn client(&self) -> &Arc<Client> {
         &self.app_state.client
+    }
+
+    pub fn set_activity_bar(&mut self, render: impl Fn(&Workspace, &mut Window, &mut Context<Workspace>) -> AnyElement + 'static) {
+        self.activity_bar = Some(Box::new(render));
     }
 
     pub fn set_titlebar_item(&mut self, item: AnyView, _: &mut Window, cx: &mut Context<Self>) {
@@ -9669,7 +9675,7 @@ fn project_window_title(project: &Project, cx: &App) -> String {
 
     if title.is_empty() {
         // Keep the default untitled-window text instead of showing a blank title.
-        "empty project".to_string()
+        "空工作区".to_string()
     } else {
         title
     }
@@ -10261,9 +10267,11 @@ impl Render for Workspace {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
+                    .child(div().flex().flex_row().items_stretch().flex_1().min_h_0().w_full()
+                        .children(self.activity_bar.as_ref().map(|render| render(self, window, cx)))
+                        .child(div()
                             .id("workspace")
+                            .h_full().min_w_0()
                             .bg(colors.background)
                             .relative()
                             .flex_1()
@@ -10646,7 +10654,7 @@ impl Render for Workspace {
                                 })
                             }))
                             .children(self.render_notifications(window, cx)),
-                    )
+                    ))
                     .when(self.status_bar_visible(cx), |parent| {
                         parent.child(self.status_bar.clone())
                     })
@@ -13835,7 +13843,7 @@ mod tests {
             });
         });
         cx.executor().run_until_parked();
-        assert_eq!(cx.window_title().as_deref(), Some("empty project"));
+        assert_eq!(cx.window_title().as_deref(), Some("空工作区"));
     }
 
     #[gpui::test]

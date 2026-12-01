@@ -358,6 +358,7 @@ impl RenderOnce for ListItem {
                         )
                     })
                     .group("list_item")
+                    .when_some(self.height, |row, height| row.h(height))
                     .w_full()
                     .relative()
                     .gap_1()
@@ -402,7 +403,7 @@ impl RenderOnce for ListItem {
                     .when_some(self.tooltip, |this, tooltip| this.tooltip(tooltip))
                     .map(|this| {
                         if self.inset {
-                            this.rounded_sm()
+                            this.rounded(rems_from_px(5_f32))
                         } else {
                             // When an item is not inset draw the indent spacing inside of the item
                             this.ml(self.indent_level as f32 * self.indent_step_size)

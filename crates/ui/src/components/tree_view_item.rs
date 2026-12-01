@@ -132,13 +132,12 @@ impl Toggleable for TreeViewItem {
 
 impl RenderOnce for TreeViewItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let selected_bg = cx.theme().colors().element_active.opacity(0.5);
+        let selected_bg = cx.theme().colors().element_selected;
 
         let transparent_border = cx.theme().colors().border.opacity(0.);
-        let selected_border = cx.theme().colors().border.opacity(0.4);
         let focused_border = cx.theme().colors().border_focused;
 
-        let item_size = rems_from_px(28_f32);
+        let item_size = px(30.);
         let indentation_line = h_flex()
             .h(item_size)
             .w(px(22.))
@@ -178,14 +177,15 @@ impl RenderOnce for TreeViewItem {
                     .pl_0p5()
                     .pr_1()
                     .gap_2()
-                    .rounded_sm()
+                    .rounded(px(8.)).relative()
                     .border_1()
                     .border_color(transparent_border)
                     .focus_visible(|s| s.border_color(focused_border))
                     .when(self.selected, |this| {
-                        this.border_color(selected_border).bg(selected_bg)
+                        this.bg(selected_bg).child(div().absolute().left_0().top(px(6.)).bottom(px(6.))
+                            .w(px(3.)).rounded(px(2.)).bg(cx.theme().colors().text_accent))
                     })
-                    .hover(|s| s.bg(cx.theme().colors().element_hover))
+                    .when(!selected, |this| this.hover(|s| s.bg(cx.theme().colors().element_hover)))
                     .map(|this| {
                         let label = self.label;
 

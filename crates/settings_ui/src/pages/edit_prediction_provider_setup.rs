@@ -86,9 +86,9 @@ pub(crate) fn render_edit_prediction_setup_page(
         Some(
             render_api_key_provider(
                 IconName::AiOpenAiCompat,
-                "OpenAI Compatible API",
+                "OpenAI 兼容接口",
                 ApiKeyDocs::Custom {
-                    message: "The API key sent as Authorization: Bearer {key}.".into(),
+                    message: "以 Bearer 身份验证方式发送的 API 密钥。".into(),
                 },
                 open_ai_compatible_api_token(cx),
                 |cx| open_ai_compatible_api_url(cx),
@@ -129,14 +129,14 @@ fn render_provider_dropdown(window: &mut Window, cx: &mut App) -> AnyElement {
     let current_provider = AllLanguageSettings::get_global(cx)
         .edit_predictions
         .provider;
-    let current_provider_name = current_provider.display_name().unwrap_or("No provider set");
+    let current_provider_name = current_provider.display_name().map(provider_label).unwrap_or("尚未选择服务");
 
     let menu = ContextMenu::build(window, cx, move |mut menu, _, cx| {
         let available_providers = get_available_providers(cx);
         let fs = <dyn fs::Fs>::global(cx);
 
         for provider in available_providers {
-            let Some(name) = provider.display_name() else {
+            let Some(name) = provider.display_name().map(provider_label) else {
                 continue;
             };
             let is_current = provider == current_provider;
@@ -155,7 +155,7 @@ fn render_provider_dropdown(window: &mut Window, cx: &mut App) -> AnyElement {
         .id("provider-selector")
         .min_w_0()
         .gap_1p5()
-        .child(SettingsSectionHeader::new("Active Provider").no_padding(true))
+        .child(SettingsSectionHeader::new("当前服务").no_padding(true))
         .child(
             h_flex()
                 .pt_2p5()
@@ -167,9 +167,9 @@ fn render_provider_dropdown(window: &mut Window, cx: &mut App) -> AnyElement {
                         .w_full()
                         .min_w_0()
                         .max_w_1_2()
-                        .child(Label::new("Provider"))
+                        .child(Label::new("服务提供商"))
                         .child(
-                            Label::new("Select which provider to use for edit predictions.")
+                            Label::new("选择用于生成编辑预测的服务。")
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         ),
@@ -178,6 +178,7 @@ fn render_provider_dropdown(window: &mut Window, cx: &mut App) -> AnyElement {
                     DropdownMenu::new("provider-dropdown", current_provider_name, menu)
                         .tab_index(0)
                         .style(DropdownStyle::Outlined)
+                        .trigger_height(px(40.)).trigger_icon(IconName::ChevronDown)
                         .attach(gpui::Anchor::BottomRight),
                 ),
         )
@@ -262,39 +263,39 @@ fn render_api_key_provider(
             .flex_wrap()
             .gap_0p5()
             .child(
-                Label::new("Visit the")
+                Label::new("前往")
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             )
             .child(
-                ButtonLink::new(format!("{title} dashboard"), dashboard_url)
+                ButtonLink::new(format!("{title} 控制台"), dashboard_url)
                     .no_icon(true)
                     .label_size(LabelSize::Small)
                     .label_color(Color::Muted),
             )
             .child(
-                Label::new("to generate an API key.")
+                Label::new("生成 API 密钥。")
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             ),
     };
 
     let configured_card_label = if is_from_env_var {
-        "API Key Set in Environment Variable"
+        "已通过环境变量设置密钥"
     } else {
-        "API Key Configured"
+        "已配置 API 密钥"
     };
 
     let container = if has_key {
         base_container.child(header).child(
             ConfiguredApiCard::new(format!("{title}-reset-key"), configured_card_label)
-                .button_label("Reset Key")
+                .button_label("重置密钥")
                 .button_tab_index(0)
                 .disabled(is_from_env_var)
                 .when_some(env_var_name, |this, env_var_name| {
                     this.when(is_from_env_var, |this| {
                         this.tooltip_label(format!(
-                            "To reset your API key, unset the {} environment variable.",
+                            "清除环境变量 {} 即可重置 API 密钥。",
                             env_var_name
                         ))
                     })
@@ -316,12 +317,12 @@ fn render_api_key_provider(
                         .min_w_0()
                         .max_w_1_2()
                         .gap_0p5()
-                        .child(Label::new("API Key"))
+                        .child(Label::new("API 密钥"))
                         .child(description)
                         .when_some(env_var_name, |this, env_var_name| {
                             this.child({
                                 let label = format!(
-                                    "Or set the {} env var and restart Zed.",
+                                    "也可设置环境变量 {} 并重启 Chert。",
                                     env_var_name.as_ref()
                                 );
                                 Label::new(label).size(LabelSize::Small).color(Color::Muted)
@@ -332,7 +333,7 @@ fn render_api_key_provider(
                     SettingsInputField::new(format!("{}-api-key-input", title))
                         .tab_index(0)
                         .with_placeholder("xxxxxxxxxxxxxxxxxxxx")
-                        .aria_label(format!("{} API Key", title))
+                        .aria_label(format!("{} API 密钥", title))
                         .on_confirm(move |api_key, _window, cx| {
                             write_key(api_key.filter(|key| !key.is_empty()), cx);
                         }),
@@ -378,8 +379,8 @@ fn render_ollama_provider(
 fn ollama_settings() -> Box<[SettingsPageItem]> {
     Box::new([
         SettingsPageItem::SettingItem(SettingItem {
-            title: "API URL",
-            description: "The base URL of your Ollama server.",
+            title: "接口地址",
+            description: "Ollama 服务的基础地址。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -412,8 +413,8 @@ fn ollama_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Model",
-            description: "The Ollama model to use for edit predictions.",
+            title: "模型",
+            description: "用于编辑预测的 Ollama 模型。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -446,8 +447,8 @@ fn ollama_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Prompt Format",
-            description: "The prompt format to use when requesting predictions. Set to Infer to have the format inferred based on the model name.",
+            title: "提示词格式",
+            description: "选择预测请求的提示词格式。选择自动推断时，按模型名称确定格式。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -477,8 +478,8 @@ fn ollama_settings() -> Box<[SettingsPageItem]> {
             metadata: None,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Max Output Tokens",
-            description: "The maximum number of tokens to generate.",
+            title: "最大输出词元数",
+            description: "单次最多生成的词元数。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -508,8 +509,8 @@ fn ollama_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Prediction Debounce",
-            description: "Delay in milliseconds before automatically requesting a prediction after typing stops. Set to 0 to request predictions immediately.",
+            title: "预测等待时间",
+            description: "停止输入后请求预测的等待时间，单位为毫秒。设为 0 可立即请求。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -544,8 +545,8 @@ fn ollama_settings() -> Box<[SettingsPageItem]> {
 fn open_ai_compatible_settings() -> Box<[SettingsPageItem]> {
     Box::new([
         SettingsPageItem::SettingItem(SettingItem {
-            title: "API URL",
-            description: "The URL of your OpenAI-compatible server's completions API.",
+            title: "接口地址",
+            description: "兼容 OpenAI 的补全接口地址。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -578,8 +579,8 @@ fn open_ai_compatible_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Model",
-            description: "The model string to pass to the OpenAI-compatible server.",
+            title: "模型",
+            description: "向兼容 OpenAI 的服务发送的模型标识。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -612,8 +613,8 @@ fn open_ai_compatible_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Prompt Format",
-            description: "The prompt format to use when requesting predictions. Set to Infer to have the format inferred based on the model name.",
+            title: "提示词格式",
+            description: "选择预测请求的提示词格式。选择自动推断时，按模型名称确定格式。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -643,8 +644,8 @@ fn open_ai_compatible_settings() -> Box<[SettingsPageItem]> {
             metadata: None,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Max Output Tokens",
-            description: "The maximum number of tokens to generate.",
+            title: "最大输出词元数",
+            description: "单次最多生成的词元数。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -674,8 +675,8 @@ fn open_ai_compatible_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Prediction Debounce",
-            description: "Delay in milliseconds before automatically requesting a prediction after typing stops. Set to 0 to request predictions immediately.",
+            title: "预测等待时间",
+            description: "停止输入后请求预测的等待时间，单位为毫秒。设为 0 可立即请求。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -710,8 +711,8 @@ fn open_ai_compatible_settings() -> Box<[SettingsPageItem]> {
 fn codestral_settings() -> Box<[SettingsPageItem]> {
     Box::new([
         SettingsPageItem::SettingItem(SettingItem {
-            title: "API URL",
-            description: "The API URL to use for Codestral.",
+            title: "接口地址",
+            description: "Codestral 服务的接口地址。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -744,8 +745,8 @@ fn codestral_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Max Tokens",
-            description: "The maximum number of tokens to generate.",
+            title: "最大词元数",
+            description: "单次最多生成的词元数。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -775,8 +776,8 @@ fn codestral_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Model",
-            description: "The Codestral model id to use.",
+            title: "模型",
+            description: "要使用的 Codestral 模型标识。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -809,8 +810,8 @@ fn codestral_settings() -> Box<[SettingsPageItem]> {
             files: USER,
         }),
         SettingsPageItem::SettingItem(SettingItem {
-            title: "Prediction Debounce",
-            description: "Delay in milliseconds before automatically requesting a prediction after typing stops. Set to 0 to request predictions immediately.",
+            title: "预测等待时间",
+            description: "停止输入后请求预测的等待时间，单位为毫秒。设为 0 可立即请求。",
             field: Box::new(SettingField {
                 organization_override: None,
                 pick: |settings| {
@@ -844,8 +845,8 @@ fn codestral_settings() -> Box<[SettingsPageItem]> {
 
 fn mercury_settings() -> Box<[SettingsPageItem]> {
     Box::new([SettingsPageItem::SettingItem(SettingItem {
-        title: "Prediction Debounce",
-        description: "Delay in milliseconds before automatically requesting a prediction after typing stops. Set to 0 to request predictions immediately.",
+        title: "预测等待时间",
+        description: "停止输入后请求预测的等待时间，单位为毫秒。设为 0 可立即请求。",
         field: Box::new(SettingField {
             organization_override: None,
             pick: |settings| {
@@ -878,8 +879,8 @@ fn mercury_settings() -> Box<[SettingsPageItem]> {
 
 fn zed_settings() -> Box<[SettingsPageItem]> {
     Box::new([SettingsPageItem::SettingItem(SettingItem {
-        title: "Prediction Debounce",
-        description: "Delay in milliseconds before automatically requesting a prediction after typing stops. Set to 0 to request predictions immediately.",
+        title: "预测等待时间",
+        description: "停止输入后请求预测的等待时间，单位为毫秒。设为 0 可立即请求。",
         field: Box::new(SettingField {
             organization_override: None,
             pick: |settings| {
@@ -926,7 +927,7 @@ fn render_zed_provider(
         .pt_8()
         .gap_1p5()
         .child(
-            SettingsSectionHeader::new("Zed Predictions")
+            SettingsSectionHeader::new("内置编辑预测")
                 .icon(IconName::ZedPredict)
                 .no_padding(true),
         )
@@ -935,8 +936,8 @@ fn render_zed_provider(
 
 fn copilot_settings() -> Box<[SettingsPageItem]> {
     Box::new([SettingsPageItem::SettingItem(SettingItem {
-        title: "Prediction Debounce",
-        description: "Delay in milliseconds before automatically requesting a prediction after typing stops. Set to 0 to request predictions immediately.",
+        title: "预测等待时间",
+        description: "停止输入后请求预测的等待时间，单位为毫秒。设为 0 可立即请求。",
         field: Box::new(SettingField {
             organization_override: None,
             pick: |settings| {
@@ -1002,4 +1003,12 @@ fn render_github_copilot_provider(
             .child(configuration_view)
             .child(div().px_neg_8().child(additional_fields)),
     )
+}
+
+fn provider_label(name: &str) -> &str {
+    match name {
+        "Zed AI" => "Zeta 编辑预测",
+        "OpenAI-Compatible API" => "OpenAI 兼容接口",
+        name => name,
+    }
 }

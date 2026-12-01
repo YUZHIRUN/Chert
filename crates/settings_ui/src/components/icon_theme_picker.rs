@@ -1,12 +1,20 @@
 use std::sync::Arc;
 
-use fuzzy::{StringMatch, StringMatchCandidate};
+use fuzzy::StringMatch;
 use gpui::{AnyElement, App, Context, DismissEvent, SharedString, Task, Window};
 use picker::{Picker, PickerDelegate};
 use theme::ThemeRegistry;
 use ui::{ListItem, ListItemSpacing, prelude::*};
 
 type IconThemePicker = Picker<IconThemePickerDelegate>;
+
+pub(crate) fn icon_theme_label(name: &str) -> &str {
+    if name == theme::DEFAULT_ICON_THEME_NAME {
+        "Chert 默认图标"
+    } else {
+        name
+    }
+}
 
 pub struct IconThemePickerDelegate {
     icon_themes: Vec<SharedString>,
@@ -82,7 +90,7 @@ impl PickerDelegate for IconThemePickerDelegate {
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Search icon themes…".into()
+        "搜索文件图标主题…".into()
     }
 
     fn update_matches(
@@ -106,16 +114,14 @@ impl PickerDelegate for IconThemePickerDelegate {
                 })
                 .collect()
         } else {
-            let _candidates: Vec<StringMatchCandidate> = icon_themes
-                .iter()
-                .enumerate()
-                .map(|(id, theme)| StringMatchCandidate::new(id, theme.as_ref()))
-                .collect();
-
+            let query = query.to_lowercase();
             icon_themes
                 .iter()
                 .enumerate()
-                .filter(|(_, theme)| theme.to_lowercase().contains(&query.to_lowercase()))
+                .filter(|(_, theme)| {
+                    theme.to_lowercase().contains(&query)
+                        || icon_theme_label(theme).to_lowercase().contains(&query)
+                })
                 .map(|(index, theme)| StringMatch {
                     candidate_id: index,
                     string: theme.to_string(),
@@ -177,7 +183,7 @@ impl PickerDelegate for IconThemePickerDelegate {
                 .inset(true)
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
-                .child(Label::new(theme_match.string.clone()))
+                .child(Label::new(icon_theme_label(&theme_match.string).to_owned()))
                 .into_any_element(),
         )
     }

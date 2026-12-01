@@ -6,17 +6,10 @@ use std::{
 use path::rel_path::RelPath;
 
 const SUGGESTIONS_BY_EXTENSION_ID: &[(&str, &[&str])] = &[
-    ("asciidoc", &["adoc", "asciidoc"]),
-    ("astro", &["astro"]),
-    ("beancount", &["bean", "beancount"]),
-    ("clojure", &["bb", "clj", "cljc", "cljd", "cljs", "edn"]),
     (
         "csharp",
         &["cs", "csproj", "proj", "props", "slnx", "targets"],
     ),
-    ("csv", &["csv"]),
-    ("cython", &["pyx", "pxd", "pxi"]),
-    ("dart", &["dart"]),
     (
         "dockerfile",
         &[
@@ -27,40 +20,6 @@ const SUGGESTIONS_BY_EXTENSION_ID: &[(&str, &[&str])] = &[
             "docker-compose.yaml",
             "docker-compose.yml",
             "dockerfile",
-        ],
-    ),
-    ("elisp", &["el"]),
-    (
-        "elixir",
-        &["eex", "ex", "exs", "heex", "leex", "mix.lock", "neex"],
-    ),
-    ("elm", &["elm"]),
-    ("env", &[".env", ".envrc", "env", "envrc"]),
-    (
-        "erlang",
-        &[
-            "app.src",
-            "Emakefile",
-            "erl",
-            "erlang",
-            "escript",
-            "hrl",
-            "rebar.config",
-            "xrl",
-            "yrl",
-        ],
-    ),
-    ("fish", &["fish"]),
-    (
-        "gdscript",
-        &[
-            "gd",
-            "gdextension",
-            "gdshader",
-            "gdshaderinc",
-            "godot",
-            "tres",
-            "tscn",
         ],
     ),
     (
@@ -88,35 +47,8 @@ const SUGGESTIONS_BY_EXTENSION_ID: &[(&str, &[&str])] = &[
             "gitattributes",
         ],
     ),
-    ("gleam", &["gleam"]),
-    (
-        "glsl",
-        &[
-            "comp", "frag", "geom", "glsl", "mesh", "rcall", "rgen", "rahit", "rchit", "rmiss",
-            "rint", "task", "tesc", "tese", "vert",
-        ],
-    ),
-    ("graphql", &["gql", "graphql", "graphqls"]),
-    (
-        "groovy",
-        &["Jenkinsfile", "JenkinsFile", "gradle", "groovy"],
-    ),
-    ("haskell", &["cabal", "hs", "lhs"]),
     ("html", &["htm", "html", "shtml"]),
-    ("ini", &["inf", "ini"]),
     ("java", &["java", "properties"]),
-    ("json5", &["json5"]),
-    ("julia", &["jl"]),
-    ("just", &["JUSTFILE", "Justfile", "just", "justfile"]),
-    ("kotlin", &["kt", "kts"]),
-    (
-        "latex",
-        &[
-            "bib", "biblatex", "bibtex", "cls", "dtx", "ins", "latex", "sty", "tex",
-        ],
-    ),
-    ("log", &["log"]),
-    ("lua", &["lua"]),
     (
         "make",
         &[
@@ -128,42 +60,12 @@ const SUGGESTIONS_BY_EXTENSION_ID: &[(&str, &[&str])] = &[
             "OCamlMakefile",
         ],
     ),
-    ("neocmake", &["CMakeLists.txt", "cmake"]),
-    ("nginx", &["nginx.conf"]),
-    ("nim", &["nim", "nim_format_string", "nimble", "nims"]),
-    ("nix", &["nix"]),
-    ("nu", &["nu", "nuon"]),
-    (
-        "ocaml",
-        &[
-            "dune",
-            "dune-project",
-            "dune-workspace",
-            "ml",
-            "mld",
-            "mli",
-            "mll",
-            "mlx",
-            "mly",
-            "re",
-            "rei",
-        ],
-    ),
-    ("odin", &["odin"]),
-    ("perl", &["pl", "pm", "pod", "t"]),
     ("php", &["php", "phpt", "phtml"]),
     ("powershell", &["ps1", "psm1"]),
-    ("prisma", &["prisma"]),
-    ("proto", &["proto"]),
-    ("purescript", &["purs"]),
     (
         "python-requirements",
         &["constraints.txt", "requirements.txt"],
     ),
-    ("r", &["R", "r"]),
-    ("racket", &["rkt"]),
-    ("rescript", &["res", "resi"]),
-    ("rst", &["rst"]),
     (
         "ruby",
         &[
@@ -208,23 +110,11 @@ const SUGGESTIONS_BY_EXTENSION_ID: &[(&str, &[&str])] = &[
             "Vagrantfile",
         ],
     ),
-    ("scala", &["mill", "scala", "sbt", "sc"]),
-    ("scheme", &["scm", "ss"]),
-    ("scss", &["sass", "scss"]),
-    ("solidity", &["sol", "yul"]),
     ("sql", &["sql"]),
-    ("svelte", &["svelte"]),
     ("swift", &["swift", "swiftinterface"]),
-    ("templ", &["templ"]),
-    ("terraform", &["hcl", "tf", "tfvars", "tofu"]),
     ("toml", &["Cargo.lock", "Pipfile", "toml", "uv.lock"]),
-    ("typst", &["typ", "typst"]),
     ("vue", &["vue"]),
-    ("wgsl", &["wgsl"]),
-    ("windows-batch", &["bat", "cmd"]),
-    ("wit", &["wit"]),
     ("xml", &["xml"]),
-    ("zig", &["zig", "zon"]),
 ];
 
 pub struct LanguageAdditionSuggestion {
@@ -236,35 +126,7 @@ pub struct LanguageAdditionSuggestion {
     pub install_message: &'static str,
 }
 
-const SUGGESTIONS_BY_LANGUAGE: &[LanguageAdditionSuggestion] = &[LanguageAdditionSuggestion {
-    extension_id: "emmet",
-    languages: &[
-        "Angular",
-        "Blade",
-        "CSS",
-        "Django",
-        "ERB",
-        "Elixir",
-        "HEEx",
-        "HTML",
-        "HTML+ERB",
-        "JavaScript",
-        "Jinja2",
-        "LESS",
-        "Liquid",
-        "Nunjucks",
-        "PHP",
-        "SCSS",
-        "Statamic Antlers",
-        "TSX",
-        "Twig",
-        "Vue.js",
-    ],
-    title: "Emmet is available for this file",
-    description: "Emmet expands abbreviations such as `ul>li*3` into HTML and `m10` into CSS.",
-    docs_url: "https://zed.dev/docs/languages/emmet",
-    install_message: "Install Emmet",
-}];
+const SUGGESTIONS_BY_LANGUAGE: &[LanguageAdditionSuggestion] = &[];
 
 fn suggested_extensions() -> &'static HashMap<&'static str, Arc<str>> {
     static SUGGESTIONS_BY_PATH_SUFFIX: OnceLock<HashMap<&str, Arc<str>>> = OnceLock::new();
@@ -357,31 +219,19 @@ mod tests {
         );
         assert_eq!(
             suggest_extension(rel_path("a/b/c/d/test.gleam")),
-            Some(SuggestedExtension {
-                extension_id: "gleam".into(),
-                file_name_or_extension: "gleam".into()
-            })
+            None
         );
         assert_eq!(
             suggest_extension(rel_path("a/b/c/d/test.sol")),
-            Some(SuggestedExtension {
-                extension_id: "solidity".into(),
-                file_name_or_extension: "sol".into()
-            })
+            None
         );
         assert_eq!(
             suggest_extension(rel_path("a/b/c/d/test.jl")),
-            Some(SuggestedExtension {
-                extension_id: "julia".into(),
-                file_name_or_extension: "jl".into()
-            })
+            None
         );
         assert_eq!(
             suggest_extension(rel_path("script.pl")),
-            Some(SuggestedExtension {
-                extension_id: "perl".into(),
-                file_name_or_extension: "pl".into()
-            })
+            None
         );
         assert_eq!(
             suggest_extension(rel_path("app/uv.lock")),
@@ -390,13 +240,11 @@ mod tests {
                 file_name_or_extension: "uv.lock".into()
             })
         );
+        assert!(additional_suggestion_for_language("HTML").is_none());
         // Dotfiles have no `Path::extension`, so they match by name.
         assert_eq!(
             suggest_extension(rel_path(".envrc")),
-            Some(SuggestedExtension {
-                extension_id: "env".into(),
-                file_name_or_extension: ".envrc".into()
-            })
+            None
         );
         assert_eq!(
             suggest_extension(rel_path(".gitattributes")),

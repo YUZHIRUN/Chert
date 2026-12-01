@@ -320,6 +320,7 @@ pub async fn sensitive_settings_kind(
     // `.zed/` or `.agents/skills/`.
     if path.components().any(|component| {
         component_matches_ignore_ascii_case(component.as_os_str(), local_settings_folder)
+            || component_matches_ignore_ascii_case(component.as_os_str(), ".zed")
     }) {
         return Some(SensitiveSettingsKind::Local);
     }
@@ -339,6 +340,7 @@ pub async fn sensitive_settings_kind(
 
             if relative.components().any(|component| {
                 component_matches_ignore_ascii_case(component.as_os_str(), local_settings_folder)
+            || component_matches_ignore_ascii_case(component.as_os_str(), ".zed")
             }) {
                 return Some(SensitiveSettingsKind::Local);
             }
@@ -663,6 +665,7 @@ pub fn authorize_file_edit(
     let local_settings_folder = paths::local_settings_folder_name();
     let is_local_settings = path.components().any(|component| {
         component_matches_ignore_ascii_case(component.as_os_str(), local_settings_folder)
+            || component_matches_ignore_ascii_case(component.as_os_str(), ".zed")
     });
     let is_agents_skills = is_agents_skills_path(path);
 

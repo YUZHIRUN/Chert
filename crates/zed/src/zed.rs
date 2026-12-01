@@ -24,7 +24,6 @@ use assets::Assets;
 use breadcrumbs::Breadcrumbs;
 use client::zed_urls;
 use collections::VecDeque;
-use debugger_ui::debugger_panel::DebugPanel;
 use editor::{Editor, MultiBuffer};
 use extension_host::ExtensionStore;
 use feature_flags::{FeatureFlagAppExt as _, PanicFeatureFlag};
@@ -110,7 +109,7 @@ use zed_actions::{
     OpenServerSettings, OpenSettingsFile, OpenStatusPage, OpenZedUrl, Quit,
 };
 
-const DOCS_URL: &str = "https://zed.dev/docs/";
+const DOCS_URL: &str = "https://github.com/YUZHIRUN/Chert";
 const STATUS_URL: &str = "https://status.zed.dev";
 const MERCH_URL: &str = "https://merch.zed.dev/";
 
@@ -240,28 +239,8 @@ pub fn init(cx: &mut App) {
             open_bundled_file(
                 workspace,
                 asset_str::<Assets>("licenses.md"),
-                "Open Source License Attribution",
+                "开源许可与署名",
                 "Markdown",
-                window,
-                cx,
-            );
-        });
-    })
-    .on_action(|&zed_actions::OpenKeymapFile, cx| {
-        with_active_or_new_workspace(cx, |_, window, cx| {
-            open_settings_file(
-                paths::keymap_file(),
-                || settings::initial_keymap_content().as_ref().into(),
-                window,
-                cx,
-            );
-        });
-    })
-    .on_action(|_: &OpenSettingsFile, cx| {
-        with_active_or_new_workspace(cx, |_, window, cx| {
-            open_settings_file(
-                paths::settings_file(),
-                || settings::initial_user_settings_content().as_ref().into(),
                 window,
                 cx,
             );
@@ -270,26 +249,6 @@ pub fn init(cx: &mut App) {
     .on_action(|_: &OpenAccountSettings, cx| {
         with_active_or_new_workspace(cx, |_, _, cx| {
             cx.open_url(&zed_urls::account_url(cx));
-        });
-    })
-    .on_action(|_: &OpenTasks, cx| {
-        with_active_or_new_workspace(cx, |_, window, cx| {
-            open_settings_file(
-                paths::tasks_file(),
-                || settings::initial_tasks_content().as_ref().into(),
-                window,
-                cx,
-            );
-        });
-    })
-    .on_action(|_: &OpenDebugTasks, cx| {
-        with_active_or_new_workspace(cx, |_, window, cx| {
-            open_settings_file(
-                paths::debug_scenarios_file(),
-                || settings::initial_debug_tasks_content().as_ref().into(),
-                window,
-                cx,
-            );
         });
     })
     .on_action(|_: &ShowDefaultSemanticTokenRules, cx| {
@@ -304,33 +263,118 @@ pub fn init(cx: &mut App) {
             );
         });
     })
-    .on_action(|_: &OpenDefaultSettings, cx| {
-        with_active_or_new_workspace(cx, |workspace, window, cx| {
-            open_bundled_file(
-                workspace,
-                settings::default_settings(),
-                "Default Settings",
-                "JSON",
-                window,
-                cx,
-            );
-        });
-    })
-    .on_action(|_: &zed_actions::OpenDefaultKeymap, cx| {
-        with_active_or_new_workspace(cx, |workspace, window, cx| {
-            open_bundled_file(
-                workspace,
-                settings::default_keymap(),
-                "Default Key Bindings",
-                "JSON",
-                window,
-                cx,
-            );
-        });
-    })
     .on_action(|_: &About, cx| {
         open_about_window(cx);
     });
+}
+
+fn render_activity_bar(
+    workspace: &Workspace,
+    _: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> gpui::AnyElement {
+    let show_tree =
+        project_panel::project_panel_settings::ProjectPanelSettings::get_global(cx).button;
+    let show_search = editor::EditorSettings::get_global(cx).search.button;
+    let tree_open = workspace.panel::<ProjectPanel>(cx).is_some_and(|panel| {
+        workspace.all_docks().iter().any(|dock| {
+            dock.read(cx)
+                .visible_panel()
+                .is_some_and(|visible| visible.panel_id() == panel.entity_id())
+        })
+    });
+    let searching = workspace
+        .active_item_as::<search::ProjectSearchView>(cx)
+        .is_some();
+    let colors = cx.theme().colors();
+    let button = |id, icon, name: &'static str, selected| {
+        h_flex()
+            .id(id)
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(name)
+            .tab_index(0isize)
+            .relative()
+            .w(px(36.))
+            .h(px(36.))
+            .justify_center()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.element_hover))
+            .focus_visible(|style| style.border_color(colors.border_focused))
+            .when(selected, |this| {
+                this.bg(colors.element_selected).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(8.))
+                        .bottom(px(8.))
+                        .w(px(3.))
+                        .rounded(px(2.))
+                        .bg(colors.text_accent),
+                )
+            })
+            .child(Icon::new(icon).size(IconSize::Medium).color(if selected {
+                Color::Accent
+            } else {
+                Color::Muted
+            }))
+    };
+    v_flex()
+        .h_full()
+        .w(px(48.))
+        .flex_none()
+        .items_center()
+        .pt(px(8.))
+        .gap(px(6.))
+        .bg(colors.title_bar_background)
+        .border_r_1()
+        .border_color(colors.border_variant)
+        .when(!show_tree && !show_search, |rail| rail.hidden())
+        .when(show_tree, |rail| {
+            rail.child(
+                button(
+                    "activity-files",
+                    IconName::FileTree,
+                    "工程文件树",
+                    tree_open,
+                )
+                .tooltip(|_, cx| {
+                    ui::Tooltip::for_action(
+                        "工程文件树",
+                        &zed_actions::project_panel::ToggleFocus,
+                        cx,
+                    )
+                })
+                .on_click(cx.listener(move |workspace, _, window, cx| {
+                    if tree_open {
+                        workspace.close_panel::<ProjectPanel>(window, cx);
+                        workspace.focus_center_pane(window, cx);
+                    } else {
+                        workspace.reveal_panel::<ProjectPanel>(window, cx);
+                    }
+                    cx.notify();
+                })),
+            )
+        })
+        .when(show_search, |rail| {
+            rail.child(
+                button(
+                    "activity-search",
+                    IconName::MagnifyingGlass,
+                    "工程搜索",
+                    searching,
+                )
+                .tooltip(|_, cx| {
+                    ui::Tooltip::for_action("工程搜索", &workspace::DeploySearch::default(), cx)
+                })
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(workspace::DeploySearch::default()), cx)
+                }),
+            )
+        })
+        .into_any_element()
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
@@ -600,7 +644,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             }
         });
 
-        let search_button = cx.new(|_| search::search_status_button::SearchButton::new());
+        workspace.set_activity_bar(render_activity_bar);
         let diagnostic_summary =
             cx.new(|cx| diagnostics::items::DiagnosticIndicator::new(workspace, cx));
         let active_file_name = cx.new(|_| workspace::active_file_name::ActiveFileName::new());
@@ -633,7 +677,6 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         let merge_conflict_indicator =
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
         workspace.status_bar().update(cx, |status_bar, cx| {
-            status_bar.add_left_item(search_button, window, cx);
             status_bar.add_left_item(lsp_button, window, cx);
             status_bar.add_left_item(diagnostic_summary, window, cx);
             status_bar.add_left_item(active_file_name, window, cx);
@@ -781,9 +824,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         let outline_panel = OutlinePanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
-        let channels_panel =
-            collab_ui::collab_panel::CollabPanel::load(workspace_handle.clone(), cx.clone());
-        let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
 
         async fn add_panel_when_ready(
             panel_task: impl Future<Output = anyhow::Result<Entity<impl workspace::Panel>>> + 'static,
@@ -805,8 +845,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             add_panel_when_ready(outline_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(terminal_panel, workspace_handle.clone(), cx.clone()),
             add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
-            add_panel_when_ready(channels_panel, workspace_handle.clone(), cx.clone()),
-            add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
             initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
         );
 
@@ -920,8 +958,6 @@ fn register_actions(
 ) {
     workspace
         .register_action(|_, _: &OpenDocs, _, cx| cx.open_url(DOCS_URL))
-        .register_action(|_, _: &OpenStatusPage, _, cx| cx.open_url(STATUS_URL))
-        .register_action(|_, _: &GetMerch, _, cx| cx.open_url(MERCH_URL))
         .register_action(
             |workspace: &mut Workspace,
              _: &input_latency_ui::DumpInputLatencyHistogram,
@@ -1309,10 +1345,6 @@ fn register_actions(
                 |_, _, _| None,
             );
         })
-        .register_action(open_project_settings_file)
-        .register_action(open_project_tasks_file)
-        .register_action(open_worktree_setup_tasks_file)
-        .register_action(open_project_debug_tasks_file)
         .register_action(
             |workspace: &mut Workspace,
              _: &zed_actions::project_panel::ToggleFocus,
@@ -1573,7 +1605,7 @@ fn open_about_window(cx: &mut App) {
             let version = env!("CARGO_PKG_VERSION");
 
             let debug = if cfg!(debug_assertions) {
-                "(debug)"
+                "（开发版）"
             } else {
                 ""
             };
@@ -1639,14 +1671,14 @@ fn open_about_window(cx: &mut App) {
                             .child(Headline::new(self.message.clone()))
                             .when_some(self.commit.clone(), |this, commit| {
                                 this.child(
-                                    Label::new("Commit")
+                                    Label::new("提交版本")
                                         .color(Color::Muted)
                                         .size(LabelSize::XSmall),
                                 )
                                 .child(Label::new(commit).size(LabelSize::Small))
                             })
                             .child(
-                                Label::new("Version")
+                                Label::new("版本")
                                     .color(Color::Muted)
                                     .size(LabelSize::XSmall),
                             )
@@ -1664,7 +1696,7 @@ fn open_about_window(cx: &mut App) {
                                         window.remove_window();
                                     }))
                                     .child(
-                                        Button::new("ok", "OK")
+                                        Button::new("ok", "确定")
                                             .full_width()
                                             .style(ButtonStyle::OutlinedGhost)
                                             .toggle_state(ok_is_focused)
@@ -1684,7 +1716,7 @@ fn open_about_window(cx: &mut App) {
                                         },
                                     ))
                                     .child(
-                                        Button::new("copy", "Copy")
+                                        Button::new("copy", "复制")
                                             .full_width()
                                             .style(ButtonStyle::Tinted(TintColor::Accent))
                                             .toggle_state(copy_is_focused)
@@ -1732,7 +1764,7 @@ fn open_about_window(cx: &mut App) {
     cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("About Zed".into()),
+                title: Some("关于 Chert".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),
@@ -3932,7 +3964,7 @@ mod tests {
                     "parent": {"README.md": "", "src": {"README.md": ""}},
                     "local_settings": {
                         "README.md": "",
-                        ".zed": {
+                        ".chert": {
                             "settings.json": r#"{"on_new_window": "readme"}"#
                         }
                     },
@@ -6384,7 +6416,7 @@ mod tests {
         for theme_name in themes.list().into_iter().map(|meta| meta.name) {
             let theme = themes.get(&theme_name).unwrap();
             assert_eq!(theme.name, theme_name);
-            if theme.name.as_ref() == "One Dark" {
+            if theme.name.as_ref() == theme::DEFAULT_DARK_THEME {
                 has_default_theme = true;
             }
         }
@@ -6651,14 +6683,14 @@ mod tests {
             .insert_tree(
                 Path::new("/root"),
                 json!({
-                    ".zed": {
+                    ".chert": {
                         "settings.json": settings_init
                     }
                 }),
             )
             .await;
 
-        eprintln!("Created project with .zed/settings.json containing UNIQUEVALUE");
+        eprintln!("Created project with .chert/settings.json containing UNIQUEVALUE");
 
         // 2. Create a project with the file system and load it
         let project = Project::test(app_state.fs.clone(), [Path::new("/root")], cx).await;
@@ -6666,7 +6698,7 @@ mod tests {
         // Save original settings content for comparison
         let original_settings = app_state
             .fs
-            .load(Path::new("/root/.zed/settings.json"))
+            .load(Path::new("/root/.chert/settings.json"))
             .await
             .unwrap();
 
@@ -6683,7 +6715,7 @@ mod tests {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |worktree_settings| {
                 worktree_settings.project.worktree.file_scan_exclusions =
-                    Some(SplicingVec::from(vec![".zed".to_string()]));
+                    Some(SplicingVec::from(vec![".chert".to_string()]));
             });
         });
 
@@ -6696,7 +6728,7 @@ mod tests {
         let worktree = cx.update(|cx| project.read(cx).worktrees(cx).next().unwrap());
 
         let has_zed_entry =
-            cx.update(|cx| worktree.read(cx).entry_for_path(rel_path(".zed")).is_some());
+            cx.update(|cx| worktree.read(cx).entry_for_path(rel_path(".chert")).is_some());
 
         eprintln!(
             "Is .zed directory visible in worktree after exclusion: {}",
@@ -6732,7 +6764,7 @@ mod tests {
         // 8. Verify file contents after calling function
         let new_content = app_state
             .fs
-            .load(Path::new("/root/.zed/settings.json"))
+            .load(Path::new("/root/.chert/settings.json"))
             .await
             .unwrap();
 

@@ -262,12 +262,12 @@ impl RenderOnce for SettingsInputField {
             .group("settings-input-field-editor")
             .relative()
             .py_1()
-            .px_2()
-            .h_8()
+            .px(px(12.))
+            .h(px(40.))
             .min_w_64()
-            .rounded_md()
+            .rounded(px(8.))
             .border_1()
-            .border_color(theme_colors.border)
+            .border_color(theme_colors.border_variant)
             .bg(theme_colors.editor_background)
             .map(|this| {
                 let focus_handle = editor.focus_handle(cx);
@@ -277,7 +277,8 @@ impl RenderOnce for SettingsInputField {
                     focus_handle
                 };
                 this.track_focus(&focus_handle)
-                    .focus(|s| s.border_color(theme_colors.border_focused))
+                    .hover(|s| s.border_color(theme_colors.text.opacity(0.18)))
+                    .focus(|s| crate::components::field_focus(s, cx))
             })
             .child(editor)
             .child(
@@ -295,8 +296,8 @@ impl RenderOnce for SettingsInputField {
                                 IconButton::new("clear-button", IconName::Close)
                                     .icon_size(IconSize::Small)
                                     .icon_color(Color::Muted)
-                                    .aria_label("Clear")
-                                    .tooltip(Tooltip::text("Clear"))
+                                    .aria_label("清空")
+                                    .tooltip(Tooltip::text("清空"))
                                     .on_click(move |_, window, cx| {
                                         let Some(editor) = weak_editor_for_clear.upgrade() else {
                                             return;
@@ -315,8 +316,8 @@ impl RenderOnce for SettingsInputField {
                                 IconButton::new("confirm-button", IconName::Check)
                                     .icon_size(IconSize::Small)
                                     .icon_color(Color::Success)
-                                    .aria_label("Confirm")
-                                    .tooltip(Tooltip::text("Enter to Confirm"))
+                                    .aria_label("确认")
+                                    .tooltip(Tooltip::text("按回车确认"))
                                     .on_click(move |_, window, cx| {
                                         let Some(confirm) = confirm_for_button.as_ref() else {
                                             return;

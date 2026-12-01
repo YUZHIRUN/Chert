@@ -68,6 +68,7 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
         _cx: &mut Context<Self>,
     ) {
     }
+    const ACTIVITY_BAR_ICON: bool = false;
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
     fn toggle_action(&self) -> Box<dyn Action>;
@@ -122,6 +123,7 @@ pub trait PanelHandle: Send + Sync {
     fn supports_flexible_size(&self, cx: &App) -> bool;
     fn has_flexible_size(&self, window: &Window, cx: &App) -> bool;
     fn set_flexible_size(&self, flexible: bool, window: &mut Window, cx: &mut App);
+    fn icon_in_activity_bar(&self) -> bool;
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
     fn toggle_action(&self, window: &Window, cx: &App) -> Box<dyn Action>;
@@ -227,6 +229,7 @@ where
         self.update(cx, |this, cx| this.set_flexible_size(flexible, window, cx))
     }
 
+    fn icon_in_activity_bar(&self) -> bool { T::ACTIVITY_BAR_ICON }
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName> {
         self.read(cx).icon(window, cx)
     }
@@ -1412,6 +1415,9 @@ impl Render for PanelButtons {
             .iter()
             .enumerate()
             .filter_map(|(i, entry)| {
+                if entry.panel.icon_in_activity_bar() {
+                    return None;
+                }
                 let icon = entry.panel.icon(window, cx)?;
                 let icon_tooltip = entry
                     .panel

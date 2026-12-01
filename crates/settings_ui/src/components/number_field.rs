@@ -505,7 +505,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
             }
         };
 
-        let bg_color = cx.theme().colors().surface_background;
+        let bg_color = cx.theme().colors().editor_background;
         let hover_bg_color = cx.theme().colors().element_hover;
 
         let border_color = cx.theme().colors().border_variant;
@@ -514,12 +514,9 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
         let base_button = |icon: IconName| {
             h_flex()
                 .cursor_pointer()
-                .p_1p5()
-                .size_full()
+                .w(px(36.)).h_full().flex_none()
                 .justify_center()
                 .overflow_hidden()
-                .border_1()
-                .border_color(border_color)
                 .bg(bg_color)
                 .hover(|s| s.bg(hover_bg_color))
                 .focus_visible(|s| s.border_color(focus_border_color).bg(hover_bg_color))
@@ -585,13 +582,17 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                 this.child(
                     IconButton::new("reset", IconName::RotateCcw)
                         .icon_size(IconSize::Small)
-                        .aria_label("Reset to Default")
+                        .aria_label("恢复默认值")
                         .when_some(self.tab_index, |this, _| this.tab_index(0isize))
                         .on_click(on_reset),
                 )
             })
             .child({
                 h_flex()
+                    .h(px(40.)).w(px(164.))
+                    .rounded(px(8.)).border_1().border_color(border_color)
+                    .bg(bg_color)
+                    .in_focus(|style| crate::components::field_focus(style, cx))
                     .map(|decrement| {
                         let decrement_handler = {
                             let step_value = step_value.clone();
@@ -610,18 +611,16 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                             base_button(IconName::Dash)
                                 .id((self.id.clone(), "decrement_button"))
                                 .role(Role::Button)
-                                .aria_label("Decrement")
-                                .rounded_tl_sm()
-                                .rounded_bl_sm()
+                                .aria_label("减小数值")
+                                .rounded_l(px(8.))
                                 .when_some(self.tab_index, |this, _| this.tab_index(0isize))
                                 .on_click(decrement_handler),
                         )
                     })
                     .child({
                         h_flex()
-                            .min_w_16()
-                            .size_full()
-                            .border_y_1()
+                            .min_w_0().flex_1().h_full()
+                            .border_x_1()
                             .border_color(border_color)
                             .bg(bg_color)
                             .in_focus(|this| this.border_color(focus_border_color))
@@ -794,10 +793,6 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                         .flex_1()
                                         .h_full()
                                         .track_focus(&focus_handle)
-                                        .when(is_focused, |this| {
-                                            this.border_1()
-                                                .border_color(cx.theme().colors().border_focused)
-                                        })
                                         .child(editor)
                                         .on_action::<menu::Confirm>({
                                             move |_, window, cx| {
@@ -826,9 +821,8 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                             base_button(IconName::Plus)
                                 .id((self.id.clone(), "increment_button"))
                                 .role(Role::Button)
-                                .aria_label("Increment")
-                                .rounded_tr_sm()
-                                .rounded_br_sm()
+                                .aria_label("增大数值")
+                                .rounded_r(px(8.))
                                 .when_some(self.tab_index, |this, _| this.tab_index(0isize))
                                 .on_click(increment_handler),
                         )

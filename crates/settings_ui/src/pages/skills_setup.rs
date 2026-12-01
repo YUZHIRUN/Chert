@@ -51,7 +51,7 @@ pub(crate) fn copy_skill_share_link(
                     project.project_path_for_absolute_path(&skill_file_path, cx)
                 }) else {
                     log::error!(
-                        "failed to read skill file {} for sharing: outside the project's worktrees",
+                        "无法读取 {} 以供共享，该文件位于工程工作树之外",
                         skill_file_path.display()
                     );
                     return;
@@ -76,7 +76,7 @@ pub(crate) fn copy_skill_share_link(
             }
             Err(error) => {
                 log::error!(
-                    "failed to read skill file {} for sharing: {error:#}",
+                    "无法读取 {} 以供共享。{error:#}",
                     skill_file_path.display()
                 );
             }
@@ -106,7 +106,7 @@ pub(crate) fn trash_skill(
                 let trash_task = project.update(cx, |project, cx| {
                     let project_path = project
                         .project_path_for_absolute_path(&directory_path, cx)
-                        .context("skill directory is outside the project's worktrees")?;
+                        .context("技能目录位于工程工作树之外")?;
                     let entry_id = project
                         .entry_for_path(&project_path, cx)
                         .map(|entry| entry.id);
@@ -132,7 +132,7 @@ pub(crate) fn trash_skill(
         };
         if let Err(error) = trash_result {
             log::error!(
-                "failed to move skill directory {} to trash: {error:#}",
+                "无法将技能目录 {} 移到回收站。{error:#}",
                 directory_path.display()
             );
             settings_window
@@ -196,9 +196,9 @@ pub(crate) fn render_skills_setup_page(
         .map(|this| {
             if skills.is_empty() {
                 let message = match &settings_window.current_file {
-                    SettingsUiFile::User => "No global skills installed.",
-                    SettingsUiFile::Project(_) => "No project skills found.",
-                    _ => "No skills available for this context.",
+                    SettingsUiFile::User => "尚未安装全局技能。",
+                    SettingsUiFile::Project(_) => "当前工程没有技能。",
+                    _ => "当前环境没有可用技能。",
                 };
 
                 this.px_8().items_center().justify_center().child(
@@ -207,7 +207,7 @@ pub(crate) fn render_skills_setup_page(
                         .gap_2()
                         .child(Label::new(message).color(Color::Muted))
                         .child(
-                            Button::new("open-skill-creator-empty", "Create a Skill")
+                            Button::new("open-skill-creator-empty", "创建技能")
                                 .tab_index(0_isize)
                                 .style(ButtonStyle::Outlined)
                                 .start_icon(
@@ -257,8 +257,8 @@ fn render_skill_row(
     let skill_name = skill.name.clone();
 
     let (skill_scope, shared_scope) = match &skill.source {
-        SkillSource::ProjectLocal { .. } => ("project", "used in this project"),
-        _ => ("global", "on this machine"),
+        SkillSource::ProjectLocal { .. } => ("工程", "当前工程中"),
+        _ => ("全局", "这台计算机上"),
     };
 
     let delete_skill = skill.clone();
@@ -288,7 +288,7 @@ fn render_skill_row(
             .shape(ui::IconButtonShape::Square)
             .icon_size(IconSize::Small)
             .icon_color(share_icon_color)
-            .tooltip(Tooltip::text("Copy Share Link"))
+            .tooltip(Tooltip::text("复制分享链接"))
             .visible_on_hover(&group)
             .on_click(cx.listener(move |settings_window, _event, _window, cx| {
                 copy_skill_share_link(&share_skill, settings_window, cx).detach();
@@ -333,7 +333,7 @@ fn render_skill_row(
                     )
                     .tab_index(0_isize)
                     .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Delete Skill"))
+                    .tooltip(Tooltip::text("删除技能"))
                     .on_click(cx.listener(
                         move |settings_window, _event, window, cx| {
                             let directory_path = directory_path.clone();
@@ -345,18 +345,16 @@ fn render_skill_row(
                             }
 
                             let prompt_message =
-                                format!("Delete the {skill_scope} skill \"{skill_name}\"?");
+                                format!("删除{skill_scope}技能“{skill_name}”？");
                             let prompt_detail = format!(
-                                "This will move {} to the trash. This skill is shared with other \
-                                 agent tools {shared_scope}, so it will no longer be available to \
-                                 them either.",
+                                "将把 {} 移入回收站。{shared_scope}使用此技能的其他助手也将无法再调用它。",
                                 directory_path.compact().display(),
                             );
                             let answer = window.prompt(
                                 PromptLevel::Info,
                                 &prompt_message,
                                 Some(&prompt_detail),
-                                &["Delete", "Cancel"],
+                                &["删除", "取消"],
                                 cx,
                             );
 
@@ -379,7 +377,7 @@ fn render_skill_row(
                     )),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("open-{}", skill.name)), "Open")
+                    Button::new(SharedString::from(format!("open-{}", skill.name)), "打开")
                         .tab_index(0_isize)
                         .style(ButtonStyle::OutlinedGhost)
                         .size(ButtonSize::Medium)

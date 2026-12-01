@@ -17,13 +17,13 @@ pub enum AiSettingItemStatus {
 impl AiSettingItemStatus {
     fn tooltip_text(&self) -> &'static str {
         match self {
-            Self::Stopped => "Server is stopped.",
-            Self::Starting => "Server is starting.",
-            Self::Running => "Server is active.",
-            Self::Error => "Server has an error.",
-            Self::AuthRequired => "Authentication Required.",
-            Self::ClientSecretRequired => "Client Secret Required.",
-            Self::Authenticating => "Waiting for Authorization…",
+            Self::Stopped => "服务已停止",
+            Self::Starting => "服务正在启动",
+            Self::Running => "服务运行中",
+            Self::Error => "服务出错",
+            Self::AuthRequired => "需要身份验证",
+            Self::ClientSecretRequired => "需要客户端密钥",
+            Self::Authenticating => "正在等待授权…",
         }
     }
 
@@ -60,9 +60,9 @@ impl AiSettingItemSource {
 
     fn tooltip_text(&self, label: &str) -> String {
         match self {
-            Self::Extension => format!("{label} was installed from an extension."),
-            Self::Registry => format!("{label} was installed from the ACP registry."),
-            Self::Custom => format!("{label} was configured manually."),
+            Self::Extension => format!("{label} 由扩展安装。"),
+            Self::Registry => format!("{label} 从 ACP 注册表安装。"),
+            Self::Custom => format!("{label} 已手动配置。"),
         }
     }
 }

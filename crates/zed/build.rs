@@ -215,8 +215,8 @@ fn main() {
                 println!("cargo:warning=Building the local editor without Windows icon and version resources");
                 let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/../gpui/resources/windows/gpui.manifest.xml");
                 println!("cargo:rerun-if-changed={manifest}");
-                println!("cargo:rustc-link-arg-bin=zed=/MANIFEST:EMBED");
-                println!("cargo:rustc-link-arg-bin=zed=/MANIFESTINPUT:{manifest}");
+                println!("cargo:rustc-link-arg-bin=chert=/MANIFEST:EMBED");
+                println!("cargo:rustc-link-arg-bin=chert=/MANIFESTINPUT:{manifest}");
             } else {
                 windows_resources::compile(false).expect("failed to compile Windows resources");
             }

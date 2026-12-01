@@ -183,19 +183,20 @@ impl Render for InputField {
                 h_flex()
                     .track_focus(&configured_handle)
                     .min_w(self.min_width)
-                    .min_h_8()
+                    .min_h(px(40.))
                     .w_full()
-                    .px_2()
-                    .py_1p5()
+                    .px(px(12.))
+                    .py(px(6.))
                     .flex_grow_1()
                     .text_color(style.text_color)
-                    .rounded_md()
+                    .rounded(px(8.))
                     .bg(style.background_color)
                     .border_1()
                     .border_color(style.border_color)
                     .when(
                         editor.focus_handle(cx).contains_focused(window, cx),
-                        |this| this.border_color(theme_color.border_focused),
+                        |this| this.border_color(theme_color.text_accent.opacity(0.5))
+                            .shadow(vec![gpui::BoxShadow::new(px(0.), px(0.), theme_color.text_accent.opacity(0.16)).spread_radius(px(3.))]),
                     )
                     .when(has_error, |this| this.border_color(error_border))
                     .when_some(self.start_icon, |this, icon| {
@@ -215,7 +216,7 @@ impl Render for InputField {
                             )
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text(if is_masked { "Show" } else { "Hide" }))
+                            .tooltip(Tooltip::text(if is_masked { "显示" } else { "隐藏" }))
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     if let Some(ref mut masked) = this.masked {

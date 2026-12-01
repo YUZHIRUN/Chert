@@ -15,7 +15,7 @@ util::fs_embed! {
         "fonts/**/*",
         "icons/**/*",
         "images/**/*",
-        "themes/**/*",
+        "themes/chert/**/*",
         "sounds/**/*",
         "prompts/**/*",
         "*.md",

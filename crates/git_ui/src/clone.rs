@@ -18,7 +18,7 @@ pub fn clone_and_open(
         files: false,
         directories: true,
         multiple: false,
-        prompt: Some("Select as Repository Destination".into()),
+        prompt: Some("选择仓库保存目录".into()),
     });
 
     window
@@ -71,9 +71,9 @@ pub fn clone_and_open(
                 cx.update(|window, cx| {
                     window.prompt(
                         gpui::PromptLevel::Info,
-                        &format!("Git Clone: {}", repo_name),
+                        &format!("克隆仓库 {}", repo_name),
                         None,
-                        &["Add repo to project", "Open repo in new project"],
+                        &["添加到当前工程", "作为新工程打开"],
                         cx,
                     )
                 })

@@ -226,9 +226,9 @@ enum StashKind {
 impl StashKind {
     fn title(self) -> &'static str {
         match self {
-            StashKind::All => "Stash All",
-            StashKind::Tracked => "Stash Tracked",
-            StashKind::Staged => "Stash Staged",
+            StashKind::All => "贮藏所有改动",
+            StashKind::Tracked => "贮藏已跟踪的改动",
+            StashKind::Staged => "贮藏已暂存的改动",
         }
     }
 
@@ -258,7 +258,7 @@ impl StashMessageModal {
     ) -> Self {
         let editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Optionally provide a stash message", window, cx);
+            editor.set_placeholder_text("可选。输入贮藏说明", window, cx);
             editor
         });
         Self {
@@ -365,17 +365,17 @@ fn git_panel_context_menu(
     ContextMenu::build(window, cx, |context_menu, _, _| {
         context_menu
             .context(focus_handle.clone())
-            .action_disabled_when(!has_unstaged_changes, "Stage All", StageAll.boxed_clone())
-            .action_disabled_when(!has_staged_changes, "Unstage All", UnstageAll.boxed_clone())
+            .action_disabled_when(!has_unstaged_changes, "全部暂存", StageAll.boxed_clone())
+            .action_disabled_when(!has_staged_changes, "全部取消暂存", UnstageAll.boxed_clone())
             .action_disabled_when(
                 !has_staged_tracked_changes,
-                "Restore All Changes",
+                "还原所有改动",
                 RestoreTrackedFiles.boxed_clone(),
             )
             .separator()
             .action_disabled_when(
                 !(has_new_changes || has_tracked_changes),
-                "Stash All",
+                "贮藏所有改动",
                 StashAll.boxed_clone(),
             )
             // Offer the stash variant that matches how the list is currently grouped,
@@ -383,34 +383,34 @@ fn git_panel_context_menu(
             .when(group_by == GitPanelGroupBy::Status, |context_menu| {
                 context_menu.action_disabled_when(
                     !has_tracked_changes,
-                    "Stash Tracked",
+                    "贮藏已跟踪的改动",
                     StashTracked.boxed_clone(),
                 )
             })
             .when(group_by == GitPanelGroupBy::Staging, |context_menu| {
                 context_menu.action_disabled_when(
                     !has_staged_changes,
-                    "Stash Staged",
+                    "贮藏已暂存的改动",
                     StashStaged.boxed_clone(),
                 )
             })
-            .action_disabled_when(!has_stash_items, "Stash Pop", StashPop.boxed_clone())
-            .action("View Stash", zed_actions::git::ViewStash.boxed_clone())
+            .action_disabled_when(!has_stash_items, "取出最近贮藏", StashPop.boxed_clone())
+            .action("查看贮藏", zed_actions::git::ViewStash.boxed_clone())
             .when(include_copy_paths, |context_menu| {
                 context_menu
                     .separator()
-                    .action("Copy Path", CopyPath.boxed_clone())
-                    .action("Copy Relative Path", CopyRelativePath.boxed_clone())
+                    .action("复制路径", CopyPath.boxed_clone())
+                    .action("复制相对路径", CopyRelativePath.boxed_clone())
             })
             .separator()
             .action_disabled_when(
                 !has_staged_tracked_changes,
-                "Discard Tracked Changes",
+                "丢弃已跟踪文件的改动",
                 RestoreTrackedFiles.boxed_clone(),
             )
             .action_disabled_when(
                 !has_untracked_files,
-                "Trash Untracked Files",
+                "将未跟踪的文件移至回收站",
                 TrashUntrackedFiles.boxed_clone(),
             )
     })
@@ -741,7 +741,7 @@ impl DiscardTarget {
 /// What clicking a staging control should do.
 ///
 /// In the "staged & unstaged" grouping, a partially staged file appears in both the
-/// "Staged" and "Unstaged" sections at once, so a row's meaning comes from
+/// "已暂存" and "未暂存" sections at once, so a row's meaning comes from
 /// the section it is rendered in rather than from the file's own state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StageIntent {
@@ -782,9 +782,9 @@ impl StageIntent {
 
     fn label(self, stage_status: impl FnOnce() -> StageStatus) -> &'static str {
         if self.resolve_with(stage_status) {
-            "Stage"
+            "暂存"
         } else {
-            "Unstage"
+            "取消暂存"
         }
     }
 }
@@ -823,12 +823,12 @@ impl GitHeaderEntry {
     }
     pub fn title(&self) -> &'static str {
         match self.header {
-            Section::Conflict => "Conflicts",
-            Section::Tracked => "Tracked",
-            Section::New => "Untracked",
-            Section::Staged => "Staged",
-            Section::Unstaged => "Unstaged",
-            Section::Branch => "Branch Changes",
+            Section::Conflict => "冲突",
+            Section::Tracked => "已跟踪",
+            Section::New => "未跟踪",
+            Section::Staged => "已暂存",
+            Section::Unstaged => "未暂存",
+            Section::Branch => "分支改动",
         }
     }
 }
@@ -1127,7 +1127,7 @@ struct GitTreeStatusEntry {
 }
 
 /// Identifies a row by section and path. A partially staged file has a row in
-/// both the "Staged" and "Unstaged" sections, so marks are keyed by both.
+/// both the "已暂存" and "未暂存" sections, so marks are keyed by both.
 #[derive(Debug, PartialEq, Eq, Clone, Hash)]
 struct TreeKey {
     section: Section,
@@ -1250,23 +1250,23 @@ impl EntryMenuTitles {
     fn new(file_count: usize) -> Self {
         let plural = file_count > 1;
         Self {
-            copy_path: if plural { "Copy Paths" } else { "Copy Path" },
+            copy_path: if plural { "Copy Paths" } else { "复制路径" },
             copy_relative_path: if plural {
                 "Copy Relative Paths"
             } else {
-                "Copy Relative Path"
+                "复制相对路径"
             },
-            open_diff: if plural { "Open Diffs" } else { "Open Diff" },
+            open_diff: if plural { "打开差异" } else { "打开差异" },
             open_file_diff: if plural {
-                "Open File Diffs"
+                "打开文件差异"
             } else {
-                "Open File Diff"
+                "打开文件差异"
             },
-            view_file: if plural { "View Files" } else { "View File" },
+            view_file: if plural { "查看文件" } else { "查看文件" },
             view_file_history: if plural {
-                "View File Histories"
+                "查看文件历史"
             } else {
-                "View File History"
+                "查看文件历史"
             },
         }
     }
@@ -1435,7 +1435,7 @@ pub(crate) fn commit_message_editor(
     commit_editor.set_use_modal_editing(true);
     commit_editor.set_show_wrap_guides(false, cx);
     commit_editor.set_show_indent_guides(false, cx);
-    let placeholder = placeholder.unwrap_or("Enter commit message".into());
+    let placeholder = placeholder.unwrap_or("输入提交说明".into());
     commit_editor.set_placeholder_text(&placeholder, window, cx);
     commit_editor.set_custom_context_menu(|editor, _point, window, cx| {
         let has_selection = editor.has_non_empty_selection(&editor.display_snapshot(cx));
@@ -2107,7 +2107,7 @@ impl GitPanel {
 
         // Using `unique_by` allows us to deduplicate entries by `RepoPath`
         // ensuring that if a file is partially staged, meaning it shows up on
-        // both "Staged" and "Unstaged" sections, we still report it as a single
+        // both "已暂存" and "未暂存" sections, we still report it as a single
         // entry and not two different ones.
         self.marked_file_entries()
             .into_iter()
@@ -3147,8 +3147,8 @@ impl GitPanel {
 
     /// The files a discard acts on, mirroring `effective_status_entries`.
     ///
-    /// A partially staged file has a row in both the "Staged" and "Unstaged"
-    /// sections; discarding through its "Unstaged" row keeps the staged half.
+    /// A partially staged file has a row in both the "已暂存" and "未暂存"
+    /// sections; discarding through its "未暂存" row keeps the staged half.
     fn discard_targets(&self) -> Vec<DiscardTarget> {
         let section_scope = |section: Option<Section>| {
             if section == Some(Section::Unstaged) {
@@ -6431,7 +6431,7 @@ impl GitPanel {
         self.select_last_entry_if_out_of_bounds(window, cx);
 
         let suggested_commit_message = self.suggest_commit_message(cx);
-        let placeholder_text = suggested_commit_message.unwrap_or("Enter commit message".into());
+        let placeholder_text = suggested_commit_message.unwrap_or("输入提交说明".into());
 
         self.commit_editor.update(cx, |editor, cx| {
             editor.set_placeholder_text(&placeholder_text, window, cx)
@@ -7109,7 +7109,7 @@ impl GitPanel {
                 "Amend"
             }
         } else if self.has_staged_changes() {
-            "Commit"
+            "提交"
         } else {
             "Commit Tracked"
         }
@@ -7221,9 +7221,9 @@ impl GitPanel {
 
     fn render_git_changes_actions_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (text, action, stage, tooltip) = if self.primary_changes_action_stages() {
-            ("Stage All", StageAll.boxed_clone(), true, "git add --all")
+            ("全部暂存", StageAll.boxed_clone(), true, "git add --all")
         } else {
-            ("Unstage All", UnstageAll.boxed_clone(), false, "git reset")
+            ("全部取消暂存", UnstageAll.boxed_clone(), false, "git reset")
         };
 
         SplitButton::new(
@@ -7295,7 +7295,7 @@ impl GitPanel {
                                                 .color(Color::Muted),
                                         )
                                         .child(
-                                            Label::new("View Diff")
+                                            Label::new("查看差异")
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted),
                                         )
@@ -7312,7 +7312,7 @@ impl GitPanel {
                                         Tooltip::simple("View Branch Diff", cx)
                                     } else {
                                         Tooltip::for_action_in(
-                                            "View Diff",
+                                            "查看差异",
                                             &Diff,
                                             &focus_handle,
                                             cx,
@@ -7835,7 +7835,7 @@ impl GitPanel {
                 ElementId::Name("changes-tab".into()),
                 active_tab == GitPanelTab::Changes,
                 true,
-                "Changes".into(),
+                "改动".into(),
                 GitPanelTab::Changes,
                 ActivateChangesTab.boxed_clone(),
             ))
@@ -7848,7 +7848,7 @@ impl GitPanel {
                 ElementId::Name("history-tab".into()),
                 active_tab != GitPanelTab::Changes,
                 false,
-                "History".into(),
+                "历史".into(),
                 GitPanelTab::History,
                 ActivateHistoryTab.boxed_clone(),
             ))
@@ -8936,8 +8936,8 @@ impl GitPanel {
                     Some("All conflicts marked as resolved")
                 } else {
                     match stage_intent {
-                        StageIntent::Stage => Some("Stage All"),
-                        StageIntent::Unstage => Some("Unstage All"),
+                        StageIntent::Stage => Some("全部暂存"),
+                        StageIntent::Unstage => Some("全部取消暂存"),
                         StageIntent::Toggle => None,
                     }
                 };

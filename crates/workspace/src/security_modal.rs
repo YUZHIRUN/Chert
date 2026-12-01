@@ -100,9 +100,9 @@ impl Render for SecurityModal {
 
         let restricted_count = self.restricted_paths.len();
         let header_label: SharedString = if restricted_count == 1 {
-            "Unrecognized Project".into()
+            "是否信任此工程？".into()
         } else {
-            format!("Unrecognized Projects ({})", restricted_count).into()
+            format!("是否信任这 {} 个工程？", restricted_count).into()
         };
 
         let path_style = self.path_style(cx);
@@ -137,7 +137,7 @@ impl Render for SecurityModal {
                         h_flex()
                             .gap_2()
                             .child(Icon::new(IconName::Warning).color(Color::Warning))
-                            .child(Label::new(header_label)),
+                            .child(Label::new(header_label).weight(gpui::FontWeight::SEMIBOLD)),
                     )
                     .child(
                         div()
@@ -188,23 +188,23 @@ impl Render for SecurityModal {
                         v_flex()
                             .child(
                                 Label::new(
-                                    "Untrusted projects are opened in Restricted Mode to protect your system.",
+                                    "此工程已在受限模式下打开。信任前，请确认文件来源。",
                                 )
                                 .color(Color::Muted),
                             )
                             .child(
                                 Label::new(
-                                    "Review .zed/settings.json for any extensions or commands configured by this project.",
+                                    "可在 .chert/settings.json 中检查工程配置的扩展和命令。",
                                 )
                                 .color(Color::Muted),
                             ),
                     )
                     .child(
                         v_flex()
-                            .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
-                            .child(ListBulletItem::new("Project settings from being applied"))
-                            .child(ListBulletItem::new("Language servers from running"))
-                            .child(ListBulletItem::new("MCP Server integrations from installing")),
+                            .child(Label::new("受限模式会暂停以下功能").color(Color::Muted))
+                            .child(ListBulletItem::new("应用工程设置"))
+                            .child(ListBulletItem::new("启动语言服务器"))
+                            .child(ListBulletItem::new("安装 MCP 服务集成")),
                     )
                     .map(|this| {
                         let Some(trust_label) = trust_label else {
@@ -227,7 +227,7 @@ impl Render for SecurityModal {
                                             "trust-parents",
                                             ToggleState::from(self.trust_parents),
                                         )
-                                        .label("Trust all projects in")
+                                        .label("信任此目录下的所有工程")
                                         .on_click(cx.listener(
                                             |security_modal, state: &ToggleState, _, cx| {
                                                 let trust_parents = state.selected();
@@ -270,11 +270,13 @@ impl Render for SecurityModal {
             .footer(
                 h_flex()
                     .px_3()
-                    .pb_3()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(cx.theme().colors().border_variant)
                     .gap_1()
                     .justify_end()
                     .child(
-                        Button::new("rm", "Stay in Restricted Mode")
+                        Button::new("rm", "保持受限模式")
                             .key_binding(
                                 KeyBinding::for_action(
                                     &ToggleWorktreeSecurity,
@@ -288,7 +290,7 @@ impl Render for SecurityModal {
                             })),
                     )
                     .child(
-                        Button::new("tc", "Trust and Continue")
+                        Button::new("tc", "信任并继续")
                             .style(ButtonStyle::Filled)
                             .layer(ui::ElevationIndex::ModalSurface)
                             .key_binding(
@@ -313,7 +315,7 @@ impl SecurityModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let trust_path_input = cx.new(|cx| InputField::new(window, cx, "Folder to trust"));
+        let trust_path_input = cx.new(|cx| InputField::new(window, cx, "要信任的文件夹"));
         let task = cx.spawn(async |this, cx| {
             let home_dir = home_dir_task.await;
             this.update(cx, |this, cx| {
@@ -369,17 +371,17 @@ impl SecurityModal {
         match available_parents.len() {
             0 => {
                 if has_restricted_files {
-                    Some(Cow::Borrowed("Trust all single files"))
+                    Some(Cow::Borrowed("信任所有单独打开的文件"))
                 } else {
                     None
                 }
             }
             1 => Some(Cow::Owned(format!(
-                "Trust all projects in the {:} folder",
+                "信任“{:}”文件夹中的所有工程",
                 self.shorten_path(available_parents[0], path_style)
                     .display()
             ))),
-            _ => Some(Cow::Borrowed("Trust all projects in the parent folders")),
+            _ => Some(Cow::Borrowed("信任上级文件夹中的所有工程")),
         }
     }
 
@@ -540,27 +542,27 @@ fn validate_trust_scope(
 ) -> Result<PathBuf, SharedString> {
     let trimmed = typed.trim();
     if trimmed.is_empty() {
-        return Err("Enter a folder to trust".into());
+        return Err("请输入要信任的文件夹".into());
     }
     if home_dir.is_none() && trimmed.starts_with('~') {
-        return Err("Home directory not available".into());
+        return Err("无法访问用户主目录".into());
     }
     let expanded = match (trimmed.strip_prefix('~'), home_dir) {
         (Some(rest), Some(home_dir)) => {
             let rest = rest.trim_start_matches(path_style.separators_ch());
             if path_style.has_root(Path::new(rest)) {
-                return Err("Path must be relative to the home directory".into());
+                return Err("路径必须相对于用户主目录".into());
             }
             path_style.join(home_dir, Path::new(rest))
         }
         _ => PathBuf::from(trimmed),
     };
     if !path_style.is_absolute(&expanded) {
-        return Err("Enter an absolute folder path".into());
+        return Err("请输入文件夹的绝对路径".into());
     }
 
     if !path_style.starts_with(project, expanded.as_path()) {
-        return Err("Must be a parent folder of the project".into());
+        return Err("请选择工程所在目录或其上级目录".into());
     }
     Ok(expanded)
 }

@@ -341,8 +341,8 @@ pub enum ThemeSelection {
     },
 }
 
-pub const DEFAULT_LIGHT_THEME: &'static str = "One Light";
-pub const DEFAULT_DARK_THEME: &'static str = "One Dark";
+pub const DEFAULT_LIGHT_THEME: &'static str = "Chert 浅色";
+pub const DEFAULT_DARK_THEME: &'static str = "Chert 深色";
 
 impl Default for ThemeSelection {
     fn default() -> Self {
@@ -405,13 +405,16 @@ pub enum IconThemeSelection {
 #[serde(rename_all = "snake_case")]
 pub enum ThemeAppearanceMode {
     /// Use the specified `light` theme.
+    #[strum(serialize = "浅色")]
     Light,
 
     /// Use the specified `dark` theme.
+    #[strum(serialize = "深色")]
     Dark,
 
     /// Use the theme based on the system's appearance.
     #[default]
+    #[strum(serialize = "跟随系统")]
     System,
 }
 

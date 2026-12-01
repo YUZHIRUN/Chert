@@ -11,7 +11,7 @@ pub enum TimestampFormat {
     EnhancedAbsolute,
     /// Formats the timestamp as an absolute time, using month name, day of month, year. e.g. "Feb. 24, 2024".
     MediumAbsolute,
-    /// Formats the timestamp as a relative time, e.g. "just now", "1 minute ago", "2 hours ago", "2 months ago".
+    /// Formats the timestamp as a relative time, e.g. "just now", "1 分钟前", "2 小时前", "2 个月前".
     Relative,
 }
 
@@ -79,9 +79,9 @@ fn format_absolute_date(
         let timestamp_date = timestamp.date();
         let reference_date = reference.date();
         if timestamp_date == reference_date {
-            "Today".to_string()
+            "今天".to_string()
         } else if reference_date.previous_day() == Some(timestamp_date) {
-            "Yesterday".to_string()
+            "昨天".to_string()
         } else {
             macos::format_date(&timestamp)
         }
@@ -95,9 +95,9 @@ fn format_absolute_date(
         let timestamp_date = timestamp.date();
         let reference_date = reference.date();
         if timestamp_date == reference_date {
-            "Today".to_string()
+            "今天".to_string()
         } else if reference_date.previous_day() == Some(timestamp_date) {
-            "Yesterday".to_string()
+            "昨天".to_string()
         } else {
             windows::format_date(&timestamp)
         }
@@ -186,9 +186,9 @@ fn format_absolute_date_medium(
         let timestamp_date = timestamp.date();
         let reference_date = reference.date();
         if timestamp_date == reference_date {
-            "Today".to_string()
+            "今天".to_string()
         } else if reference_date.previous_day() == Some(timestamp_date) {
-            "Yesterday".to_string()
+            "昨天".to_string()
         } else {
             macos::format_date_medium(&timestamp)
         }
@@ -202,9 +202,9 @@ fn format_absolute_date_medium(
         let timestamp_date = timestamp.date();
         let reference_date = reference.date();
         if timestamp_date == reference_date {
-            "Today".to_string()
+            "今天".to_string()
         } else if reference_date.previous_day() == Some(timestamp_date) {
-            "Yesterday".to_string()
+            "昨天".to_string()
         } else {
             windows::format_date_medium(&timestamp)
         }
@@ -224,9 +224,9 @@ fn format_absolute_date_medium(
         let timestamp_date = timestamp.date();
         let reference_date = reference.date();
         if timestamp_date == reference_date {
-            "Today".to_string()
+            "今天".to_string()
         } else if reference_date.previous_day() == Some(timestamp_date) {
-            "Yesterday".to_string()
+            "昨天".to_string()
         } else {
             format_timestamp_naive_date_medium(
                 timestamp,
@@ -260,14 +260,14 @@ fn format_relative_time(timestamp: OffsetDateTime, reference: OffsetDateTime) ->
     let difference = reference - timestamp;
     let minutes = difference.whole_minutes();
     match minutes {
-        0 => Some("Just now".to_string()),
-        1 => Some("1 minute ago".to_string()),
-        2..=59 => Some(format!("{} minutes ago", minutes)),
+        0 => Some("刚刚".to_string()),
+        1 => Some("1 分钟前".to_string()),
+        2..=59 => Some(format!("{} 分钟前", minutes)),
         _ => {
             let hours = difference.whole_hours();
             match hours {
-                1 => Some("1 hour ago".to_string()),
-                2..=23 => Some(format!("{} hours ago", hours)),
+                1 => Some("1 小时前".to_string()),
+                2..=23 => Some(format!("{} 小时前", hours)),
                 _ => None,
             }
         }
@@ -280,27 +280,27 @@ fn format_relative_date(timestamp: OffsetDateTime, reference: OffsetDateTime) ->
     let difference = reference_date - timestamp_date;
     let days = difference.whole_days();
     match days {
-        0 => "Today".to_string(),
-        1 => "Yesterday".to_string(),
-        2..=6 => format!("{} days ago", days),
+        0 => "今天".to_string(),
+        1 => "昨天".to_string(),
+        2..=6 => format!("{} 天前", days),
         _ => {
             let weeks = difference.whole_weeks();
             match weeks {
-                1 => "1 week ago".to_string(),
-                2..=4 => format!("{} weeks ago", weeks),
+                1 => "1 周前".to_string(),
+                2..=4 => format!("{} 周前", weeks),
                 _ => {
                     let month_diff = calculate_month_difference(timestamp, reference);
                     match month_diff {
-                        0..=1 => "1 month ago".to_string(),
-                        2..=11 => format!("{} months ago", month_diff),
+                        0..=1 => "1 个月前".to_string(),
+                        2..=11 => format!("{} 个月前", month_diff),
                         // Match git's `show_date_relative` behavior: for dates under 5 years old,
                         // include both years and months so, for example, 22 months is shown as
-                        // "1 year, 10 months ago" instead of being collapsed to "1 year ago".
+                        // "1 年 10 个月前" instead of being collapsed to "1 年前".
                         12..60 => format_compound_year_month(month_diff),
                         // Beyond 5 years, round to the nearest year.
                         months => {
                             let years = (months + 6) / 12;
-                            format!("{years} years ago")
+                            format!("{years} 年前")
                         }
                     }
                 }
@@ -312,12 +312,10 @@ fn format_relative_date(timestamp: OffsetDateTime, reference: OffsetDateTime) ->
 fn format_compound_year_month(month_diff: usize) -> String {
     let years = month_diff / 12;
     let months = month_diff % 12;
-    let year_unit = if years == 1 { "year" } else { "years" };
     if months == 0 {
-        format!("{years} {year_unit} ago")
+        format!("{years} 年前")
     } else {
-        let month_unit = if months == 1 { "month" } else { "months" };
-        format!("{years} {year_unit}, {months} {month_unit} ago")
+        format!("{years} 年 {months} 个月前")
     }
 }
 
@@ -389,9 +387,9 @@ fn format_timestamp_naive_date(
     let timestamp_local_date = timestamp_local.date();
 
     if timestamp_local_date == reference_local_date {
-        "Today".to_string()
+        "今天".to_string()
     } else if reference_local_date.previous_day() == Some(timestamp_local_date) {
-        "Yesterday".to_string()
+        "昨天".to_string()
     } else {
         match is_12_hour_time {
             true => format!(
@@ -633,21 +631,21 @@ mod tests {
 
         // Test with same date (today)
         let timestamp_today = create_offset_datetime(1990, 4, 12, 9, 30, 0);
-        assert_eq!(format_date(timestamp_today, reference, true), "Today");
+        assert_eq!(format_date(timestamp_today, reference, true), "今天");
 
         // Test with previous day (yesterday)
         let timestamp_yesterday = create_offset_datetime(1990, 4, 11, 9, 30, 0);
         assert_eq!(
             format_date(timestamp_yesterday, reference, true),
-            "Yesterday"
+            "昨天"
         );
 
         // Test with other date
         let timestamp_other = create_offset_datetime(1990, 4, 10, 9, 30, 0);
         let result = format_date(timestamp_other, reference, true);
         assert!(!result.is_empty());
-        assert_ne!(result, "Today");
-        assert_ne!(result, "Yesterday");
+        assert_ne!(result, "今天");
+        assert_ne!(result, "昨天");
     }
 
     #[test]
@@ -667,7 +665,7 @@ mod tests {
 
         // Test with enhanced formatting (today)
         let result_enhanced = format_date_medium(timestamp, reference, true);
-        assert_eq!(result_enhanced, "Today");
+        assert_eq!(result_enhanced, "今天");
 
         // Test with standard formatting
         let result_standard = format_date_medium(timestamp, reference, false);
@@ -676,14 +674,14 @@ mod tests {
         // Test yesterday with enhanced formatting
         let timestamp_yesterday = create_offset_datetime(1990, 4, 11, 9, 30, 0);
         let result_yesterday = format_date_medium(timestamp_yesterday, reference, true);
-        assert_eq!(result_yesterday, "Yesterday");
+        assert_eq!(result_yesterday, "昨天");
 
         // Test other date with enhanced formatting
         let timestamp_other = create_offset_datetime(1990, 4, 10, 9, 30, 0);
         let result_other = format_date_medium(timestamp_other, reference, true);
         assert!(!result_other.is_empty());
-        assert_ne!(result_other, "Today");
-        assert_ne!(result_other, "Yesterday");
+        assert_ne!(result_other, "今天");
+        assert_ne!(result_other, "昨天");
     }
 
     #[test]
@@ -704,22 +702,22 @@ mod tests {
         let timestamp_today = create_offset_datetime(1990, 4, 12, 9, 30, 0);
         assert_eq!(
             format_absolute_date(timestamp_today, reference, true),
-            "Today"
+            "今天"
         );
 
         // Test with previous day (yesterday)
         let timestamp_yesterday = create_offset_datetime(1990, 4, 11, 9, 30, 0);
         assert_eq!(
             format_absolute_date(timestamp_yesterday, reference, true),
-            "Yesterday"
+            "昨天"
         );
 
         // Test with other date
         let timestamp_other = create_offset_datetime(1990, 4, 10, 9, 30, 0);
         let result = format_absolute_date(timestamp_other, reference, true);
         assert!(!result.is_empty());
-        assert_ne!(result, "Today");
-        assert_ne!(result, "Yesterday");
+        assert_ne!(result, "今天");
+        assert_ne!(result, "昨天");
     }
 
     #[test]
@@ -729,7 +727,7 @@ mod tests {
 
         // Test with enhanced formatting (today)
         let result_enhanced = format_absolute_date_medium(timestamp, reference, true);
-        assert_eq!(result_enhanced, "Today");
+        assert_eq!(result_enhanced, "今天");
 
         // Test with standard formatting
         let result_standard = format_absolute_date_medium(timestamp, reference, false);
@@ -738,7 +736,7 @@ mod tests {
         // Test yesterday with enhanced formatting
         let timestamp_yesterday = create_offset_datetime(1990, 4, 11, 9, 30, 0);
         let result_yesterday = format_absolute_date_medium(timestamp_yesterday, reference, true);
-        assert_eq!(result_yesterday, "Yesterday");
+        assert_eq!(result_yesterday, "昨天");
     }
 
     #[test]
@@ -862,24 +860,24 @@ mod tests {
 
         assert_eq!(
             format_relative_time(reference, reference),
-            Some("Just now".to_string())
+            Some("刚刚".to_string())
         );
 
         assert_eq!(
             format_relative_time(next_minute(), reference),
-            Some("1 minute ago".to_string())
+            Some("1 分钟前".to_string())
         );
 
         for i in 2..=59 {
             assert_eq!(
                 format_relative_time(next_minute(), reference),
-                Some(format!("{} minutes ago", i))
+                Some(format!("{} 分钟前", i))
             );
         }
 
         assert_eq!(
             format_relative_time(next_minute(), reference),
-            Some("1 hour ago".to_string())
+            Some("1 小时前".to_string())
         );
     }
 
@@ -902,13 +900,13 @@ mod tests {
 
         assert_eq!(
             format_relative_time(next_hour(), reference),
-            Some("1 hour ago".to_string())
+            Some("1 小时前".to_string())
         );
 
         for i in 2..=23 {
             assert_eq!(
                 format_relative_time(next_hour(), reference),
-                Some(format!("{} hours ago", i))
+                Some(format!("{} 小时前", i))
             );
         }
 
@@ -928,22 +926,22 @@ mod tests {
 
         assert_eq!(
             format_relative_date(reference, reference),
-            "Today".to_string()
+            "今天".to_string()
         );
 
         assert_eq!(
             format_relative_date(next_day(), reference),
-            "Yesterday".to_string()
+            "昨天".to_string()
         );
 
         for i in 2..=6 {
             assert_eq!(
                 format_relative_date(next_day(), reference),
-                format!("{} days ago", i)
+                format!("{} 天前", i)
             );
         }
 
-        assert_eq!(format_relative_date(next_day(), reference), "1 week ago");
+        assert_eq!(format_relative_date(next_day(), reference), "1 周前");
     }
 
     #[test]
@@ -961,17 +959,17 @@ mod tests {
 
         assert_eq!(
             format_relative_date(next_week(), reference),
-            "1 week ago".to_string()
+            "1 周前".to_string()
         );
 
         for i in 2..=4 {
             assert_eq!(
                 format_relative_date(next_week(), reference),
-                format!("{} weeks ago", i)
+                format!("{} 周前", i)
             );
         }
 
-        assert_eq!(format_relative_date(next_week(), reference), "1 month ago");
+        assert_eq!(format_relative_date(next_week(), reference), "1 个月前");
     }
 
     #[test]
@@ -996,17 +994,17 @@ mod tests {
 
         assert_eq!(
             format_relative_date(next_month(), reference),
-            "4 weeks ago".to_string()
+            "4 周前".to_string()
         );
 
         for i in 2..=11 {
             assert_eq!(
                 format_relative_date(next_month(), reference),
-                format!("{} months ago", i)
+                format!("{} 个月前", i)
             );
         }
 
-        assert_eq!(format_relative_date(next_month(), reference), "1 year ago");
+        assert_eq!(format_relative_date(next_month(), reference), "1 年前");
     }
 
     #[test]
@@ -1016,85 +1014,85 @@ mod tests {
         // 12 months (exactly 1 year, no remainder)
         assert_eq!(
             format_relative_date(create_offset_datetime(1989, 4, 12, 23, 0, 0), reference),
-            "1 year ago"
+            "1 年前"
         );
 
         // 13 months
         assert_eq!(
             format_relative_date(create_offset_datetime(1989, 3, 12, 23, 0, 0), reference),
-            "1 year, 1 month ago"
+            "1 年 1 个月前"
         );
 
         // 22 months (regression test for issue #57907)
         assert_eq!(
             format_relative_date(create_offset_datetime(1988, 6, 12, 23, 0, 0), reference),
-            "1 year, 10 months ago"
+            "1 年 10 个月前"
         );
 
         // 23 months
         assert_eq!(
             format_relative_date(create_offset_datetime(1988, 5, 12, 23, 0, 0), reference),
-            "1 year, 11 months ago"
+            "1 年 11 个月前"
         );
 
         // 24 months (exactly 2 years, no remainder)
         assert_eq!(
             format_relative_date(create_offset_datetime(1988, 4, 12, 23, 0, 0), reference),
-            "2 years ago"
+            "2 年前"
         );
 
         // 25 months
         assert_eq!(
             format_relative_date(create_offset_datetime(1988, 3, 12, 23, 0, 0), reference),
-            "2 years, 1 month ago"
+            "2 年 1 个月前"
         );
 
         // 35 months
         assert_eq!(
             format_relative_date(create_offset_datetime(1987, 5, 12, 23, 0, 0), reference),
-            "2 years, 11 months ago"
+            "2 年 11 个月前"
         );
 
         // 36 months (exactly 3 years, no remainder)
         assert_eq!(
             format_relative_date(create_offset_datetime(1987, 4, 12, 23, 0, 0), reference),
-            "3 years ago"
+            "3 年前"
         );
 
         // 37 months
         assert_eq!(
             format_relative_date(create_offset_datetime(1987, 3, 12, 23, 0, 0), reference),
-            "3 years, 1 month ago"
+            "3 年 1 个月前"
         );
 
         // 59 months (just under 5-year compound cutoff)
         assert_eq!(
             format_relative_date(create_offset_datetime(1985, 5, 12, 23, 0, 0), reference),
-            "4 years, 11 months ago"
+            "4 年 11 个月前"
         );
 
         // 60 months (5 years exactly; switches to year-only)
         assert_eq!(
             format_relative_date(create_offset_datetime(1985, 4, 12, 23, 0, 0), reference),
-            "5 years ago"
+            "5 年前"
         );
 
         // 65 months (5 years + 5 months → rounds down to 5 years)
         assert_eq!(
             format_relative_date(create_offset_datetime(1984, 11, 12, 23, 0, 0), reference),
-            "5 years ago"
+            "5 年前"
         );
 
         // 66 months (5 years + 6 months → rounds up to 6 years)
         assert_eq!(
             format_relative_date(create_offset_datetime(1984, 10, 12, 23, 0, 0), reference),
-            "6 years ago"
+            "6 年前"
         );
 
         // 120 months
         assert_eq!(
             format_relative_date(create_offset_datetime(1980, 4, 12, 23, 0, 0), reference),
-            "10 years ago"
+            "10 年前"
         );
     }
 

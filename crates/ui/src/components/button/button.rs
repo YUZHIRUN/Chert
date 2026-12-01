@@ -85,6 +85,7 @@ pub struct Button {
     selected_label_color: Option<Color>,
     start_icon: Option<Icon>,
     end_icon: Option<Icon>,
+    align_end_icon: bool,
     key_binding: Option<KeyBinding>,
     key_binding_position: KeybindingPosition,
     wrap_key_binding: bool,
@@ -110,6 +111,7 @@ impl Button {
             selected_label_color: None,
             start_icon: None,
             end_icon: None,
+            align_end_icon: false,
             key_binding: None,
             key_binding_position: KeybindingPosition::default(),
             wrap_key_binding: false,
@@ -117,6 +119,11 @@ impl Button {
             truncate: false,
             loading: false,
         }
+    }
+
+    pub fn height(mut self, height: gpui::Pixels) -> Self {
+        self.base = self.base.height(height.into());
+        self
     }
 
     /// Sets the color of the button's label.
@@ -203,6 +210,11 @@ impl Button {
     /// The icon's color will be overridden to `Color::Disabled` when the button is disabled.
     pub fn end_icon(mut self, icon: impl Into<Option<Icon>>) -> Self {
         self.end_icon = icon.into();
+        self
+    }
+
+    pub fn align_end_icon(mut self) -> Self {
+        self.align_end_icon = true;
         self
     }
 
@@ -479,6 +491,7 @@ impl RenderOnce for Button {
         };
 
         let content = h_flex()
+            .when(self.align_end_icon, |this| this.w_full().justify_between())
             .when(self.truncate, |this| this.min_w_0().overflow_hidden())
             .gap(DynamicSpacing::Base04.rems(cx))
             .when_else(
