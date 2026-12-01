@@ -27,11 +27,12 @@ import {
 } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 
-const props = defineProps({ tab: Object, dark: Boolean })
+const props = defineProps({ tab: Object, dark: Boolean, lineNumbers: Boolean, wrap: Boolean })
 const emit = defineEmits(['position', 'error'])
 const host = ref(null)
 const language = new Compartment(),
-  appearance = new Compartment()
+  appearance = new Compartment(),
+  display = new Compartment()
 let view, current
 const langs = {
   c: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
@@ -86,6 +87,9 @@ const phrases = {
 function theme() {
   return EditorView.theme({}, { dark: props.dark })
 }
+function editorDisplay() {
+  return [props.lineNumbers ? lineNumbers() : [], props.wrap ? EditorView.lineWrapping : []]
+}
 function report() {
   if (!view || !current) return
   const head = view.state.selection.main.head,
@@ -100,7 +104,7 @@ function show(tab) {
     const state = EditorState.create({
       doc: tab.text,
       extensions: [
-        lineNumbers(),
+        display.of(editorDisplay()),
         foldGutter(),
         history(),
         drawSelection(),
@@ -128,7 +132,9 @@ function show(tab) {
     tab.text = ''
   }
   view.setState(tab.state)
-  view.dispatch({ effects: appearance.reconfigure(theme()) })
+  view.dispatch({
+    effects: [appearance.reconfigure(theme()), display.reconfigure(editorDisplay())],
+  })
   view.scrollDOM.scrollTop = tab.scrollTop ?? 0
   const loader = langs[tab.language]
   if (loader && !tab.highlighted)
@@ -143,12 +149,19 @@ function show(tab) {
   report()
   view.focus()
 }
-function jump(line, column) {
+function jump(line, column, needle = '') {
   if (!view) return
   const row = view.state.doc.line(Math.min(Math.max(1, line + 1), view.state.doc.lines))
   const pos = Math.min(row.to, row.from + Math.max(0, column))
+  if (
+    needle &&
+    (pos + needle.length > row.to || view.state.sliceDoc(pos, pos + needle.length) !== needle)
+  ) {
+    emit('error', '文件内容已变化，请重新搜索。')
+    return
+  }
   view.dispatch({
-    selection: { anchor: pos },
+    selection: { anchor: pos + needle.length, head: pos },
     effects: EditorView.scrollIntoView(pos, { y: 'center' }),
   })
   view.focus()
@@ -171,9 +184,12 @@ watch(
   },
 )
 watch(
-  () => props.dark,
+  () => [props.dark, props.lineNumbers, props.wrap],
   () => {
-    if (view) view.dispatch({ effects: appearance.reconfigure(theme()) })
+    if (view)
+      view.dispatch({
+        effects: [appearance.reconfigure(theme()), display.reconfigure(editorDisplay())],
+      })
   },
 )
 onBeforeUnmount(() => {
@@ -182,6 +198,7 @@ onBeforeUnmount(() => {
   view = null
 })
 defineExpose({
+  focus: () => view?.focus(),
   jump,
   find: () => view && openSearchPanel(view),
   undo: () => view && undo(view),

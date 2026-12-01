@@ -11,7 +11,8 @@ import {
   defineAsyncComponent,
 } from 'vue'
 import {
-  PanelsTopLeft,
+  ArrowLeft,
+  ArrowRight,
   Files,
   Search,
   Settings,
@@ -21,16 +22,13 @@ import {
   FileText,
   Folder,
   ChevronRight,
-  Check,
   X,
   Minus,
   Square,
   CircleAlert,
-  Monitor,
-  Sun,
-  Moon,
-  SlidersHorizontal,
 } from '@lucide/vue'
+import SettingsDialog from './SettingsDialog.vue'
+import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const api = window.chert
@@ -43,14 +41,43 @@ const sidebar = ref('files'),
   menu = ref(''),
   message = ref(''),
   pos = ref({ line: 1, column: 1 })
-const query = ref(''),
-  matches = ref([]),
+const matches = ref([]),
   searching = ref(false),
   settings = ref(null),
   searchBox = ref(null),
   finding = ref(false)
+const searchMode = ref('content')
+const textQuery = ref(''),
+  fileQuery = ref('')
+const activeQuery = computed({
+  get: () => (searchMode.value === 'file' ? fileQuery.value : textQuery.value),
+  set: (value) => {
+    if (searchMode.value === 'file') fileQuery.value = value
+    else textQuery.value = value
+  },
+})
+const searchInfo = ref('')
+const groups = computed(() => {
+  const grouped = new Map()
+  if (searchMode.value === 'content')
+    for (const hit of matches.value) {
+      if (!grouped.has(hit.path)) grouped.set(hit.path, [])
+      grouped.get(hit.path).push(hit)
+    }
+  return grouped
+})
 const appearance = ref(localStorage.getItem('chert.theme') || 'system'),
   fontSize = ref(Math.max(10, Math.min(26, Number(localStorage.getItem('chert.font')) || 14)))
+const showLineNumbers = ref(localStorage.getItem('chert.lines') !== 'false')
+const wrapLines = ref(localStorage.getItem('chert.wrap') === 'true')
+const lineField = ref(null),
+  lineInput = ref(''),
+  lineError = ref(''),
+  lineBar = ref(false)
+const back = ref([]),
+  forward = ref([]),
+  travelling = ref(false)
+let pendingJump
 const media = matchMedia('(prefers-color-scheme: dark)'),
   systemDark = ref(media.matches)
 const dark = computed(() =>
@@ -103,7 +130,111 @@ function safe(action) {
   menu.value = ''
   Promise.resolve().then(action).catch(fail)
 }
-function addFile(data) {
+function location() {
+  const tab = active.value
+  if (!tab) return null
+  const head = tab.state?.selection.main.head ?? 0
+  const row = tab.state?.doc.lineAt(head)
+  return {
+    id: tab.id,
+    path: tab.path,
+    line: (row?.number ?? 1) - 1,
+    column: head - (row?.from ?? 0),
+  }
+}
+function pushLocation(stack, point) {
+  if (!point) return
+  const last = stack.value.at(-1)
+  if (last?.id === point.id && last.line === point.line && last.column === point.column) return
+  stack.value = [...stack.value.slice(-99), point]
+}
+function remember(point) {
+  if (!point) return
+  pushLocation(back, point)
+  forward.value = []
+}
+function activate(tab, record = true) {
+  if (tab.id !== activeId.value && record) remember(location())
+  ++navGeneration
+  pendingJump = null
+  lineBar.value = false
+  activeId.value = tab.id
+}
+function place(tab, line, column, needle = '') {
+  if (activeId.value !== tab.id) return
+  pendingJump = { id: tab.id, line, column, needle }
+  nextTick(flushJump)
+}
+function flushJump() {
+  if (!pane.value || pendingJump?.id !== activeId.value) return
+  const point = pendingJump
+  pendingJump = null
+  pane.value.jump(point.line, point.column, point.needle)
+}
+watch(pane, flushJump, { flush: 'post' })
+async function travel(from, to) {
+  if (travelling.value || !from.value.length) return
+  travelling.value = true
+  const target = from.value.at(-1),
+    previous = location()
+  try {
+    let tab = tabs.find((tab) => tab.id === target.id || (target.path && tab.path === target.path))
+    if (tab) activate(tab, false)
+    else if (target.path) tab = await openPath(target.path, false)
+    if (!tab) return
+    from.value = from.value.slice(0, -1)
+    pushLocation(to, previous)
+    place(tab, target.line, target.column)
+  } catch (error) {
+    if (from.value.at(-1) === target) from.value = from.value.slice(0, -1)
+    throw error
+  } finally {
+    travelling.value = false
+  }
+}
+const goBack = () => travel(back, forward)
+const goForward = () => travel(forward, back)
+function showLineBar() {
+  if (!active.value) return
+  lineInput.value = String((location()?.line ?? 0) + 1)
+  lineError.value = ''
+  lineBar.value = true
+  nextTick(() => {
+    lineField.value?.focus()
+    lineField.value?.select()
+  })
+}
+function dismissLineBar() {
+  lineBar.value = false
+  pane.value?.focus()
+}
+function submitLine() {
+  const match = /^(\d+)(?:[:：](\d+))?$/.exec(lineInput.value.trim())
+  const line = Number(match?.[1]),
+    column = Number(match?.[2] ?? 1)
+  const doc = active.value?.state?.doc
+  if (
+    !doc ||
+    !match ||
+    line < 1 ||
+    line > doc.lines ||
+    column < 1 ||
+    column > doc.line(line).length + 1
+  ) {
+    lineError.value = '请输入有效的行号和列号。'
+    return
+  }
+  const point = location()
+  if (line - 1 !== point.line || column - 1 !== point.column) remember(point)
+  lineBar.value = false
+  place(active.value, line - 1, column - 1)
+}
+function inProject(path, project) {
+  if (!path || !project) return false
+  const normalizedRoot = project.replaceAll('\\', '/').replace(/\/$/, '')
+  return path.replaceAll('\\', '/').startsWith(normalizedRoot + '/')
+}
+function addFile(data, record = true) {
   if (!data) return
   let tab = tabs.find((t) => t.path && t.path === data.path)
   if (!tab) {
@@ -123,18 +254,18 @@ function addFile(data) {
     })
     tabs.push(tab)
   }
-  activeId.value = tab.id
+  activate(tab, record)
   return tab
 }
-async function openPath(path) {
+async function openPath(path, record = true) {
   const turn = ++navGeneration
   const existing = tabs.find((t) => t.path === path)
   if (existing) {
-    activeId.value = existing.id
+    activate(existing, record)
     return existing
   }
   const result = await api.open(path)
-  if (turn === navGeneration) return addFile(result)
+  if (turn === navGeneration) return addFile(result, record)
 }
 async function changeRoot(path) {
   const result = path ? await api.recent(path) : await api.chooseRoot()
@@ -142,7 +273,8 @@ async function changeRoot(path) {
     root.value = result
     recent.value = [result, ...recent.value.filter((v) => v !== result)].slice(0, 8)
     sidebar.value = 'files'
-    query.value = ''
+    textQuery.value = ''
+    fileQuery.value = ''
   }
 }
 async function closeTab(tab) {
@@ -150,6 +282,15 @@ async function closeTab(tab) {
   if (tab.dirty && !(await api.discard())) return
   const index = tabs.indexOf(tab)
   if (index < 0) return
+  if (!tab.path) {
+    back.value = back.value.filter((point) => point.id !== tab.id)
+    forward.value = forward.value.filter((point) => point.id !== tab.id)
+  } else {
+    for (const point of [...back.value, ...forward.value])
+      if (point.id === tab.id) point.path = tab.path
+  }
+  ++navGeneration
+  lineBar.value = false
   tabs.splice(index, 1)
   if (activeId.value === tab.id) activeId.value = (tabs[index] || tabs[index - 1])?.id || ''
   if (tab.path) await api.closeFile(tab.path)
@@ -190,12 +331,7 @@ async function definition() {
   finding.value = true
   const source = tab.id
   const sourceTabs = tabs.filter(
-    (t) =>
-      t.path &&
-      ['c', 'cpp'].includes(t.language) &&
-      t.path
-        .replaceAll('\\', '/')
-        .startsWith(root.value.replaceAll('\\', '/').replace(/\/$/, '') + '/'),
+    (tab) => ['c', 'cpp'].includes(tab.language) && inProject(tab.path, root.value),
   )
   const documents = Object.fromEntries(
     sourceTabs.filter((t) => t.dirty).map((t) => [t.path, textOf(t)]),
@@ -213,22 +349,49 @@ async function definition() {
       message.value = '此位置没有可跳转的定义。'
       return
     }
-    const target = await openPath(result.path)
+    const previous = location()
+    const target = await openPath(result.path, false)
     if (target) {
-      await nextTick()
-      pane.value?.jump(result.line, result.column)
+      if (
+        previous.id !== target.id ||
+        previous.line !== result.line ||
+        previous.column !== result.column
+      )
+        remember(previous)
+      place(target, result.line, result.column)
       message.value = ''
     }
   } finally {
     finding.value = false
   }
 }
+function openSearch(mode) {
+  searchMode.value = mode
+  sidebar.value = 'search'
+  nextTick(() => {
+    searchBox.value?.focus()
+    searchBox.value?.select()
+  })
+}
+async function jumpMatch(hit) {
+  const previous = location(),
+    needle = textQuery.value
+  const tab = await openPath(hit.path, false)
+  if (tab) {
+    if (
+      previous &&
+      (previous.id !== tab.id || previous.line !== hit.line || previous.column !== hit.column)
+    )
+      remember(previous)
+    place(tab, hit.line, hit.column, needle)
+  }
+}
 function switchPane(value) {
   sidebar.value = sidebar.value === value ? '' : value
-  if (sidebar.value === 'search') nextTick(() => searchBox.value?.focus())
+  if (sidebar.value === 'search') openSearch('content')
 }
-function showSettings() {
-  settings.value?.showModal()
+function showSettings(event) {
+  settings.value?.showModal(event?.currentTarget || document.activeElement)
 }
 function newFile() {
   addFile({ text: '' })
@@ -248,21 +411,24 @@ const menuItems = computed(() => ({
   编辑: [
     ['撤销', 'Ctrl+Z', () => pane.value?.undo(), !active.value],
     ['重做', 'Ctrl+Shift+Z', () => pane.value?.redo(), !active.value],
+    ['在工程中搜索…', 'Ctrl+Shift+F', () => openSearch('content')],
     ['文件内查找', 'Ctrl+F', () => pane.value?.find(), !active.value],
   ],
   视图: [
     ['工程文件树', '', () => switchPane('files')],
+    ['查找工程文件', 'Ctrl+P', () => openSearch('file')],
     [
-      '查找工程文件',
-      'Ctrl+P',
-      () => {
-        sidebar.value = 'search'
-        nextTick(() => searchBox.value?.focus())
-      },
+      '工作台设置',
+      'Ctrl+,',
+      () => settings.value?.showModal(document.querySelector('[data-menu="视图"]')),
     ],
-    ['外观设置', 'Ctrl+,', showSettings],
   ],
-  转到: [['跳转到定义', 'F12', definition, !active.value || !root.value]],
+  转到: [
+    ['后退', 'Alt+←', () => travel(back, forward), !back.value.length],
+    ['前进', 'Alt+→', () => travel(forward, back), !forward.value.length],
+    ['跳转到行…', 'Ctrl+G', showLineBar, !active.value],
+    ['跳转到定义', 'F12', definition, !active.value || !root.value],
+  ],
 }))
 async function focusMenu(label) {
   menu.value = label
@@ -285,7 +451,7 @@ function menuKey(event) {
   }
 }
 function hotkey(event) {
-  if (event.isComposing || settings.value?.open) return
+  if (event.isComposing || settings.value?.opened) return
   if (menu.value) {
     menuKey(event)
     return
@@ -298,30 +464,49 @@ function hotkey(event) {
     if (key === 'o') action = event.shiftKey ? () => changeRoot() : openFile
     if (key === 's') action = () => save(event.shiftKey)
     if (key === 'w' && active.value) action = () => closeTab(active.value)
+    if (key === 'g' && !event.shiftKey && active.value) action = showLineBar
     if (key === ',') action = showSettings
-    if (key === 'p')
-      action = () => {
-        sidebar.value = 'search'
-        nextTick(() => searchBox.value?.focus())
-      }
+    if (key === 'p') action = () => openSearch('file')
+    if (key === 'f' && event.shiftKey) action = () => openSearch('content')
   }
+  if (event.altKey && !mod && !event.shiftKey && key === 'arrowleft')
+    action = () => travel(back, forward)
+  if (event.altKey && !mod && !event.shiftKey && key === 'arrowright')
+    action = () => travel(forward, back)
   if (key === 'f12') action = definition
   if (action) {
     event.preventDefault()
     safe(action)
   }
 }
-watch([query, root], ([value, folder]) => {
+watch([activeQuery, root, searchMode, sidebar], ([value, folder, mode, side]) => {
   const generation = ++searchGeneration
   clearTimeout(timer)
   matches.value = []
+  searchInfo.value = ''
+  if (searching.value) api.cancelSearch().catch(fail)
   searching.value = false
-  if (!value.trim() || !folder) return
+  if (!value || !folder || side !== 'search') return
   searching.value = true
   timer = setTimeout(async () => {
     try {
-      const result = await api.findFile(value.trim())
-      if (generation === searchGeneration) matches.value = result
+      if (mode === 'file') {
+        const result = await api.findFile(value.trim())
+        if (generation === searchGeneration) matches.value = result
+      } else {
+        const documents = Object.fromEntries(
+          tabs
+            .filter((tab) => tab.dirty && inProject(tab.path, folder))
+            .map((tab) => [tab.path, textOf(tab)]),
+        )
+        const result = await api.findContent(value, documents)
+        if (generation !== searchGeneration) return
+        matches.value = result.matches
+        searchInfo.value = result.truncated
+          ? '已显示前 100 个匹配行'
+          : result.matches.length + ' 个匹配行'
+        if (result.skipped) searchInfo.value += ' · ' + result.skipped + ' 项无法读取'
+      }
     } catch (e) {
       if (generation === searchGeneration) fail(e)
     } finally {
@@ -335,6 +520,8 @@ watch(
   { flush: 'sync' },
 )
 watch(appearance, (value) => localStorage.setItem('chert.theme', value))
+watch(showLineNumbers, (value) => localStorage.setItem('chert.lines', String(value)))
+watch(wrapLines, (value) => localStorage.setItem('chert.wrap', String(value)))
 watch(fontSize, (value) => localStorage.setItem('chert.font', String(value)))
 watch(dark, (value) => (document.documentElement.dataset.theme = value ? 'dark' : 'light'), {
   immediate: true,
@@ -369,7 +556,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="shell" :style="{ '--code-size': fontSize + 'px' }">
     <header class="appbar">
-      <div class="brand"><PanelsTopLeft :size="19" stroke-width="2" /><strong>CHERT</strong></div>
+      <div class="brand"><img :src="flintMark" alt="" /><strong>CHERT</strong></div>
       <nav class="menus" aria-label="应用菜单">
         <div v-for="(items, label) in menuItems" :key="label">
           <button
@@ -419,14 +606,19 @@ onBeforeUnmount(() => {
           <Files />
         </button>
         <button
-          title="查找工程文件"
-          aria-label="查找工程文件"
+          title="在工程中搜索（Ctrl+Shift+F）"
+          aria-label="在工程中搜索"
           :aria-pressed="sidebar === 'search'"
           @click="switchPane('search')"
         >
           <Search />
         </button>
-        <button class="rail-bottom" title="外观设置" aria-label="外观设置" @click="showSettings">
+        <button
+          class="rail-bottom"
+          title="工作台设置"
+          aria-label="工作台设置"
+          @click="showSettings"
+        >
           <Settings />
         </button>
       </nav>
@@ -434,7 +626,7 @@ onBeforeUnmount(() => {
         <div class="side-head">
           <component :is="sidebar === 'search' ? Search : FolderOpen" :size="18" />
           <div>
-            <h2>{{ sidebar === 'search' ? '查找工程文件' : fileName(root) }}</h2>
+            <h2>{{ sidebar === 'search' ? '工程搜索' : fileName(root) }}</h2>
             <small :title="root">{{ root || '尚未打开工程' }}</small>
           </div>
         </div>
@@ -448,12 +640,20 @@ onBeforeUnmount(() => {
           />
         </div>
         <template v-else
-          ><div class="filter">
+          ><div class="search-modes" role="group" aria-label="搜索方式">
+            <button :aria-pressed="searchMode === 'content'" @click="openSearch('content')">
+              文件内容
+            </button>
+            <button :aria-pressed="searchMode === 'file'" @click="openSearch('file')">
+              文件名
+            </button>
+          </div>
+          <div class="filter">
             <Search :size="15" /><input
               ref="searchBox"
-              v-model="query"
-              aria-label="搜索文件名"
-              placeholder="搜索工程中的文件名"
+              v-model="activeQuery"
+              :aria-label="searchMode === 'file' ? '搜索文件名' : '搜索文件内容'"
+              :placeholder="searchMode === 'file' ? '输入文件名' : '输入要查找的文本'"
               :disabled="!root"
             />
           </div>
@@ -461,27 +661,78 @@ onBeforeUnmount(() => {
             打开工程…
           </button>
           <div v-else class="tree-scroll">
-            <div v-if="query && !matches.length" class="tree-note">
-              {{ searching ? '正在查找…' : '未找到匹配文件' }}
+            <div v-if="activeQuery" class="tree-note" aria-live="polite">
+              {{
+                searching
+                  ? '正在查找…'
+                  : searchMode === 'content'
+                    ? searchInfo
+                    : !matches.length
+                      ? '未找到匹配文件'
+                      : ''
+              }}
             </div>
-            <button
-              v-for="file in matches"
-              :key="file"
-              class="result"
-              :title="file"
-              @click="safe(() => openPath(file))"
-            >
-              <FileText :size="15" /><span
-                >{{ fileName(file) }}<small>{{ file.slice(root.length + 1) }}</small></span
+            <div v-if="searchMode === 'content'" class="match-list" aria-label="匹配行">
+              <section v-for="[path, hits] in groups" :key="path">
+                <h3 :title="path">
+                  <FileText :size="14" /><span>{{ path.slice(root.length + 1) }}</span
+                  ><small>{{ hits.length }}</small>
+                </h3>
+                <button
+                  v-for="hit in hits"
+                  :key="hit.line"
+                  :title="hit.before + textQuery + hit.after"
+                  @click="safe(() => jumpMatch(hit))"
+                >
+                  <span class="match-line">{{ hit.line + 1 }}</span
+                  ><code
+                    >{{ hit.before }}<mark>{{ textQuery }}</mark
+                    >{{ hit.after }}</code
+                  >
+                </button>
+              </section>
+              <p v-if="!activeQuery" class="tree-note">
+                在工程文本中查找，区分大小写。单个磁盘文件上限为 4 MiB。
+              </p>
+            </div>
+            <template v-else
+              ><button
+                v-for="file in matches"
+                :key="file"
+                class="result"
+                :title="file"
+                @click="safe(() => openPath(file))"
               >
-            </button>
+                <FileText :size="15" /><span
+                  >{{ fileName(file) }}<small>{{ file.slice(root.length + 1) }}</small></span
+                >
+              </button>
+            </template>
           </div>
         </template>
       </aside>
       <main>
         <div class="tabs" aria-label="打开的文件">
+          <div class="travel" aria-label="导航历史">
+            <button
+              title="后退（Alt+←）"
+              aria-label="后退"
+              :disabled="!back.length || travelling"
+              @click="safe(goBack)"
+            >
+              <ArrowLeft :size="15" />
+            </button>
+            <button
+              title="前进（Alt+→）"
+              aria-label="前进"
+              :disabled="!forward.length || travelling"
+              @click="safe(goForward)"
+            >
+              <ArrowRight :size="15" />
+            </button>
+          </div>
           <div v-if="!tabs.length" class="tab-current welcome-tab">
-            <PanelsTopLeft :size="15" />欢迎
+            <img :src="flintMark" alt="" />欢迎
           </div>
           <div
             v-for="tab in tabs"
@@ -489,7 +740,7 @@ onBeforeUnmount(() => {
             class="tab"
             :class="{ 'tab-current': activeId === tab.id }"
           >
-            <button :title="tab.path || tab.name" @click="activeId = tab.id">
+            <button :title="tab.path || tab.name" @click="activate(tab)">
               <FileCode2 :size="14" />{{ tab.name
               }}<i v-if="tab.dirty" class="dirty" aria-label="已修改"></i>
             </button>
@@ -511,17 +762,47 @@ onBeforeUnmount(() => {
         <template v-if="active"
           ><div class="crumb">
             <FileCode2 :size="13" /><span>{{
-              root && active.path.startsWith(root)
+              inProject(active.path, root)
                 ? active.path.slice(root.length + 1)
                 : active.path || active.name
             }}</span>
           </div>
-          <CodePane ref="pane" :tab="active" :dark="dark" @position="pos = $event" @error="fail" />
+          <form
+            v-if="lineBar"
+            class="goto-bar"
+            @submit.prevent="submitLine"
+            @keydown.esc.prevent="dismissLineBar"
+          >
+            <label for="jump-line">跳转到行</label
+            ><input
+              ref="lineField"
+              id="jump-line"
+              v-model="lineInput"
+              autocomplete="off"
+              @input="lineError = ''"
+            />
+            <button type="submit" class="primary">跳转</button
+            ><span :role="lineError ? 'alert' : undefined">{{
+              lineError || '行号或行号:列号'
+            }}</span>
+            <button type="button" title="关闭" aria-label="关闭行号输入" @click="dismissLineBar">
+              <X :size="15" />
+            </button>
+          </form>
+          <CodePane
+            ref="pane"
+            :line-numbers="showLineNumbers"
+            :wrap="wrapLines"
+            :tab="active"
+            :dark="dark"
+            @position="pos = $event"
+            @error="fail"
+          />
         </template>
         <div v-else class="welcome">
           <section class="welcome-content">
             <div class="welcome-title">
-              <div class="mark"><PanelsTopLeft :size="30" stroke-width="1.6" /></div>
+              <img class="mark" :src="flintMark" alt="" />
               <div>
                 <h1>欢迎使用 Chert</h1>
                 <p>代码编辑器</p>
@@ -572,58 +853,12 @@ onBeforeUnmount(() => {
         ><span>UTF-8</span><span>{{ names[active.language] }}</span></template
       >
     </footer>
-    <dialog
+    <SettingsDialog
       ref="settings"
-      aria-labelledby="settings-heading"
-      @click="
-        (e) => {
-          if (e.target === settings) settings.close()
-        }
-      "
-    >
-      <section class="dialog-card">
-        <header>
-          <SlidersHorizontal :size="19" />
-          <h2 id="settings-heading">外观设置</h2>
-          <button title="关闭设置" aria-label="关闭设置" @click="settings.close()">
-            <X :size="17" />
-          </button>
-        </header>
-        <div class="settings-body">
-          <label>界面主题</label>
-          <div class="segments">
-            <button
-              v-for="opt in [
-                ['system', '跟随系统', Monitor],
-                ['light', '浅色', Sun],
-                ['dark', '深色', Moon],
-              ]"
-              :key="opt[0]"
-              :aria-pressed="appearance === opt[0]"
-              @click="appearance = opt[0]"
-            >
-              <component :is="opt[2]" :size="15" />{{ opt[1] }}
-            </button>
-          </div>
-          <label for="font">编辑器字号</label
-          ><input
-            id="font"
-            type="number"
-            min="10"
-            max="26"
-            :value="fontSize"
-            @change="
-              (e) => {
-                fontSize = Math.max(10, Math.min(26, Number(e.target.value) || 14))
-                e.target.value = String(fontSize)
-              }
-            "
-          />
-        </div>
-        <div class="dialog-footer">
-          <button class="primary" @click="settings.close()"><Check :size="15" />完成</button>
-        </div>
-      </section>
-    </dialog>
+      v-model:appearance="appearance"
+      v-model:font-size="fontSize"
+      v-model:line-numbers="showLineNumbers"
+      v-model:wrap="wrapLines"
+    />
   </div>
 </template>

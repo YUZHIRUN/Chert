@@ -14,6 +14,7 @@ function newest(path) {
 const stamp = 'target/chert-dev-ready'
 const outputs = [
   'dist/index.html',
+  'dist/chert-window.png',
   'dist-shell/main.cjs',
   'dist-shell/preload.cjs',
   'target/debug/chert-core' + (process.platform === 'win32' ? '.exe' : ''),
@@ -22,6 +23,7 @@ const inputs = [
   'backend',
   'desktop',
   'ui',
+  'public',
   'scripts',
   'index.html',
   'package.json',

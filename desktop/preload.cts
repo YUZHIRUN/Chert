@@ -6,6 +6,8 @@ const methods = [
   'chooseFile',
   'list',
   'findFile',
+  'findContent',
+  'cancelSearch',
   'open',
   'save',
   'create',

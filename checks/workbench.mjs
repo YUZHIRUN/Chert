@@ -16,6 +16,10 @@ const file = join(project, 'main.c')
 const header = join(project, 'counter.h')
 const source = '#include "counter.h"\r\nint main(void) {\r\n    return add_one(3);\r\n}\r\n'
 await writeFile(file, '\uFEFF' + source)
+await writeFile(join(project, 'signal.rs'), '// 信号路由\n// 🚗 计数器\nfn main() {}\n')
+await mkdir(join(project, 'target'))
+await writeFile(join(project, 'target', 'ignored.rs'), '计数器')
+await writeFile(join(project, 'binary.dat'), Buffer.from('二进制\x00计数器'))
 await writeFile(
   header,
   '#pragma once\nstatic inline int add_one(int value) { return value + 1; }\n',
@@ -72,13 +76,38 @@ const welcome = await launch('welcome')
 try {
   await welcome.page.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
   await welcome.page.screenshot({ path: join(screenshots, 'welcome.png') })
-  await welcome.page.getByRole('button', { name: '外观设置', exact: true }).click()
+  await welcome.page.getByRole('button', { name: '工作台设置', exact: true }).click()
   await welcome.page.getByRole('button', { name: '深色', exact: true }).click()
   assert.equal(await welcome.page.locator('html').getAttribute('data-theme'), 'dark')
   await welcome.page.screenshot({ path: join(screenshots, 'appearance.png') })
+  const prefs = welcome.page.getByRole('dialog')
+  await welcome.page.mouse.click(5, 90)
+  assert.ok(await prefs.isVisible())
+  await welcome.page.getByRole('button', { name: '完成', exact: true }).focus()
+  await welcome.page.keyboard.press('Tab')
+  assert.equal(await welcome.page.evaluate(() => document.activeElement.id), 'tab-appearance')
+  await welcome.page.keyboard.press('Shift+Tab')
+  assert.equal(await welcome.page.evaluate(() => document.activeElement.textContent), '完成')
+  await welcome.page.getByRole('tab', { name: '编辑器' }).click()
+  await welcome.page.getByRole('switch', { name: '长行自动折行' }).click()
+  await welcome.page.getByRole('switch', { name: '显示行号' }).click()
+  await welcome.page.getByRole('button', { name: '增大字号' }).click()
   await welcome.page.keyboard.press('Escape')
+  assert.ok(
+    await welcome.page
+      .getByRole('button', { name: '工作台设置' })
+      .evaluate((el) => el === document.activeElement),
+  )
   await welcome.page.getByRole('button', { name: '新建文件', exact: false }).click()
   await welcome.page.getByLabel('代码编辑区').waitFor()
+  await welcome.page.locator('.cm-lineWrapping').waitFor()
+  assert.equal(await welcome.page.locator('.cm-lineNumbers').count(), 0)
+  assert.equal(
+    await welcome.page
+      .locator('.code-host')
+      .evaluate((el) => getComputedStyle(el).getPropertyValue('--code-size')),
+    '15px',
+  )
   await welcome.page.keyboard.insertText('开发验证')
   assert.ok(await welcome.page.locator('.dirty').count())
   const created = join(project, 'draft.c')
@@ -95,6 +124,34 @@ try {
   await finish(welcome.app)
 }
 
+const restored = await launch('welcome', project)
+try {
+  const { page, app } = restored
+  await page.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
+  await page.keyboard.press('Control+Shift+f')
+  await page.getByLabel('搜索文件内容').fill('计数器')
+  await page.locator('.match-list button').filter({ hasText: '计数器' }).click()
+  await page.locator('.shell > footer').filter({ hasText: '行 2，列 7' }).waitFor()
+  await page.locator('.cm-lineWrapping').waitFor()
+  assert.equal(await page.locator('.cm-lineNumbers').count(), 0)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(740, 480))
+  await page.keyboard.press('Control+,')
+  await page.getByRole('tab', { name: '编辑器' }).click()
+  const frame = await page.getByRole('dialog').boundingBox()
+  const apply = await page.getByRole('button', { name: '完成' }).boundingBox()
+  const viewport = await page.evaluate(() => [innerWidth, innerHeight])
+  assert.ok(
+    frame.x >= 0 &&
+      frame.y >= 0 &&
+      frame.x + frame.width <= viewport[0] &&
+      apply.y + apply.height <= viewport[1],
+  )
+  assert.equal(await page.getByLabel('代码字号').inputValue(), '15')
+  await page.keyboard.press('Escape')
+} finally {
+  await finish(restored.app)
+}
 const { app, page, start } = await launch('editor', project, file)
 try {
   const editor = page.getByLabel('代码编辑区')
@@ -110,6 +167,24 @@ try {
     assert.ok(!idleTree.some((p) => p.name === 'clangd.exe'))
   }
   await page.screenshot({ path: join(screenshots, 'workbench.png') })
+  await page.getByRole('button', { name: '工作台设置', exact: true }).click()
+  await page.getByRole('button', { name: '浅色', exact: true }).click()
+  await page.screenshot({ path: join(screenshots, 'settings-light.png') })
+  await page.getByRole('tab', { name: '编辑器' }).click()
+  await page.screenshot({ path: join(screenshots, 'settings-editor.png') })
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  await page.keyboard.press('Control+g')
+  await page.getByLabel('跳转到行', { exact: true }).fill('300')
+  await page.keyboard.press('Enter')
+  await page.getByRole('alert').filter({ hasText: '有效的行号' }).waitFor()
+  await page.getByLabel('跳转到行', { exact: true }).fill('3:5')
+  await page.keyboard.press('Enter')
+  const status = page.locator('.shell > footer')
+  await status.filter({ hasText: '行 3，列 5' }).waitFor()
+  await page.getByRole('button', { name: '后退', exact: true }).click()
+  await status.filter({ hasText: '行 1，列 1' }).waitFor()
+  await page.keyboard.press('Alt+ArrowRight')
+  await status.filter({ hasText: '行 3，列 5' }).waitFor()
   await editor.click()
   await page.keyboard.press('Control+End')
   await page.keyboard.insertText('// 中文保存验证')
@@ -117,9 +192,20 @@ try {
   await page.waitForFunction(() => !document.querySelector('.dirty'))
   const written = await readFile(file, 'utf8')
   assert.equal(written, '\uFEFF' + source + '// 中文保存验证')
-  await page.getByRole('button', { name: '查找工程文件', exact: true }).click()
+  await page.keyboard.press('Control+p')
   await page.getByLabel('搜索文件名').fill('coun')
   await page.locator('.result').filter({ hasText: 'counter.h' }).waitFor()
+  await page.keyboard.press('Control+Shift+f')
+  await page.getByLabel('搜索文件内容').fill('计数器')
+  const hit = page.locator('.match-list button').filter({ hasText: '计数器' })
+  await hit.waitFor()
+  assert.equal(await hit.count(), 1)
+  await hit.click()
+  await page.locator('.tab-current').filter({ hasText: 'signal.rs' }).waitFor()
+  await page.locator('.shell > footer').filter({ hasText: '行 2，列 7' }).waitFor()
+  await page.screenshot({ path: join(screenshots, 'project-search.png') })
+  await page.keyboard.press('Alt+ArrowLeft')
+  await page.locator('.tab-current').filter({ hasText: 'main.c' }).waitFor()
   await page.getByRole('button', { name: '工程文件树', exact: true }).click()
   await editor.click()
   await page.keyboard.press('Control+Home')
@@ -151,6 +237,10 @@ try {
     await page.locator('.tab-current').filter({ hasText: 'counter.h' }).waitFor()
     await page.locator('footer').filter({ hasText: '行 2' }).waitFor()
     await page.screenshot({ path: join(screenshots, 'definition.png') })
+    await page.keyboard.press('Alt+ArrowLeft')
+    await page.locator('.tab-current').filter({ hasText: 'main.c' }).waitFor()
+    await page.getByRole('button', { name: '前进', exact: true }).click()
+    await page.locator('.tab-current').filter({ hasText: 'counter.h' }).waitFor()
   }
   const languageTree = await windowsTree(app)
   if (languageTree && process.env.CHERT_TEST_NO_CLANGD !== '1')
@@ -158,6 +248,10 @@ try {
   await page.locator('.tab>button:first-child').filter({ hasText: 'main.c' }).click()
   await page.keyboard.press('Control+End')
   await page.keyboard.insertText('；继续编辑')
+  await page.keyboard.press('Control+Shift+f')
+  await page.getByLabel('搜索文件内容').fill('继续编辑')
+  await page.locator('.match-list button').filter({ hasText: '继续编辑' }).waitFor()
+  await page.getByRole('button', { name: '工程文件树', exact: true }).click()
   await writeFile(file, '/* 来自其他程序 */\r\n')
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
@@ -176,7 +270,9 @@ try {
     languageTree,
     checks: [
       '欢迎页',
-      '主题',
+      '设置遮罩、关闭焦点、字号、行号、折行',
+      '行列跳转和前进后退',
+      '跨文件正文搜索、UTF-16 列和未保存编辑',
       '新建',
       '真实编辑与保存',
       'BOM 与 CRLF',

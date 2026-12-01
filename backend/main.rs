@@ -1,4 +1,5 @@
 mod definition;
+mod search;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -215,44 +216,6 @@ fn reply(id: u64, result: Result<Value>) -> io::Result<()> {
     out.flush()
 }
 
-fn find_files(
-    root: PathBuf,
-    query: String,
-    generation: &std::sync::atomic::AtomicU64,
-    id: u64,
-) -> Result<Value> {
-    use std::sync::atomic::Ordering;
-    let query = query.to_lowercase();
-    let mut directories = std::collections::VecDeque::from([root]);
-    let mut matches = Vec::new();
-    while let Some(directory) = directories.pop_front() {
-        if generation.load(Ordering::Relaxed) != id {
-            break;
-        }
-        for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let kind = entry.file_type().map_err(|e| e.to_string())?;
-            let name = entry.file_name().to_string_lossy().to_string();
-            if kind.is_dir()
-                && !matches!(
-                    name.as_str(),
-                    ".git" | "node_modules" | "target" | "dist" | "dist-shell"
-                )
-            {
-                directories.push_back(entry.path());
-            } else if kind.is_file() && name.to_lowercase().contains(&query) {
-                matches.push(entry.path());
-                if matches.len() == 100 {
-                    matches.sort();
-                    return Ok(json!(matches));
-                }
-            }
-        }
-    }
-    matches.sort();
-    Ok(json!(matches))
-}
-
 fn main() -> io::Result<()> {
     let (send, receive) = mpsc::channel::<(PathBuf, Request)>();
     let worker = std::thread::spawn(move || {
@@ -277,12 +240,17 @@ fn main() -> io::Result<()> {
             }
         };
         let id = request.id;
-        if request.method == "findFile" {
+        if request.method == "root" || request.method == "cancelSearch" {
+            search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
+        }
+        if request.method == "cancelSearch" {
+            reply(id, Ok(Value::Null))?;
+        } else if matches!(request.method.as_str(), "findFile" | "findContent") {
             if let Some(root) = workspace.root.clone() {
                 search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
                 let generation = search_generation.clone();
                 std::thread::spawn(move || {
-                    if let Err(error) = reply(id, find_files(root, request.text, &generation, id)) {
+                    if let Err(error) = reply(id, search::find(root, &request, &generation)) {
                         eprintln!("{error}");
                     }
                 });

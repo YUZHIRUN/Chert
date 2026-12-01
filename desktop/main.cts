@@ -79,6 +79,10 @@ handle('chooseFile', async (win) => {
   const choice = await dialog.showOpenDialog(win, { title: '打开文件', properties: ['openFile'] })
   return choice.canceled ? null : request('chosenFile', { path: choice.filePaths[0] })
 })
+handle('cancelSearch', () => request('cancelSearch', {}))
+handle('findContent', (_win, text: string, documents: Record<string, string>) =>
+  request('findContent', { text, documents }),
+)
 handle('findFile', (_win, text: string) => request('findFile', { text }))
 handle('list', (_win, path: string) => request('list', { path }))
 handle('open', (_win, path: string) => request('open', { path }))
@@ -130,6 +134,7 @@ function makeWindow() {
     minWidth: 740,
     minHeight: 480,
     frame: false,
+    icon: join(app.getAppPath(), 'dist', 'chert-window.png'),
     show: false,
     backgroundColor: '#f3f5f8',
     webPreferences: {
