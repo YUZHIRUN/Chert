@@ -664,14 +664,14 @@ main {
   min-width: 0;
   gap: 1px;
   height: 32px;
-  padding: 0 3px 0 7px;
+  padding: 0 4px 0 9px;
   border: 1px solid var(--input);
   border-radius: 7px;
   background: var(--canvas);
 }
-.find-input:focus-within {
+.find-input:has(input:focus) {
   border-color: var(--primary);
-  box-shadow: 0 0 0 2px var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
 }
 .find-input:has([aria-invalid='true']) {
   border-color: var(--find-error);
@@ -680,10 +680,18 @@ main {
   flex: 1;
   min-width: 0;
   width: 100%;
-  padding: 0;
+  height: 100%;
+  padding: 0 2px 0 0;
   border: 0;
+  border-radius: 0;
+  color: var(--text);
   background: transparent;
   box-shadow: none;
+  line-height: normal;
+}
+.find-input input::selection {
+  background: color-mix(in srgb, var(--primary) 26%, var(--canvas));
+  color: var(--title);
 }
 .file-find button {
   flex: none;
@@ -699,12 +707,21 @@ main {
   color: var(--primary-hover);
 }
 .file-find .find-toggle {
+  width: 22px;
   height: 32px;
-  min-width: 19px;
-  font-size: 21px;
+  display: grid;
+  place-items: center;
 }
-.find-toggle[aria-expanded='true'] {
-  transform: rotate(90deg);
+.find-toggle::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateX(-1px) rotate(-45deg);
+}
+.find-toggle[aria-expanded='true']::before {
+  transform: translateY(-1px) rotate(45deg);
 }
 .find-option {
   font-size: 11px;

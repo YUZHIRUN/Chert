@@ -26,7 +26,7 @@ class FindPanel {
     this.dom.setAttribute('role', 'search')
     this.dom.setAttribute('aria-label', '文件内查找与替换')
     this.dom.innerHTML = `
-      <button type="button" class="find-toggle" aria-label="展开替换" aria-expanded="false">›</button>
+      <button type="button" class="find-toggle" aria-label="展开替换" title="展开替换" aria-expanded="false"></button>
       <div class="find-fields">
         <div class="find-row">
           <div class="find-input">
@@ -76,6 +76,19 @@ class FindPanel {
     this.matches = null
     this.setQuery(getSearchQuery(view.state))
 
+    this.dom.addEventListener('mousedown', (event) => {
+      const focus = view.root.activeElement
+      const button = event.target.closest('button')
+      if (
+        event.button === 0 &&
+        [this.field, this.replacement].includes(focus) &&
+        button?.matches(
+          '.find-toggle, .find-option, [data-action="previous"], [data-action="next"]',
+        )
+      ) {
+        event.preventDefault()
+      }
+    })
     this.dom.addEventListener('click', (event) => {
       const button = event.target.closest('button')
       if (!button) return
@@ -83,7 +96,6 @@ class FindPanel {
         this.setReplaceOpen(this.replaceRow.hidden)
       } else if (button.dataset.option) {
         this.commit({ [button.dataset.option]: !this.query[button.dataset.option] })
-        this.field.focus()
       } else {
         const action = button.dataset.action
         this.actions[action](this.view)
@@ -124,11 +136,11 @@ class FindPanel {
 
   setReplaceOpen(open) {
     if (this.toggle.disabled) return
+    if (!open && this.replaceRow.contains(this.view.root.activeElement)) this.field.focus()
     this.replaceRow.hidden = !open
     this.toggle.setAttribute('aria-expanded', String(open))
     this.toggle.setAttribute('aria-label', open ? '收起替换' : '展开替换')
     this.toggle.title = open ? '收起替换' : '展开替换'
-    if (open) this.replacement.focus()
   }
 
   commit(options) {
@@ -215,5 +227,9 @@ export const fileSearch = search({
 
 export function openReplacePanel(view) {
   openSearchPanel(view)
-  panels.get(view)?.setReplaceOpen(true)
+  const panel = panels.get(view)
+  if (panel && !view.state.readOnly) {
+    panel.setReplaceOpen(true)
+    panel.replacement.focus()
+  }
 }
