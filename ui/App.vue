@@ -171,6 +171,12 @@ function flushJump() {
   pendingJump = null
   pane.value.jump(point.line, point.column, point.needle)
 }
+watch(activeId, async () => {
+  await nextTick()
+  document
+    .querySelector('.documents .tab-current')
+    ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+})
 watch(pane, flushJump, { flush: 'post' })
 async function travel(from, to) {
   if (travelling.value || !from.value.length) return
@@ -556,7 +562,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="shell" :style="{ '--code-size': fontSize + 'px' }">
     <header class="appbar">
-      <div class="brand"><img :src="flintMark" alt="" /><strong>CHERT</strong></div>
+      <div class="brand"><strong>CHERT</strong></div>
       <nav class="menus" aria-label="应用菜单">
         <div v-for="(items, label) in menuItems" :key="label">
           <button
@@ -712,7 +718,11 @@ onBeforeUnmount(() => {
         </template>
       </aside>
       <main>
-        <div class="tabs" aria-label="打开的文件">
+        <div
+          v-if="tabs.length || back.length || forward.length"
+          class="tabs"
+          aria-label="打开的文件"
+        >
           <div class="travel" aria-label="导航历史">
             <button
               title="后退（Alt+←）"
@@ -731,26 +741,29 @@ onBeforeUnmount(() => {
               <ArrowRight :size="15" />
             </button>
           </div>
-          <div v-if="!tabs.length" class="tab-current welcome-tab">
-            <img :src="flintMark" alt="" />欢迎
-          </div>
-          <div
-            v-for="tab in tabs"
-            :key="tab.id"
-            class="tab"
-            :class="{ 'tab-current': activeId === tab.id }"
-          >
-            <button :title="tab.path || tab.name" @click="activate(tab)">
-              <FileCode2 :size="14" />{{ tab.name
-              }}<i v-if="tab.dirty" class="dirty" aria-label="已修改"></i>
-            </button>
-            <button
-              class="tab-close"
-              :aria-label="'关闭 ' + tab.name"
-              @click="safe(() => closeTab(tab))"
+          <div class="documents">
+            <div
+              v-for="tab in tabs"
+              :key="tab.id"
+              class="tab"
+              :class="{ 'tab-current': activeId === tab.id }"
             >
-              <X :size="13" />
-            </button>
+              <button
+                :title="tab.path || tab.name"
+                :aria-current="activeId === tab.id ? 'page' : undefined"
+                @click="activate(tab)"
+              >
+                <FileCode2 :size="14" /><span class="document-name">{{ tab.name }}</span
+                ><i v-if="tab.dirty" class="dirty" aria-label="已修改"></i>
+              </button>
+              <button
+                class="tab-close"
+                :aria-label="'关闭 ' + tab.name"
+                @click="safe(() => closeTab(tab))"
+              >
+                <X :size="13" />
+              </button>
+            </div>
           </div>
         </div>
         <div v-if="message" class="notice" role="alert">

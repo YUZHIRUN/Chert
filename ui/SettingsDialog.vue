@@ -1,6 +1,6 @@
 <script setup>
 import { ref, nextTick } from 'vue'
-import { Check, Minus, Plus } from '@lucide/vue'
+import { Monitor, Sun, Moon, Palette, TextCursorInput, Minus, Plus } from '@lucide/vue'
 
 const appearance = defineModel('appearance', { required: true })
 const fontSize = defineModel('fontSize', { required: true })
@@ -11,13 +11,13 @@ const dialog = ref(null)
 const heading = ref(null)
 const opened = ref(false)
 const sections = [
-  ['appearance', '外观'],
-  ['editor', '编辑器'],
+  ['appearance', '外观', Palette, '主题配色'],
+  ['editor', '编辑器', TextCursorInput, '文字与排版'],
 ]
 const modes = [
-  ['system', '跟随系统'],
-  ['light', '浅色'],
-  ['dark', '深色'],
+  ['system', '跟随系统', Monitor, '随系统外观切换'],
+  ['light', '浅色', Sun, '始终使用浅色界面'],
+  ['dark', '深色', Moon, '始终使用深色界面'],
 ]
 let opener
 function showModal(trigger = document.activeElement) {
@@ -53,7 +53,7 @@ function containFocus(event) {
   }
 }
 async function navigate(event) {
-  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
   panel.value =
     event.key === 'Home'
@@ -89,109 +89,123 @@ defineExpose({ showModal, opened })
           <h2 id="prefs-title" tabindex="-1" ref="heading">工作台设置</h2>
           <p id="prefs-hint">更改即时生效，并保存在本机。</p>
         </header>
-        <div class="prefs-tabs" role="tablist" aria-label="设置类别" @keydown="navigate">
-          <button
-            v-for="[key, label] in sections"
-            :id="'tab-' + key"
-            :key="key"
-            role="tab"
-            :aria-selected="panel === key"
-            :tabindex="panel === key ? 0 : -1"
-            :aria-controls="'prefs-' + key"
-            @click="panel = key"
+        <div class="prefs-layout">
+          <div
+            class="prefs-tabs"
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label="设置类别"
+            @keydown="navigate"
           >
-            {{ label }}
-          </button>
-        </div>
-        <section
-          v-show="panel === 'appearance'"
-          id="prefs-appearance"
-          class="prefs-page"
-          role="tabpanel"
-          aria-labelledby="tab-appearance"
-        >
-          <h3>界面主题</h3>
-          <div class="theme-options" role="group" aria-label="界面主题">
             <button
-              v-for="[mode, label] in modes"
-              :key="mode"
-              :aria-pressed="mode === appearance"
-              @click="appearance = mode"
+              v-for="[key, label, icon, hint] in sections"
+              :id="'tab-' + key"
+              :key="key"
+              role="tab"
+              :aria-label="label"
+              :aria-selected="panel === key"
+              :tabindex="panel === key ? 0 : -1"
+              :aria-controls="'prefs-' + key"
+              @click="panel = key"
             >
-              <span class="theme-swatch" :class="'swatch-' + mode" aria-hidden="true">
-                <span class="swatch-window"><i /><b /><em /><s /></span>
-              </span>
-              <span class="theme-caption"
-                >{{ label }}<Check v-if="mode === appearance" :size="15"
-              /></span>
+              <component :is="icon" :size="18" /><span
+                >{{ label }}<small>{{ hint }}</small></span
+              >
             </button>
           </div>
-        </section>
-        <section
-          v-show="panel === 'editor'"
-          id="prefs-editor"
-          class="prefs-page"
-          role="tabpanel"
-          aria-labelledby="tab-editor"
-        >
-          <div class="setting-row">
-            <label for="editor-font">代码字号</label>
-            <div class="stepper">
-              <button
-                aria-label="减小字号"
-                :disabled="fontSize <= 10"
-                @click="setSize(fontSize - 1)"
-              >
-                <Minus :size="14" />
-              </button>
-              <input
-                id="editor-font"
-                type="number"
-                min="10"
-                max="26"
-                :value="fontSize"
-                @change="
-                  (e) => {
-                    setSize(e.target.value)
-                    e.target.value = String(fontSize)
-                  }
-                "
-              />
-              <span>px</span
-              ><button
-                aria-label="增大字号"
-                :disabled="fontSize >= 26"
-                @click="setSize(fontSize + 1)"
-              >
-                <Plus :size="14" />
-              </button>
+          <section
+            v-show="panel === 'appearance'"
+            id="prefs-appearance"
+            class="prefs-page"
+            role="tabpanel"
+            aria-labelledby="tab-appearance"
+          >
+            <h3>外观</h3>
+            <div class="prefs-group">
+              <h4>界面主题</h4>
+              <div class="theme-options" role="group" aria-label="界面主题">
+                <button
+                  v-for="[mode, label, icon, hint] in modes"
+                  :key="mode"
+                  :aria-label="label"
+                  :aria-pressed="mode === appearance"
+                  @click="appearance = mode"
+                >
+                  <component :is="icon" :size="21" /><strong>{{ label }}</strong
+                  ><small>{{ hint }}</small>
+                </button>
+              </div>
             </div>
-          </div>
-          <div class="setting-row">
-            <span id="line-numbers">显示行号</span
-            ><button
-              class="switch"
-              role="switch"
-              aria-labelledby="line-numbers"
-              :aria-checked="lineNumbers"
-              @click="lineNumbers = !lineNumbers"
-            >
-              <i />
-            </button>
-          </div>
-          <div class="setting-row">
-            <span id="wrap-lines">长行自动折行</span
-            ><button
-              class="switch"
-              role="switch"
-              aria-labelledby="wrap-lines"
-              :aria-checked="wrap"
-              @click="wrap = !wrap"
-            >
-              <i />
-            </button>
-          </div>
-        </section>
+          </section>
+          <section
+            v-show="panel === 'editor'"
+            id="prefs-editor"
+            class="prefs-page"
+            role="tabpanel"
+            aria-labelledby="tab-editor"
+          >
+            <h3>编辑器</h3>
+            <div class="prefs-group">
+              <div class="setting-row">
+                <label for="editor-font">代码字号</label>
+                <div class="stepper">
+                  <button
+                    aria-label="减小字号"
+                    :disabled="fontSize <= 10"
+                    @click="setSize(fontSize - 1)"
+                  >
+                    <Minus :size="14" />
+                  </button>
+                  <input
+                    id="editor-font"
+                    type="number"
+                    min="10"
+                    max="26"
+                    :value="fontSize"
+                    @change="
+                      (e) => {
+                        setSize(e.target.value)
+                        e.target.value = String(fontSize)
+                      }
+                    "
+                  />
+                  <span>px</span
+                  ><button
+                    aria-label="增大字号"
+                    :disabled="fontSize >= 26"
+                    @click="setSize(fontSize + 1)"
+                  >
+                    <Plus :size="14" />
+                  </button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <span id="line-numbers">显示行号</span
+                ><button
+                  class="switch"
+                  role="switch"
+                  aria-labelledby="line-numbers"
+                  :aria-checked="lineNumbers"
+                  @click="lineNumbers = !lineNumbers"
+                >
+                  <i />
+                </button>
+              </div>
+              <div class="setting-row">
+                <span id="wrap-lines">长行自动折行</span
+                ><button
+                  class="switch"
+                  role="switch"
+                  aria-labelledby="wrap-lines"
+                  :aria-checked="wrap"
+                  @click="wrap = !wrap"
+                >
+                  <i />
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
         <div class="prefs-foot"><button class="primary" @click="close">完成</button></div>
       </div>
     </dialog>
