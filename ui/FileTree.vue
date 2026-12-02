@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
 import {
   ChevronsDown,
   ChevronsUp,
@@ -12,7 +12,7 @@ import {
   FileText,
 } from '@lucide/vue'
 
-const props = defineProps({ path: String, active: String, revision: Number })
+const props = defineProps({ path: String, active: String, revision: Number, perform: Function })
 const emit = defineEmits(['open', 'error'])
 const tree = ref(null)
 const rootOpen = ref(true)
@@ -43,8 +43,8 @@ const closedFolders = computed(() =>
   visible.value.filter((entry) => entry.directory && !expanded.has(entry.path)),
 )
 
-function load(path) {
-  if (entriesByPath.has(path)) return Promise.resolve(entriesByPath.get(path))
+function load(path, refresh = false) {
+  if (!refresh && entriesByPath.has(path)) return Promise.resolve(entriesByPath.get(path))
   if (pending.has(path)) return pending.get(path)
   const current = generation
   failed.delete(path)
@@ -60,6 +60,7 @@ function load(path) {
     .catch((error) => {
       if (current === generation) {
         failed.add(path)
+        entriesByPath.delete(path)
         emit('error', error.message)
       }
       return []
@@ -132,6 +133,269 @@ async function reveal() {
   }
 }
 
+const fileClipboard = defineModel('fileClipboard', { required: true })
+const rootEntry = computed(() => ({
+  path: props.path,
+  name: rootName.value,
+  directory: true,
+  root: true,
+}))
+const selection = ref([])
+const anchor = ref('')
+const context = ref(null)
+const menuElement = ref(null)
+const nameDialog = ref(null)
+const nameField = ref(null)
+const naming = ref(null)
+const name = ref('')
+const nameError = ref('')
+const submitting = ref(false)
+let contextOpener, nameOpener
+
+function select(entry, event) {
+  if (event.shiftKey && !entry.root && anchor.value) {
+    const rows = visible.value.map((item) => item.path)
+    const from = rows.indexOf(anchor.value)
+    const to = rows.indexOf(entry.path)
+    if (from >= 0 && to >= 0) {
+      selection.value = rows.slice(Math.min(from, to), Math.max(from, to) + 1)
+      return
+    }
+  }
+  anchor.value = entry.path
+  if ((event.ctrlKey || event.metaKey) && !entry.root) {
+    selection.value = selection.value.includes(entry.path)
+      ? selection.value.filter((path) => path !== entry.path)
+      : [...selection.value.filter((path) => path !== props.path), entry.path]
+  } else {
+    selection.value = [entry.path]
+    if (entry.root) toggleRoot()
+    else activate(entry)
+  }
+}
+
+function selectedEntries(entry) {
+  if (!selection.value.includes(entry.path)) return [entry]
+  return [rootEntry.value, ...visible.value].filter((item) => selection.value.includes(item.path))
+}
+
+function topEntries(entries) {
+  return entries.filter(
+    (item) =>
+      !entries.some(
+        (parent) => parent !== item && parent.directory && within(item.path, parent.path),
+      ),
+  )
+}
+function parentOf(path) {
+  const last = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  return last >= 0 ? path.slice(0, last) : props.path
+}
+
+function setClipboard(entries, cut) {
+  fileClipboard.value = {
+    paths: topEntries(entries)
+      .filter((item) => !item.root)
+      .map((item) => item.path),
+    cut,
+  }
+}
+
+async function paste(entry) {
+  const clipboard = fileClipboard.value
+  if (!clipboard?.paths.length) return
+  const results = await props.perform(
+    'treeTransfer',
+    clipboard.paths,
+    entry.directory ? entry.path : parentOf(entry.path),
+    !clipboard.cut,
+  )
+  if (clipboard.cut) {
+    const done = new Set(results.map((result) => result.from))
+    fileClipboard.value = { paths: clipboard.paths.filter((path) => !done.has(path)), cut: true }
+    for (const result of results) moveSelection(result)
+  }
+}
+
+function moveSelection({ from, path }) {
+  const remap = (current) =>
+    current === from || within(current, from) ? path + current.slice(from.length) : current
+  selection.value = selection.value.map(remap)
+  const directories = [...expanded].map(remap)
+  expanded.clear()
+  for (const directory of directories) expanded.add(directory)
+}
+
+async function startNaming(mode, entry) {
+  naming.value = { mode, entry }
+  name.value = mode === 'rename' ? entry.name : ''
+  nameError.value = ''
+  nameOpener = contextOpener || document.activeElement
+  await nextTick()
+  nameDialog.value.showModal()
+  nameField.value.focus()
+  nameField.value.select()
+}
+
+function closeNaming() {
+  if (submitting.value) return
+  nameDialog.value?.close()
+  if (nameOpener?.isConnected) nameOpener.focus()
+}
+
+async function submitName() {
+  const { mode, entry } = naming.value
+  submitting.value = true
+  try {
+    if (mode === 'rename') {
+      const result = await props.perform('treeRename', entry.path, name.value)
+      moveSelection(result)
+    } else {
+      const created = await props.perform('treeCreate', entry.path, name.value, mode === 'folder')
+      if (!entry.root) expanded.add(entry.path)
+      rootOpen.value = true
+      selection.value = [created]
+    }
+    submitting.value = false
+    closeNaming()
+  } catch (error) {
+    nameError.value = String(error?.message || error).replace(
+      /^Error invoking remote method '[^']+': (Error: )?/,
+      '',
+    )
+  } finally {
+    submitting.value = false
+  }
+}
+
+const actions = computed(() => {
+  if (!context.value) return []
+  const { entry, entries } = context.value
+  const paths = topEntries(entries).map((item) => item.path)
+  const single = entries.length === 1
+  const actions = []
+  if (single && !entry.directory)
+    actions.push({ label: '打开', run: () => emit('open', entry.path) })
+  if (single && entry.directory)
+    actions.push(
+      { label: '新建文件…', run: () => startNaming('file', entry) },
+      { label: '新建文件夹…', run: () => startNaming('folder', entry) },
+    )
+  if (single)
+    actions.push({
+      label: '在系统文件管理器中显示',
+      run: () => props.perform('treeReveal', entry.path),
+    })
+  if (!entries.some((item) => item.root))
+    actions.push(
+      { label: '剪切', keys: 'Ctrl+X', run: () => setClipboard(entries, true), separator: true },
+      { label: '复制', keys: 'Ctrl+C', run: () => setClipboard(entries, false) },
+    )
+  if (single && entry.directory)
+    actions.push({
+      label: '粘贴',
+      keys: 'Ctrl+V',
+      disabled: !fileClipboard.value?.paths.length,
+      run: () => paste(entry),
+    })
+  actions.push(
+    { label: '复制路径', separator: true, run: () => props.perform('treeCopyPath', paths, false) },
+    { label: '复制相对路径', run: () => props.perform('treeCopyPath', paths, true) },
+  )
+  if (single && !entry.root)
+    actions.push({
+      label: '重命名…',
+      keys: 'F2',
+      separator: true,
+      run: () => startNaming('rename', entry),
+    })
+  if (!entries.some((item) => item.root))
+    actions.push({
+      label: '移至回收站…',
+      keys: 'Delete',
+      run: () => props.perform('treeTrash', paths),
+    })
+  return actions
+})
+
+async function openContext(event, entry = rootEntry.value) {
+  if (!selection.value.includes(entry.path)) selection.value = [entry.path]
+  const opener = event.target.closest('.tree-row') || tree.value
+  const box = opener.getBoundingClientRect()
+  const x = event.clientX || box.left + 16
+  const y = event.clientY || box.bottom
+  contextOpener = opener
+  context.value = { entry, entries: selectedEntries(entry), x, y }
+  await nextTick()
+  if (!menuElement.value) return
+  const size = menuElement.value.getBoundingClientRect()
+  context.value.x = Math.max(4, Math.min(x, innerWidth - size.width - 8))
+  context.value.y = Math.max(4, Math.min(y, innerHeight - size.height - 8))
+  menuElement.value.querySelector('button:not(:disabled)')?.focus()
+}
+
+function dismissContext(restoreFocus = false) {
+  context.value = null
+  if (restoreFocus && contextOpener?.isConnected) contextOpener.focus()
+}
+
+function outsideContext(event) {
+  if (context.value && !menuElement.value?.contains(event.target)) dismissContext()
+}
+function contextKeys(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    dismissContext(true)
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    const items = [...menuElement.value.querySelectorAll('button:not(:disabled)')]
+    const index = items.indexOf(document.activeElement)
+    items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus()
+  }
+}
+
+async function runAction(action) {
+  dismissContext(true)
+  try {
+    await action()
+  } catch (error) {
+    emit('error', error.message)
+  }
+}
+
+function treeKeys(event) {
+  const path = event.target.closest('.tree-row')?.dataset.path
+  const entry = visible.value.find((item) => item.path === path) ?? rootEntry.value
+  const entries = selectedEntries(entry)
+  const key = event.key.toLowerCase()
+  const mod = event.ctrlKey || event.metaKey
+  const regular = entries.every((item) => !item.root)
+  let action
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))
+    action = () => openContext(event, entry)
+  else if (mod && key === 'x' && regular) action = () => setClipboard(entries, true)
+  else if (mod && key === 'c' && regular) action = () => setClipboard(entries, false)
+  else if (mod && key === 'v') action = () => paste(entry)
+  else if (event.key === 'Delete' && regular)
+    action = () =>
+      props.perform(
+        'treeTrash',
+        topEntries(entries).map((item) => item.path),
+      )
+  else if (event.key === 'F2' && !entry.root && entries.length === 1)
+    action = () => startNaming('rename', entry)
+  else if (event.key === 'Escape' && fileClipboard.value?.cut)
+    action = () => {
+      fileClipboard.value = null
+    }
+  if (action) {
+    event.preventDefault()
+    contextOpener = event.target
+    runAction(action)
+  }
+}
+onMounted(() => window.addEventListener('pointerdown', outsideContext))
+
 watch(
   [() => props.path, () => props.revision],
   async ([path], previous) => {
@@ -139,14 +403,16 @@ watch(
     ++navigation
     busy.value = false
     if (path !== previous?.[0]) {
+      dismissContext()
       expanded.clear()
+      selection.value = []
       rootOpen.value = true
+      entriesByPath.clear()
     }
-    entriesByPath.clear()
     pending.clear()
     failed.clear()
     async function refresh(directory) {
-      const entries = await load(directory)
+      const entries = await load(directory, true)
       if (current !== generation) return
       await Promise.all(
         entries
@@ -159,6 +425,7 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', outsideContext)
   ++generation
 })
 </script>
@@ -188,13 +455,23 @@ onBeforeUnmount(() => {
       </button>
     </div>
   </div>
-  <div ref="tree" class="tree-scroll" role="group" aria-label="项目文件">
+  <div
+    ref="tree"
+    class="tree-scroll"
+    role="group"
+    aria-label="项目文件"
+    tabindex="0"
+    @contextmenu.self.prevent="openContext($event)"
+    @keydown="treeKeys"
+  >
     <button
       class="tree-row tree-root"
       :style="{ '--depth': 0 }"
       :aria-expanded="rootOpen"
       :title="path"
-      @click="toggleRoot"
+      :data-path="path"
+      @click="select(rootEntry, $event)"
+      @contextmenu.prevent.stop="openContext($event, rootEntry)"
     >
       <component :is="rootOpen ? ChevronDown : ChevronRight" :size="12" />
       <component :is="rootOpen ? FolderOpen : Folder" :size="15" />
@@ -208,11 +485,17 @@ onBeforeUnmount(() => {
       <template v-for="entry in visible" :key="entry.path">
         <button
           class="tree-row"
-          :class="{ selected: active && pathKey(active) === pathKey(entry.path) }"
+          :class="{
+            selected: active && pathKey(active) === pathKey(entry.path),
+            'tree-picked': selection.includes(entry.path),
+            'tree-cut': fileClipboard?.cut && fileClipboard.paths.includes(entry.path),
+          }"
           :style="{ '--depth': entry.depth }"
           :title="entry.path"
           :aria-expanded="entry.directory ? expanded.has(entry.path) : undefined"
-          @click="activate(entry)"
+          :data-path="entry.path"
+          @click="select(entry, $event)"
+          @contextmenu.prevent.stop="openContext($event, entry)"
         >
           <component
             v-if="entry.directory"
@@ -255,4 +538,67 @@ onBeforeUnmount(() => {
       </template>
     </template>
   </div>
+  <Teleport to="body">
+    <div
+      v-if="context"
+      ref="menuElement"
+      class="menu-list tree-context"
+      role="menu"
+      aria-label="项目文件操作"
+      :style="{ left: context.x + 'px', top: context.y + 'px' }"
+      @keydown="contextKeys"
+    >
+      <div
+        v-for="action in actions"
+        :key="action.label"
+        :class="{ 'tree-menu-divider': action.separator }"
+      >
+        <button
+          role="menuitem"
+          :aria-label="action.label"
+          :disabled="action.disabled"
+          @click="runAction(action.run)"
+        >
+          <span>{{ action.label }}</span
+          ><kbd v-if="action.keys">{{ action.keys }}</kbd>
+        </button>
+      </div>
+    </div>
+    <dialog
+      ref="nameDialog"
+      class="tree-name-dialog"
+      aria-labelledby="tree-name-title"
+      @cancel.prevent="closeNaming"
+    >
+      <form v-if="naming" @submit.prevent="submitName">
+        <h2 id="tree-name-title">
+          {{
+            naming.mode === 'rename'
+              ? '重命名'
+              : naming.mode === 'folder'
+                ? '新建文件夹'
+                : '新建文件'
+          }}
+        </h2>
+        <label for="tree-entry-name">名称</label>
+        <input
+          id="tree-entry-name"
+          ref="nameField"
+          v-model="name"
+          autocomplete="off"
+          :disabled="submitting"
+          @input="nameError = ''"
+        />
+        <p v-if="nameError" role="alert">{{ nameError }}</p>
+        <div class="tree-name-actions">
+          <button type="button" class="outline" :disabled="submitting" @click="closeNaming">
+            取消
+          </button>
+          <button type="submit" class="primary" :disabled="!name || submitting">
+            {{ naming.mode === 'rename' ? '重命名' : '创建' }}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  </Teleport>
 </template>

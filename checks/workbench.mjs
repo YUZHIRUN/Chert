@@ -301,3 +301,186 @@ try {
 } finally {
   await finish(app)
 }
+
+const filesProject = join(runDir, '文件操作')
+const sourceFolder = join(filesProject, 'src')
+const targetFolder = join(filesProject, 'dst')
+await mkdir(sourceFolder, { recursive: true })
+await mkdir(targetFolder)
+await writeFile(join(sourceFolder, 'sample.txt'), '初始内容\n')
+await writeFile(join(filesProject, 'batch.txt'), '批量处理\n')
+await writeFile(join(filesProject, 'trash-me.txt'), '临时测试文件\n')
+const fileCheck = await launch('file-operations', filesProject)
+try {
+  const { page, app } = fileCheck
+  await app.evaluate(({ clipboard }) => {
+    clipboard.writeText = (text) => {
+      globalThis.r01Clipboard = text
+    }
+  })
+  const tree = page.getByRole('group', { name: '项目文件', exact: true })
+  const row = (name) => tree.getByRole('button', { name, exact: true })
+  const menu = page.getByRole('menu', { name: '项目文件操作' })
+  const action = (name) => menu.getByRole('menuitem', { name, exact: true })
+  const editor = page.getByLabel('代码编辑区', { exact: true })
+  const active = page.locator('.tab-current .document-name')
+  const alert = page.getByRole('alert').first()
+  const context = async (name) => {
+    await row(name).click({ button: 'right' })
+    await menu.waitFor()
+  }
+  const naming = async (item, command, name, submit) => {
+    await context(item)
+    await action(command).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('名称').fill(name)
+    await dialog.getByRole('button', { name: submit, exact: true }).click()
+    await dialog.waitFor({ state: 'hidden' })
+  }
+
+  await context('文件操作')
+  assert.equal(await action('移至回收站…').count(), 0)
+  await page.keyboard.press('Escape')
+  await naming('文件操作', '新建文件夹…', '新目录', '创建')
+  await row('新目录').waitFor()
+  await naming('新目录', '新建文件…', '新文件.txt', '创建')
+  await active.filter({ hasText: '新文件.txt' }).waitFor()
+  assert.equal(await readFile(join(filesProject, '新目录', '新文件.txt'), 'utf8'), '')
+
+  await row('src').click()
+  await row('dst').click()
+  await row('sample.txt').click()
+  await editor.focus()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.insertText('未保存内容')
+  await page.locator('.tab-current .dirty').waitFor()
+  await naming('sample.txt', '重命名…', 'renamed.txt', '重命名')
+  await active.filter({ hasText: 'renamed.txt' }).waitFor()
+  await editor.getByText('未保存内容', { exact: true }).waitFor()
+  assert.equal(await readFile(join(sourceFolder, 'renamed.txt'), 'utf8'), '初始内容\n')
+
+  await row('renamed.txt').focus()
+  await page.keyboard.press('Control+x')
+  await row('dst').focus()
+  await page.keyboard.press('Control+v')
+  await row('renamed.txt').waitFor()
+  await page.waitForFunction(() =>
+    document.querySelector('.tab-current button').title.includes('dst'),
+  )
+  await page.keyboard.press('Control+s')
+  await page.waitForFunction(() => !document.querySelector('.tab-current .dirty'))
+  assert.equal(await readFile(join(targetFolder, 'renamed.txt'), 'utf8'), '初始内容\n未保存内容')
+
+  await context('renamed.txt')
+  await page.screenshot({ path: join(screenshots, 'r01-file-menu.png') })
+  await action('复制相对路径').click()
+  const relativePath = await app.evaluate(() => globalThis.r01Clipboard)
+  assert.equal(relativePath, join('dst', 'renamed.txt'))
+  await context('renamed.txt')
+  await action('复制路径').click()
+  assert.equal(await app.evaluate(() => globalThis.r01Clipboard), join(targetFolder, 'renamed.txt'))
+  await app.evaluate(({ shell }) => {
+    shell.showItemInFolder = (path) => {
+      globalThis.r01Revealed = path
+    }
+  })
+  await context('renamed.txt')
+  await action('在系统文件管理器中显示').click()
+  await app.evaluate(async () => {
+    for (let attempt = 0; attempt < 20 && !globalThis.r01Revealed; attempt++)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+  })
+  assert.equal(await app.evaluate(() => globalThis.r01Revealed), join(targetFolder, 'renamed.txt'))
+
+  await context('renamed.txt')
+  await action('复制').click()
+  await context('dst')
+  await action('粘贴').click()
+  await row('renamed copy.txt').waitFor()
+  const original = join(targetFolder, 'renamed.txt')
+  assert.equal(
+    await readFile(join(targetFolder, 'renamed copy.txt'), 'utf8'),
+    await readFile(original, 'utf8'),
+  )
+
+  await row('batch.txt').click()
+  await row('trash-me.txt').click({ modifiers: ['Control'] })
+  await context('batch.txt')
+  await action('复制').click()
+  await context('dst')
+  await action('粘贴').click()
+  await page.waitForFunction(() => {
+    const paths = [...document.querySelectorAll('.tree-row')].map(
+      (entry) => entry.dataset.path || '',
+    )
+    return (
+      paths.some((path) => path.endsWith('dst\\batch.txt')) &&
+      paths.some((path) => path.endsWith('dst\\trash-me.txt'))
+    )
+  })
+  await row('renamed.txt').click()
+
+  await writeFile(join(sourceFolder, 'renamed.txt'), '源不覆盖\n')
+  await tree
+    .locator('.tree-row')
+    .filter({ hasText: /^renamed\.txt$/ })
+    .first()
+    .waitFor()
+  const sources = tree.getByRole('button', { name: 'renamed.txt', exact: true })
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.tree-row')].filter(
+        (row) => row.textContent.trim() === 'renamed.txt',
+      ).length === 2,
+  )
+  const toCut = sources.filter({ hasText: /^renamed\.txt$/ }).last()
+  await toCut.focus()
+  await page.keyboard.press('Control+x')
+  await row('dst').focus()
+  await page.keyboard.press('Control+v')
+  await alert.filter({ hasText: '目标已有同名项' }).waitFor()
+  assert.equal(await readFile(join(sourceFolder, 'renamed.txt'), 'utf8'), '源不覆盖\n')
+  await page.keyboard.press('Escape')
+
+  await writeFile(original, '外部更新\n')
+  await editor.getByText('外部更新', { exact: true }).waitFor()
+  await page.getByRole('button', { name: '工作台设置', exact: true }).click()
+  const settings = page.getByRole('dialog')
+  await settings.getByRole('tab', { name: '编辑器' }).click()
+  await settings.getByRole('switch', { name: '自动保存' }).click()
+  await settings.getByRole('button', { name: '完成', exact: true }).click()
+  await editor.focus()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.insertText('自动保存内容')
+  await page.waitForFunction(() => !document.querySelector('.tab-current .dirty'))
+  assert.equal(await readFile(original, 'utf8'), '外部更新\n自动保存内容')
+  await page.keyboard.insertText('继续修改')
+  await writeFile(original, '外部冲突\n')
+  await alert.filter({ hasText: '其他程序修改' }).waitFor()
+  assert.equal(await readFile(original, 'utf8'), '外部冲突\n')
+  await editor.getByText('自动保存内容继续修改', { exact: true }).waitFor()
+
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
+  })
+  await tree
+    .locator('.tree-row')
+    .filter({ hasText: /^trash-me\.txt$/ })
+    .last()
+    .click({ button: 'right' })
+  await action('移至回收站…').click()
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.tree-row')].filter(
+        (row) => row.textContent.trim() === 'trash-me.txt',
+      ).length === 1,
+  )
+  await assert.rejects(readFile(join(filesProject, 'trash-me.txt')), { code: 'ENOENT' })
+  assert.deepEqual(errors, [])
+  console.log('R01 菜单、新建、重命名、未保存移动、同名保护、外部刷新、自动保存及系统回收站通过。')
+} catch (error) {
+  await fileCheck.page.screenshot({ path: join(screenshots, 'r01-failed.png') })
+  throw error
+} finally {
+  await finish(fileCheck.app)
+}

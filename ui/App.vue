@@ -124,6 +124,14 @@ const names = {
 const languageOf = (path) =>
   codeLanguages[(fileName(path).split('.').pop() || '').toLowerCase()] || 'text'
 const treeRevision = ref(0)
+const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
+const treeMutation = ref(false)
+const fileClipboard = ref(null)
+const checking = new Set()
+let stopWatching,
+  watchOutside,
+  saveTimer,
+  nextTabId = 0
 let untitled = 0,
   searchGeneration = 0,
   timer,
@@ -204,13 +212,19 @@ function addFile(data) {
   if (!data) return
   let tab = tabs.find((t) => t.path && t.path === data.path)
   if (!tab) {
-    const id = data.path || 'draft-' + ++untitled
+    const id = String(++nextTabId)
+    if (!data.path) untitled++
     tab = shallowReactive({
       id,
       path: data.path || '',
       name: data.path ? fileName(data.path) : '未命名 ' + untitled,
       text: data.text ?? '',
       eol: data.eol || 'LF',
+      version: data.version,
+      fileRevision: 0,
+      conflict: false,
+      failedAutoSave: null,
+      missing: false,
       readOnly: !!data.readOnly,
       state: null,
       baseline: null,
@@ -234,8 +248,10 @@ async function openPath(path) {
   if (turn === navGeneration) return addFile(result)
 }
 async function changeRoot(path) {
+  if (treeMutation.value) throw Error('请等待当前文件操作完成。')
   const result = path ? await api.recent(path) : await api.chooseRoot()
   if (result) {
+    if (root.value !== result) fileClipboard.value = null
     root.value = result
     recent.value = [result, ...recent.value.filter((v) => v !== result)].slice(0, 8)
     sidebar.value = 'files'
@@ -254,30 +270,162 @@ async function closeTab(tab) {
   if (activeId.value === tab.id) activeId.value = (tabs[index] || tabs[index - 1])?.id || ''
   if (tab.path) await api.closeFile(tab.path)
 }
-async function save(asNew = false) {
-  const tab = active.value
-  if (!tab || tab.saving || (tab.readOnly && !asNew)) return
+async function save(asNew = false, tab = active.value) {
+  if (!tab || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
+  if (!asNew && (tab.missing || tab.conflict)) {
+    throw Error('文件已被其他程序修改或移除。请保留当前编辑并另存为。')
+  }
   tab.saving = true
   const snapshot = tab.state?.doc,
     text = snapshot?.toString() ?? tab.text
   try {
     if (!tab.path || asNew) {
-      const path = await api.create(text, tab.name)
-      if (!path) return
+      const created = await api.create(text, tab.name)
+      if (!created) return
+      const { path, version } = created
       treeRevision.value++
       if (asNew && tab.path) {
-        addFile({ path, text })
+        addFile({ path, text, version })
         return
       }
       tab.path = path
+      tab.version = version
       tab.name = fileName(path)
       tab.language = languageOf(path)
-    } else await api.save(tab.path, text)
+    } else tab.version = await api.save(tab.path, text, tab.version)
+    tab.failedAutoSave = null
     if (snapshot) tab.baseline = markRaw(snapshot)
     tab.dirty = tab.state && snapshot ? !tab.state.doc.eq(snapshot) : false
     message.value = ''
   } finally {
     tab.saving = false
+  }
+}
+function related(path, parent) {
+  return (
+    !!path &&
+    (path.replaceAll('\\', '/') === parent.replaceAll('\\', '/') || inProject(path, parent))
+  )
+}
+function remapTabs(from, target) {
+  for (const tab of tabs) {
+    if (!related(tab.path, from)) continue
+    tab.path = target + tab.path.slice(from.length)
+    tab.name = fileName(tab.path)
+    const language = languageOf(tab.path)
+    if (language !== tab.language) {
+      tab.highlighted = false
+      tab.language = language
+    }
+  }
+}
+async function syncFile(tab) {
+  if (!tab.path || tab.saving || treeMutation.value || checking.has(tab)) return
+  const path = tab.path
+  const version = tab.version
+  checking.add(tab)
+  try {
+    const data = await api.refreshFile(path, version)
+    if (
+      !tabs.includes(tab) ||
+      tab.path !== path ||
+      tab.version !== version ||
+      tab.saving ||
+      treeMutation.value
+    )
+      return
+    if (data?.missing) {
+      if (!tab.missing) message.value = tab.name + ' 已从磁盘移除或移动。可将当前内容另存为。'
+      tab.missing = true
+      return
+    }
+    tab.missing = false
+    if (!data) return
+    if (tab.dirty) {
+      if (!tab.conflict)
+        message.value = tab.name + ' 已被其他程序修改。当前编辑已保留，可另存为新文件。'
+      tab.conflict = true
+      return
+    }
+    tab.conflict = false
+    tab.version = data.version
+    tab.eol = data.eol
+    tab.readOnly = !!data.readOnly
+    tab.text = data.text
+    tab.state = null
+    tab.fileRevision++
+  } catch (error) {
+    if (!tab.conflict && tab.path === path) fail(error)
+    if (tab.path === path) tab.conflict = true
+  } finally {
+    checking.delete(tab)
+  }
+}
+function filesChanged(change) {
+  if (change.error) {
+    fail(change.error)
+    return
+  }
+  if (change.structure) treeRevision.value++
+  for (const tab of tabs) {
+    if (tab.path && (!change.paths.length || change.paths.some((path) => related(tab.path, path))))
+      syncFile(tab)
+  }
+}
+function syncOpenFiles() {
+  for (const tab of tabs) syncFile(tab)
+}
+async function fileOperation(operation, ...args) {
+  if (operation === 'treeReveal' || operation === 'treeCopyPath') return api[operation](...args)
+  if (treeMutation.value || tabs.some((tab) => tab.saving))
+    throw Error('文件操作正在进行，请稍后重试。')
+  treeMutation.value = true
+  try {
+    if (operation === 'treeTrash') {
+      const paths = args[0]
+      if (tabs.some((tab) => tab.dirty && paths.some((path) => related(tab.path, path))))
+        throw Error('选中项包含未保存的文件，请先保存或关闭相关标签。')
+      const result = await api.treeTrash(paths)
+      for (const tab of [...tabs]) {
+        if (!result.removed.some((path) => related(tab.path, path))) continue
+        if (tab.dirty) tab.missing = true
+        else await closeTab(tab)
+      }
+      if (result.failures.length) message.value = result.failures.join('；')
+      return result
+    }
+    if (operation === 'treeTransfer') {
+      const [paths, target, copy] = args
+      const completed = []
+      const failures = []
+      for (const path of paths) {
+        try {
+          const result = await api.treeTransfer(path, target, copy)
+          if (!copy) remapTabs(result.from, result.path)
+          completed.push(result)
+        } catch (error) {
+          failures.push(
+            fileName(path) +
+              '：' +
+              String(error.message || error).replace(
+                /^Error invoking remote method '[^']+': (Error: )?/,
+                '',
+              ),
+          )
+        }
+      }
+      if (failures.length)
+        message.value = '已处理 ' + completed.length + ' 个项目。' + failures.join('；')
+      return completed
+    }
+    const result = await api[operation](...args)
+    if (operation === 'treeRename') remapTabs(result.from, result.path)
+    if (operation === 'treeCreate' && !args[2]) await openPath(result)
+    return result
+  } finally {
+    treeMutation.value = false
+    treeRevision.value++
+    syncOpenFiles()
   }
 }
 async function definition() {
@@ -416,7 +564,12 @@ function menuKey(event) {
   }
 }
 function hotkey(event) {
-  if (event.isComposing || settings.value?.opened) return
+  if (
+    event.isComposing ||
+    settings.value?.opened ||
+    document.querySelector('.tree-name-dialog[open]')
+  )
+    return
   if (menu.value) {
     menuKey(event)
     return
@@ -483,6 +636,39 @@ watch(
   (value) => api.setDirty(value).catch(fail),
   { flush: 'sync' },
 )
+watch(autoSave, (value) => localStorage.setItem('chert.autoSave', String(value)))
+watch(
+  () => [
+    autoSave.value,
+    treeMutation.value,
+    ...tabs.flatMap((tab) => [
+      tab.path,
+      tab.dirty,
+      tab.conflict,
+      tab.missing,
+      tab.saving,
+      tab.state?.doc,
+    ]),
+  ],
+  () => {
+    clearTimeout(saveTimer)
+    if (!autoSave.value || treeMutation.value) return
+    saveTimer = setTimeout(async () => {
+      for (const tab of tabs) {
+        if (!autoSave.value) break
+        if (!tab.path || !tab.dirty || tab.readOnly || tab.conflict || tab.missing || tab.saving)
+          continue
+        if (tab.failedAutoSave && tab.failedAutoSave === tab.state?.doc) continue
+        try {
+          await save(false, tab)
+        } catch (error) {
+          tab.failedAutoSave = tab.state?.doc
+          fail(error)
+        }
+      }
+    }, 900)
+  },
+)
 watch(appearance, (value) => localStorage.setItem('chert.theme', value))
 watch(showLineNumbers, (value) => localStorage.setItem('chert.lines', String(value)))
 watch(wrapLines, (value) => localStorage.setItem('chert.wrap', String(value)))
@@ -497,6 +683,8 @@ function outside(e) {
   if (!e.target.closest('.menus, .theme-control')) menu.value = ''
 }
 onMounted(async () => {
+  stopWatching = api.onFileChanges(filesChanged)
+  window.addEventListener('focus', syncOpenFiles)
   window.addEventListener('keydown', hotkey, true)
   window.addEventListener('pointerdown', outside)
   media.addEventListener('change', systemChange)
@@ -510,6 +698,9 @@ onMounted(async () => {
   }
 })
 onBeforeUnmount(() => {
+  stopWatching?.()
+  clearTimeout(saveTimer)
+  window.removeEventListener('focus', syncOpenFiles)
   clearTimeout(timer)
   window.removeEventListener('keydown', hotkey, true)
   window.removeEventListener('pointerdown', outside)
@@ -622,6 +813,8 @@ onBeforeUnmount(() => {
           v-if="sidebar === 'files'"
           :path="root"
           :revision="treeRevision"
+          :perform="fileOperation"
+          v-model:file-clipboard="fileClipboard"
           :active="active?.path"
           @open="(path) => safe(() => openPath(path))"
           @error="fail"
@@ -821,7 +1014,17 @@ onBeforeUnmount(() => {
     <footer>
       <span
         ><i class="status-dot"></i
-        >{{ finding ? '正在查找定义…' : active?.readOnly ? '只读' : '就绪' }}</span
+        >{{
+          finding
+            ? '正在查找定义…'
+            : active?.missing
+              ? '磁盘文件已移除'
+              : active?.conflict
+                ? '外部修改冲突'
+                : active?.readOnly
+                  ? '只读'
+                  : '就绪'
+        }}</span
       >
       <div class="spacer"></div>
       <template v-if="active"
@@ -836,6 +1039,7 @@ onBeforeUnmount(() => {
       v-model:font-size="fontSize"
       v-model:line-numbers="showLineNumbers"
       v-model:wrap="wrapLines"
+      v-model:auto-save="autoSave"
     />
   </div>
 </template>

@@ -1111,3 +1111,62 @@ footer {
   border-radius: 2px;
   font-weight: 650;
 }
+
+.tree-row.tree-picked:not(.selected) {
+  background: var(--hover);
+}
+.tree-row.tree-cut {
+  color: var(--muted);
+  opacity: 0.62;
+}
+.tree-context {
+  position: fixed;
+  z-index: 50;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+.tree-menu-divider:not(:first-child) {
+  border-top: 1px solid var(--fine);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.tree-name-dialog {
+  width: min(420px, calc(100vw - 40px));
+  padding: 20px;
+  border: 1px solid var(--popup-border);
+  border-radius: 12px;
+  background: var(--popup-bg);
+  color: var(--text);
+  box-shadow: var(--popup-shadow);
+}
+.tree-name-dialog::backdrop {
+  background: #080f2855;
+  backdrop-filter: blur(6px);
+}
+.tree-name-dialog form {
+  display: grid;
+  gap: 8px;
+}
+.tree-name-dialog h2 {
+  font-size: 16px;
+  margin: 0 0 8px;
+}
+.tree-name-dialog input {
+  height: 34px;
+  padding: 0 8px;
+}
+.tree-name-dialog p {
+  font-size: 12px;
+  margin: 0;
+}
+.tree-name-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+.tree-name-actions button {
+  border-radius: 7px;
+  height: 34px;
+  padding: 0 12px;
+}

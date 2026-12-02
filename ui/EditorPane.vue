@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref, watch, markRaw } from 'vue'
-import { EditorState, Compartment } from '@codemirror/state'
+import { EditorSelection, EditorState, Compartment } from '@codemirror/state'
 import {
   EditorView,
   keymap,
@@ -106,13 +106,19 @@ function report() {
     line = view.state.doc.lineAt(head)
   emit('position', { line: line.number, column: head - line.from + 1 })
 }
-function show(tab) {
+function show(tab, selection) {
   if (!view || !tab) return
   if (current) current.scrollTop = view.scrollDOM.scrollTop
   current = tab
   if (!tab.state) {
     const state = EditorState.create({
       doc: tab.text,
+      selection:
+        selection &&
+        EditorSelection.single(
+          Math.min(selection.anchor, tab.text.length),
+          Math.min(selection.head, tab.text.length),
+        ),
       extensions: [
         display.of(editorDisplay()),
         foldControls,
@@ -142,6 +148,7 @@ function show(tab) {
     })
     tab.state = markRaw(state)
     tab.baseline = markRaw(state.doc)
+    tab.highlighted = false
     tab.text = ''
   }
   view.setState(tab.state)
@@ -180,6 +187,13 @@ function jump(line, column, needle = '') {
   view.focus()
   report()
 }
+watch(
+  () => props.tab?.fileRevision,
+  () => {
+    if (view && current === props.tab && !props.tab.state)
+      show(props.tab, view.state.selection.main)
+  },
+)
 onMounted(() => {
   view = new EditorView({ parent: host.value })
   show(props.tab)
@@ -192,8 +206,10 @@ watch(
 watch(
   () => props.tab?.language,
   () => {
-    if (view && current === props.tab && !current.highlighted && langs[current.language])
+    if (view && current === props.tab && !current.highlighted) {
+      view.dispatch({ effects: language.reconfigure([]) })
       show(current)
+    }
   },
 )
 watch(

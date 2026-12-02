@@ -1,10 +1,12 @@
 mod definition;
 mod search;
+mod workspace_files;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -28,6 +30,14 @@ struct Request {
     documents: HashMap<PathBuf, String>,
     #[serde(default)]
     files: Vec<PathBuf>,
+    #[serde(default)]
+    target: PathBuf,
+    #[serde(default)]
+    directory: bool,
+    #[serde(default)]
+    copy: bool,
+    #[serde(default)]
+    version: String,
 }
 
 #[derive(Default)]
@@ -71,6 +81,12 @@ fn decode(bytes: &[u8]) -> Result<(&str, bool, bool)> {
     Ok((text, crlf > 0, mixed))
 }
 
+fn version(bytes: &[u8]) -> String {
+    let mut hasher = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 fn document(path: &Path, bytes: &[u8]) -> Result<Value> {
     let (text, crlf, mixed) = decode(bytes)?;
     let eol = if mixed {
@@ -84,7 +100,7 @@ fn document(path: &Path, bytes: &[u8]) -> Result<Value> {
         .map_err(|error| error.to_string())?
         .permissions();
     Ok(
-        json!({"path":path,"text":text.replace("\r\n","\n"),"eol":eol,"readOnly":mixed || permissions.readonly()}),
+        json!({"path":path,"text":text.replace("\r\n","\n"),"eol":eol,"version":version(bytes),"readOnly":mixed || permissions.readonly()}),
     )
 }
 
@@ -155,12 +171,17 @@ impl Workspace {
                 temp.as_file().sync_all().map_err(|e| e.to_string())?;
                 temp.persist_noclobber(&path)
                     .map_err(|e| format!("无法创建文件。请使用未占用的文件名。{e}"))?;
-                self.opened.insert(path.clone(), req.text.into_bytes());
-                Ok(json!(path))
+                let bytes = req.text.into_bytes();
+                let created = json!({"path":path, "version":version(&bytes)});
+                self.opened.insert(path, bytes);
+                Ok(created)
             }
             "save" => {
                 let path = absolute(&req.path)?;
                 let previous = self.opened.get(&path).ok_or("请先打开文件。")?;
+                if !req.version.is_empty() && req.version != version(previous) {
+                    return Err("文件已被其他程序修改。请保留当前编辑并另存为。".into());
+                }
                 let (_, crlf, mixed) = decode(previous)?;
                 if mixed {
                     return Err("文件使用混合换行符，当前以只读方式打开。".into());
@@ -193,14 +214,15 @@ impl Workspace {
                     );
                 }
                 temp.persist(&path).map_err(|e| format!("保存失败。{e}"))?;
+                let saved = json!(version(&bytes));
                 self.opened.insert(path, bytes);
-                Ok(Value::Null)
+                Ok(saved)
             }
             "close" => {
                 self.opened.remove(&req.path);
                 Ok(Value::Null)
             }
-            _ => Err("未知的后台操作。".into()),
+            _ => self.file_action(req),
         }
     }
 }

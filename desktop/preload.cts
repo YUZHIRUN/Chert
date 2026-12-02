@@ -11,6 +11,13 @@ const methods = [
   'open',
   'save',
   'create',
+  'treeCreate',
+  'treeRename',
+  'treeTransfer',
+  'treeCopyPath',
+  'treeReveal',
+  'treeTrash',
+  'refreshFile',
   'closeFile',
   'definition',
   'discard',
@@ -25,4 +32,12 @@ const bridge = Object.fromEntries(
     (...args: unknown[]) => ipcRenderer.invoke('chert:' + method, ...args),
   ]),
 )
-contextBridge.exposeInMainWorld('chert', bridge)
+contextBridge.exposeInMainWorld('chert', {
+  ...bridge,
+  onFileChanges(listener: (change: unknown) => void) {
+    if (typeof listener !== 'function') throw new TypeError('需要文件变化处理函数。')
+    const onChange = (_event: Electron.IpcRendererEvent, change: unknown) => listener(change)
+    ipcRenderer.on('chert:filesChanged', onChange)
+    return () => ipcRenderer.removeListener('chert:filesChanged', onChange)
+  },
+})

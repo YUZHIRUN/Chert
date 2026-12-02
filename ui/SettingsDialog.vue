@@ -6,6 +6,7 @@ const appearance = defineModel('appearance', { required: true })
 const fontSize = defineModel('fontSize', { required: true })
 const lineNumbers = defineModel('lineNumbers', { required: true })
 const wrap = defineModel('wrap', { required: true })
+const autoSave = defineModel('autoSave', { required: true })
 const panel = ref('appearance')
 const dialog = ref(null)
 const heading = ref(null)
@@ -187,6 +188,18 @@ defineExpose({ showModal, opened })
                   aria-labelledby="line-numbers"
                   :aria-checked="lineNumbers"
                   @click="lineNumbers = !lineNumbers"
+                >
+                  <i />
+                </button>
+              </div>
+              <div class="setting-row">
+                <span id="auto-save">自动保存</span>
+                <button
+                  class="switch"
+                  role="switch"
+                  aria-labelledby="auto-save"
+                  :aria-checked="autoSave"
+                  @click="autoSave = !autoSave"
                 >
                   <i />
                 </button>
