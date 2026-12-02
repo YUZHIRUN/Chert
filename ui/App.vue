@@ -75,6 +75,10 @@ const themes = [
   { value: 'light', label: '浅色', icon: Sun },
   { value: 'dark', label: '深色', icon: Moon },
 ]
+const currentTheme = computed(
+  () => themes.find(({ value }) => value === appearance.value) ?? themes[0],
+)
+const themeTrigger = ref(null)
 const showLineNumbers = ref(localStorage.getItem('chert.lines') !== 'false')
 const wrapLines = ref(localStorage.getItem('chert.wrap') === 'true')
 const lineField = ref(null),
@@ -368,19 +372,14 @@ const menuItems = computed(() => ({
     ['跳转到行…', 'Ctrl+G', showLineBar, !active.value],
     ['跳转到定义', 'F12', definition, !active.value || !root.value],
   ],
-  主题: themes.map(({ value, label, icon }) => [
-    label,
-    '',
-    () => {
-      appearance.value = value
-    },
-    false,
-    appearance.value === value,
-    icon,
-  ]),
 }))
 function hoverMenu(event, label) {
-  if (event.pointerType === 'mouse' && menu.value) menu.value = label
+  if (event.pointerType === 'mouse' && menu.value && menu.value !== '主题') menu.value = label
+}
+function chooseTheme(value) {
+  appearance.value = value
+  menu.value = ''
+  themeTrigger.value?.focus()
 }
 async function focusMenu(label) {
   menu.value = label
@@ -397,7 +396,7 @@ function menuKey(event) {
     document.querySelector('[data-menu="' + label + '"]')?.focus()
     event.preventDefault()
   }
-  if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+  if (menu.value !== '主题' && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
     const labels = Object.keys(menuItems.value)
     const offset = event.key === 'ArrowRight' ? 1 : -1
     const target = labels[(labels.indexOf(menu.value) + offset + labels.length) % labels.length]
@@ -495,7 +494,7 @@ function systemChange(e) {
   systemDark.value = e.matches
 }
 function outside(e) {
-  if (!e.target.closest('.menus')) menu.value = ''
+  if (!e.target.closest('.menus, .theme-control')) menu.value = ''
 }
 onMounted(async () => {
   window.addEventListener('keydown', hotkey, true)
@@ -540,16 +539,12 @@ onBeforeUnmount(() => {
             <button
               v-for="item in items"
               :key="item[0]"
-              :role="item[4] === undefined ? 'menuitem' : 'menuitemradio'"
-              :aria-checked="item[4]"
+              role="menuitem"
               :disabled="!!item[3]"
               @click="safe(item[2])"
             >
-              <span class="menu-caption"
-                ><component v-if="item[5]" :is="item[5]" :size="15" />{{ item[0] }}</span
-              >
-              <Check v-if="item[4]" :size="15" class="menu-check" />
-              <kbd v-else-if="item[1]">{{ item[1] }}</kbd>
+              <span>{{ item[0] }}</span>
+              <kbd v-if="item[1]">{{ item[1] }}</kbd>
             </button>
           </div>
         </div>
@@ -558,6 +553,36 @@ onBeforeUnmount(() => {
       <span v-if="root" class="project-chip" :title="root"
         ><Folder :size="12" />{{ fileName(root) }}</span
       >
+      <div class="theme-control">
+        <button
+          ref="themeTrigger"
+          class="theme-trigger"
+          data-menu="主题"
+          aria-label="切换主题"
+          :title="'切换主题 · ' + currentTheme.label"
+          aria-haspopup="menu"
+          :aria-expanded="menu === '主题'"
+          :class="{ opened: menu === '主题' }"
+          @click="menu = menu === '主题' ? '' : '主题'"
+          @keydown.down.prevent="focusMenu('主题')"
+        >
+          <component :is="currentTheme.icon" :size="17" />
+        </button>
+        <div v-if="menu === '主题'" class="menu-list theme-menu" role="menu" aria-label="外观主题">
+          <button
+            v-for="theme in themes"
+            :key="theme.value"
+            role="menuitemradio"
+            :aria-checked="appearance === theme.value"
+            @click="chooseTheme(theme.value)"
+          >
+            <span class="menu-caption"
+              ><component :is="theme.icon" :size="15" />{{ theme.label }}</span
+            >
+            <Check v-if="appearance === theme.value" :size="15" class="menu-check" />
+          </button>
+        </div>
+      </div>
       <div class="window-buttons">
         <button aria-label="最小化" title="最小化" @click="api.minimize()"><Minus /></button
         ><button aria-label="最大化或还原" title="最大化或还原" @click="api.maximize()">

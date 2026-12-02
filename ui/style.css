@@ -276,6 +276,27 @@ kbd,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.theme-control {
+  position: relative;
+  flex: none;
+}
+.theme-trigger {
+  width: 32px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.theme-control .theme-menu {
+  top: calc(100% + 9px);
+  right: 0;
+  left: auto;
+  min-width: 176px;
+  display: grid;
+  gap: 5px;
+  padding: 7px;
+}
 .window-buttons button {
   display: grid;
   place-items: center;
@@ -854,7 +875,9 @@ main {
 }
 :root[data-theme='dark'] .welcome .mark {
   background: linear-gradient(145deg, #173f56, #0c2336);
-  box-shadow: inset 0 0 0 1px #65adcd45, 0 4px 14px #0005;
+  box-shadow:
+    inset 0 0 0 1px #65adcd45,
+    0 4px 14px #0005;
 }
 :root[data-theme='dark'] .welcome .start-action.primary {
   background: linear-gradient(135deg, #0874a2, #08577d);
