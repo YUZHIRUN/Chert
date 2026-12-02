@@ -64,7 +64,16 @@ const settings = ref(null),
   searchPanel = ref(null),
   finding = ref(false)
 const searchMode = ref('content')
-const searchOptions = ref({ include: '', exclude: '', view: 'list', filtersOpen: false })
+const searchOptions = ref({
+  include: '',
+  exclude: '',
+  view: 'list',
+  filtersOpen: false,
+  caseSensitive: false,
+  wholeWord: false,
+  regex: false,
+  respectIgnoreFiles: true,
+})
 const textQuery = ref(''),
   fileQuery = ref('')
 const activeQuery = computed({
@@ -83,7 +92,8 @@ const searchDocuments = computed((previous) => {
     documents.every(
       (item, index) => item.path === previous[index].path && item.doc === previous[index].doc,
     )
-  ) return previous
+  )
+    return previous
   return documents
 })
 const appearance = ref(localStorage.getItem('chert.theme') || 'system'),
@@ -250,16 +260,16 @@ function switchKeyUp(event) {
   if (releaseToSwitch && switcher.value?.open && ['Control', 'Meta'].includes(event.key))
     pickSwitch()
 }
-function place(tab, line, column, needle = '') {
+function place(tab, line, column, match) {
   if (activeId.value !== tab.id) return
-  pendingJump = { id: tab.id, line, column, needle }
+  pendingJump = { id: tab.id, line, column, match }
   nextTick(flushJump)
 }
 function flushJump() {
   if (!pane.value || pendingJump?.id !== activeId.value) return
   const point = pendingJump
   pendingJump = null
-  pane.value.jump(point.line, point.column, point.needle)
+  pane.value.jump(point.line, point.column, point.match)
 }
 watch([activeId, focusedId], async () => {
   await nextTick()
@@ -597,9 +607,9 @@ function openSearch(mode) {
   sidebar.value = 'search'
   nextTick(() => searchPanel.value?.focus())
 }
-async function jumpMatch(hit, needle) {
+async function jumpMatch(hit) {
   const tab = await openPath(hit.path)
-  if (tab) place(tab, hit.line, hit.column, needle)
+  if (tab) place(tab, hit.line, hit.column, hit)
 }
 function switchPane(value) {
   sidebar.value = sidebar.value === value ? '' : value
@@ -1064,13 +1074,17 @@ onBeforeUnmount(() => {
           v-model:query="activeQuery"
           v-model:include="searchOptions.include"
           v-model:exclude="searchOptions.exclude"
+          v-model:case-sensitive="searchOptions.caseSensitive"
+          v-model:whole-word="searchOptions.wholeWord"
+          v-model:regex="searchOptions.regex"
+          v-model:respect-ignore-files="searchOptions.respectIgnoreFiles"
           v-model:view="searchOptions.view"
           v-model:filters-open="searchOptions.filtersOpen"
           :roots="roots"
           :documents="searchDocuments"
           @open-project="safe(() => changeRoot())"
           @open-file="(path) => safe(() => openPath(path))"
-          @jump="(hit, needle) => safe(() => jumpMatch(hit, needle))"
+          @jump="(hit) => safe(() => jumpMatch(hit))"
           @error="fail"
         />
       </ResizableSidebar>

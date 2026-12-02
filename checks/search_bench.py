@@ -62,13 +62,13 @@ def peak_working_set(process):
     return counters.peak_ws / (1024 * 1024)
 
 
-def measure_core(executable, corpus, hits=EXPECTED, include_cancellation=True):
+def measure_core(executable, corpus, hits=EXPECTED, include_cancellation=True, *, query=QUERY, options=None):
     with subprocess.Popen([executable], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         try:
             send(process, 1, "root", path=str(corpus))
             read_response(process)
             start = time.perf_counter()
-            send(process, 2, "findContent", text=QUERY)
+            send(process, 2, "findContent", text=query, **(options or {}))
             first = None
             while True:
                 message = read_response(process)
@@ -85,7 +85,7 @@ def measure_core(executable, corpus, hits=EXPECTED, include_cancellation=True):
             peak = peak_working_set(process)
             cancel_ms = None
             if include_cancellation:
-                send(process, 3, "findContent", text=QUERY)
+                send(process, 3, "findContent", text=query, **(options or {}))
                 time.sleep(0.01)
                 cancel = time.perf_counter()
                 send(process, 4, "cancelSearch")
@@ -123,6 +123,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("core", type=Path)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--match-options", action="store_true", help="Compare R04 matching modes on the same files")
     parser.add_argument("--development", type=Path)
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
@@ -147,6 +148,18 @@ def main():
                 result = measure(executable, corpus)
                 if sample:
                     readings[name].append(result)
+        if args.match_options:
+            executable = (args.development or args.core).resolve()
+            scenarios = [
+                ("literal_exact", QUERY, {"caseSensitive": True}),
+                ("whole_word", QUERY.lower(), {"wholeWord": True}),
+                ("regex", "chertsearchp[a-z]+", {"regex": True}),
+            ]
+            for sample in range(args.samples + 1):
+                for name, query, options in scenarios[::(-1 if sample % 2 else 1)]:
+                    result = measure_core(executable, corpus, query=query, options=options)
+                    if sample:
+                        readings.setdefault(name, []).append(result)
         large = corpus / "large"
         large.mkdir()
         with (large / "capture.log").open("wb") as log:

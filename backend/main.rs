@@ -1,6 +1,8 @@
+mod content_matcher;
 mod definition;
 mod path_filters;
 mod search;
+mod search_ignore;
 mod workspace_files;
 
 use serde::{Deserialize, Serialize};
@@ -33,8 +35,19 @@ struct Request {
     documents: HashMap<PathBuf, String>,
     #[serde(default)]
     details: bool,
+    #[serde(default, rename = "caseSensitive")]
+    case_sensitive: bool,
+    #[serde(default, rename = "wholeWord")]
+    whole_word: bool,
+    #[serde(default)]
+    regex: bool,
     #[serde(default)]
     include: String,
+    #[serde(
+        default = "default_respect_ignore_files",
+        rename = "respectIgnoreFiles"
+    )]
+    respect_ignore_files: bool,
     #[serde(default)]
     exclude: String,
     #[serde(default)]
@@ -47,6 +60,10 @@ struct Request {
     copy: bool,
     #[serde(default)]
     version: String,
+}
+
+fn default_respect_ignore_files() -> bool {
+    true
 }
 
 #[derive(Default)]

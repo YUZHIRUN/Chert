@@ -160,7 +160,16 @@ handle('restoreFile', async (state, path: string) => {
   return state.workspace.open(path, true)
 })
 handle('cancelSearch', (state) => state.workspace.backend.request('cancelSearch'))
-type SearchFilters = { include?: string; exclude?: string }
+type SearchFilters = {
+  include?: string
+  exclude?: string
+  respectIgnoreFiles?: boolean
+}
+type ContentSearchOptions = SearchFilters & {
+  caseSensitive?: boolean
+  wholeWord?: boolean
+  regex?: boolean
+}
 handle(
   'findContent',
   (
@@ -168,11 +177,20 @@ handle(
     text: string,
     documents: Record<string, string>,
     token?: number,
-    filters: SearchFilters = {},
+    filters: ContentSearchOptions = {},
   ) =>
     state.workspace.backend.request(
       'findContent',
-      { text, documents, include: filters.include, exclude: filters.exclude },
+      {
+        text,
+        documents,
+        include: filters.include,
+        exclude: filters.exclude,
+        respectIgnoreFiles: filters.respectIgnoreFiles,
+        caseSensitive: filters.caseSensitive,
+        wholeWord: filters.wholeWord,
+        regex: filters.regex,
+      },
       (matches) => {
         if (token !== undefined && !state.win.isDestroyed())
           state.win.webContents.send('chert:searchBatch', { token, matches })
@@ -185,6 +203,7 @@ handle('findFile', (state, text: string, details = false, filters: SearchFilters
     details,
     include: filters.include,
     exclude: filters.exclude,
+    respectIgnoreFiles: filters.respectIgnoreFiles,
   }),
 )
 handle('list', (state, path: string) => state.workspace.backend.request('list', { path }))

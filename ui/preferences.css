@@ -226,11 +226,13 @@
   border-radius: 8px;
   font-weight: 600;
 }
-[data-theme='dark'] .preferences {
-  --prefs-divider: #7dd3fc20;
+[data-theme='dark'] :is(.preferences, .switch) {
   --prefs-field: #0f1924;
   --prefs-field-edge: #79c8f030;
   --prefs-accent-edge: #57c2f470;
+}
+[data-theme='dark'] .preferences {
+  --prefs-divider: #7dd3fc20;
   --prefs-accent-fill: #31acde21;
   background: linear-gradient(155deg, #1b2938, #151e2a 72%);
   border-color: #7dd3fc35;

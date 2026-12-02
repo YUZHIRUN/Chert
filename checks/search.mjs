@@ -163,6 +163,124 @@ async function checkPathControls(page, field, complete) {
   console.log('路径包含/排除/组合、无效恢复、清空、多根重名和目录树跳转通过')
 }
 
+async function checkMatchOptions(page, field, complete, expand, editor) {
+  const folder = join(project, 'src', 'detection')
+  await mkdir(folder, { recursive: true })
+  await writeFile(
+    join(folder, 'diagnostics.rs'),
+    [
+      '// 🚗 Body body BODY body_error_code antibody',
+      '// error_4 ERROR_404 error_12345',
+      '// 中间码_7 和 中间码_404',
+      '// Z' + 'x'.repeat(420) + 'Q',
+    ].join('\r\n'),
+  )
+  const ignored = join(folder, 'ignore-check')
+  await mkdir(join(ignored, 'scratch'), { recursive: true })
+  await mkdir(join(ignored, 'target'))
+  await writeFile(join(ignored, '.gitignore'), 'scratch/*\n!scratch/scope-item-keep.rs\n*.skip\n')
+  for (const path of [
+    'scope-item.rs',
+    'scratch/scope-item-hidden.rs',
+    'scratch/scope-item-keep.rs',
+    'scope-item.skip',
+    'target/scope-item-build.rs',
+  ]) {
+    await writeFile(join(ignored, path), 'ScopedNeedle\n')
+  }
+
+  await page.keyboard.press('Control+Shift+f')
+  const pathButton = page.getByRole('button', { name: '路径筛选', exact: true })
+  if ((await pathButton.getAttribute('aria-expanded')) !== 'true') await pathButton.click()
+  const include = page.getByLabel('包含的文件', { exact: true })
+  const exclude = page.getByLabel('排除的文件', { exact: true })
+  await include.fill('./src/detection/diagnostics.rs')
+  await exclude.fill('')
+  const option = (name) => page.getByRole('button', { name, exact: true })
+  const sensitive = option('区分大小写')
+  const whole = option('全词匹配')
+  const regex = option('正则表达式')
+  const respect = page.getByRole('switch', { name: '遵循 .gitignore', exact: true })
+  for (const control of [sensitive, whole, regex])
+    assert.equal(await control.getAttribute('aria-pressed'), 'false')
+  assert.ok(await respect.isChecked())
+  async function expectMarks(values) {
+    const message = await complete()
+    assert.ok(message.includes(values.length + ' 处匹配'), message)
+    const section = await expand('diagnostics.rs')
+    assert.deepEqual(await section.locator('.match-hit mark').allTextContents(), values)
+    return section
+  }
+  await field.fill('body')
+  await expectMarks(['Body', 'body', 'BODY', 'body', 'body'])
+  await sensitive.click()
+  await expectMarks(['body', 'body', 'body'])
+  await whole.click()
+  await expectMarks(['body'])
+  await sensitive.click()
+  await expectMarks(['Body', 'body', 'BODY'])
+  await whole.click()
+  await regex.click()
+  await field.fill('[broken')
+  await page.locator('.search-error[role=alert]').waitFor()
+  assert.equal(await field.getAttribute('aria-invalid'), 'true')
+  assert.equal(await page.locator('.match-hit').count(), 0)
+  await field.fill('error_[0-9]+')
+  const section = await expectMarks(['error_4', 'ERROR_404', 'error_12345'])
+  await page.locator('.search-error[role=alert]').waitFor({ state: 'hidden' })
+  await section.locator('.match-hit').nth(1).click()
+  await page.screenshot({ path: join(screenshots, 'r04-match-options.png') })
+  await page.keyboard.insertText('已处理')
+  await editor
+    .locator('.cm-line')
+    .filter({ hasText: /^\/\/ error_4 已处理 error_12345$/ })
+    .waitFor()
+  await page.keyboard.press('Control+z')
+  await field.fill('中间码_[0-9]+')
+  await expectMarks(['中间码_7', '中间码_404'])
+  await field.fill('Zx+Q')
+  assert.match(await complete(), /1 处匹配/)
+  const long = (await expand('diagnostics.rs')).locator('.match-hit')
+  await long.click()
+  await page.keyboard.insertText('LONG_OK')
+  await editor
+    .locator('.cm-line')
+    .filter({ hasText: /^\/\/ LONG_OK$/ })
+    .waitFor()
+  await page.keyboard.press('Control+z')
+  await field.fill('^')
+  assert.match(await complete(), /4 处匹配/)
+  const anchors = (await expand('diagnostics.rs')).locator('.match-hit')
+  assert.equal(await anchors.locator('mark.empty-match').count(), 4)
+  await anchors.nth(1).click()
+  await page.keyboard.insertText('|')
+  await editor
+    .locator('.cm-line')
+    .filter({ hasText: '|// error_4 ERROR_404 error_12345' })
+    .waitFor()
+  await page.keyboard.press('Control+z')
+  await regex.click()
+
+  await include.fill('./src/detection/ignore-check/**')
+  await field.fill('scopedneedle')
+  assert.match(await complete(), /2 个文件，2 处匹配/)
+  await respect.click()
+  assert.match(await complete(), /5 个文件，5 处匹配/)
+  await exclude.fill('*.skip')
+  assert.match(await complete(), /4 个文件，4 处匹配/)
+  await option('文件名').click()
+  const filename = page.getByLabel('搜索文件名')
+  await filename.fill('scope-item')
+  assert.match(await complete(), /4 个文件/)
+  assert.ok(!(await respect.isChecked()))
+  await respect.click()
+  assert.match(await complete(), /2 个文件/)
+  await option('文件内容').click()
+  assert.match(await complete(), /2 个文件，2 处匹配/)
+  assert.ok(await respect.isChecked())
+  console.log('默认忽略大小写、全词、正则、长与零宽命中真实选区、.gitignore 开关及路径条件组合通过')
+}
+
 try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(18000)
@@ -289,6 +407,7 @@ try {
     '标定_000.csv',
   )
   await checkPathControls(page, field, complete)
+  await checkMatchOptions(page, field, complete, expand, editor)
   assert.deepEqual(errors, [])
   console.log(
     '工程搜索桌面验收通过，已核对逐处定位、分组、大文件片段、未保存内容、分页、停止和刷新。',

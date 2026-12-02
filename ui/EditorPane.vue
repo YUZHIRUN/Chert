@@ -353,19 +353,48 @@ function loadLanguage() {
       .catch((error) => emit('error', '加载语法着色失败。' + error.message))
   else apply([])
 }
-function jump(line, column, needle = '') {
+function currentMatch(doc, row, position, match) {
+  const length = match.matchLength ?? match.matched.length
+  if (position + length > row.to) return false
+  if (doc.sliceString(position, position + match.matched.length) !== match.matched) return false
+  if (!length) {
+    const { before, after } = match
+    const from = position - before.length
+    const to = position + after.length
+    return (
+      from >= row.from &&
+      to <= row.to &&
+      (before.length > 0 || position === row.from) &&
+      (after.length > 0 || position === row.to) &&
+      doc.sliceString(from, position) === before &&
+      doc.sliceString(position, to) === after
+    )
+  }
+  if (length === match.matched.length) return true
+  if (!Number.isInteger(match.matchHash)) return false
+  // The backend sends only a preview for long matches. Hash the same UTF-16 units without copying the full range.
+  let hash = 2166136261
+  for (const chunk of doc.iterRange(position, position + length)) {
+    for (let index = 0; index < chunk.length; index++)
+      hash = Math.imul(hash ^ chunk.charCodeAt(index), 16777619)
+  }
+  return hash >>> 0 === match.matchHash
+}
+function jump(line, column, match) {
   if (!view) return
-  const row = view.state.doc.line(Math.min(Math.max(1, line + 1), view.state.doc.lines))
+  const doc = view.state.doc
+  const row = doc.line(Math.min(Math.max(1, line + 1), doc.lines))
   const pos = Math.min(row.to, row.from + Math.max(0, column))
   if (
-    needle &&
-    (pos + needle.length > row.to || view.state.sliceDoc(pos, pos + needle.length) !== needle)
+    match &&
+    (line !== row.number - 1 || column !== pos - row.from || !currentMatch(doc, row, pos, match))
   ) {
     emit('error', '文件内容已变化，请重新搜索。')
     return
   }
+  const length = match ? (match.matchLength ?? match.matched.length) : 0
   view.dispatch({
-    selection: { anchor: pos + needle.length, head: pos },
+    selection: { anchor: pos + length, head: pos },
     effects: EditorView.scrollIntoView(pos, { y: 'center' }),
   })
   view.focus()

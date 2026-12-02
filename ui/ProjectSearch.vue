@@ -16,6 +16,9 @@ import {
 import {
   ChevronDown,
   ChevronLeft,
+  CaseSensitive,
+  WholeWord,
+  Regex,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -47,9 +50,15 @@ const include = defineModel('include', { type: String, required: true })
 const exclude = defineModel('exclude', { type: String, required: true })
 const view = defineModel('view', { type: String, required: true })
 const filtersOpen = defineModel('filtersOpen', { type: Boolean, required: true })
-const filtersActive = computed(() => Boolean(include.value.trim() || exclude.value.trim()))
+const caseSensitive = defineModel('caseSensitive', { type: Boolean, required: true })
+const wholeWord = defineModel('wholeWord', { type: Boolean, required: true })
+const regex = defineModel('regex', { type: Boolean, required: true })
+const respectIgnoreFiles = defineModel('respectIgnoreFiles', { type: Boolean, required: true })
+const pathPatternsActive = computed(() => Boolean(include.value.trim() || exclude.value.trim()))
+const filtersActive = computed(() => pathPatternsActive.value || !respectIgnoreFiles.value)
 const searchError = ref('')
 const errorField = computed(() => {
+  if (searchError.value.startsWith('正则表达式')) return 'query'
   if (searchError.value.includes('包含文件规则')) return 'include'
   if (searchError.value.includes('排除文件规则')) return 'exclude'
   return null
@@ -84,7 +93,8 @@ function collect(hits, replace = false) {
     hitCount.value = 0
   }
   const newPaths = []
-  for (const hit of hits) {
+  for (const entry of hits) {
+    const hit = entry.matched === undefined ? { ...entry, matched: query.value } : entry
     const entries = groups.value.get(hit.path)
     if (entries) entries.push(hit)
     else {
@@ -256,7 +266,11 @@ function start() {
     phase.value = 'idle'
     return
   }
-  const filters = { include: include.value.trim(), exclude: exclude.value.trim() }
+  const filters = {
+    include: include.value.trim(),
+    exclude: exclude.value.trim(),
+    respectIgnoreFiles: respectIgnoreFiles.value,
+  }
   phase.value = 'searching'
   timer = setTimeout(async () => {
     try {
@@ -270,7 +284,12 @@ function start() {
         const documents = Object.fromEntries(
           props.documents.map(({ path, doc }) => [path, doc.toString()]),
         )
-        const result = await api.findContent(value, documents, current, filters)
+        const result = await api.findContent(value, documents, current, {
+          ...filters,
+          caseSensitive: caseSensitive.value,
+          wholeWord: wholeWord.value,
+          regex: regex.value,
+        })
         if (token !== current) return
         collect(result.matches, true)
         limited.value = result.truncated
@@ -288,7 +307,8 @@ function start() {
           /^Error invoking remote method '[^']+': (Error: )?/,
           '',
         )
-        if (errorField.value) filtersOpen.value = true
+        if (errorField.value === 'include' || errorField.value === 'exclude')
+          filtersOpen.value = true
       }
     } finally {
       if (token === current) requestInFlight = false
@@ -302,9 +322,9 @@ function clear() {
 function activate(hit) {
   selected.value = hit
   if (hit.large) {
-    preview.value = { hit, needle: query.value }
+    preview.value = hit
     nextTick(() => dialog.value?.showModal())
-  } else emit('jump', hit, query.value)
+  } else emit('jump', hit)
 }
 onMounted(() => {
   releaseBatches = api.onSearchBatch((batch) => {
@@ -317,6 +337,10 @@ watch(
   [
     mode,
     query,
+    caseSensitive,
+    wholeWord,
+    regex,
+    respectIgnoreFiles,
     include,
     exclude,
     () => props.roots,
@@ -373,32 +397,67 @@ defineExpose({ focus })
     <button :aria-pressed="mode === 'content'" @click="changeMode('content')">文件内容</button>
     <button :aria-pressed="mode === 'file'" @click="changeMode('file')">文件名</button>
   </div>
-  <div class="query-row">
-    <div class="filter">
-      <Search :size="15" /><input
-        ref="field"
-        v-model="query"
-        :aria-label="mode === 'file' ? '搜索文件名' : '搜索文件内容'"
-        :placeholder="mode === 'file' ? '输入文件名' : '输入要查找的文本'"
-        :disabled="!roots.length"
-      />
+  <div class="query-controls">
+    <div class="query-row" :class="{ 'content-query': mode === 'content' }">
+      <div class="filter">
+        <Search :size="15" /><input
+          ref="field"
+          v-model="query"
+          :aria-label="mode === 'file' ? '搜索文件名' : '搜索文件内容'"
+          :placeholder="
+            mode === 'file' ? '输入文件名' : regex ? '输入正则表达式' : '输入要查找的文本'
+          "
+          :aria-invalid="errorField === 'query'"
+          :aria-describedby="errorField === 'query' ? 'search-error' : undefined"
+          :disabled="!roots.length"
+        />
+      </div>
+      <div v-if="mode === 'content'" class="match-options" role="group" aria-label="匹配选项">
+        <button
+          aria-label="区分大小写"
+          title="区分大小写"
+          :aria-pressed="caseSensitive"
+          @click="caseSensitive = !caseSensitive"
+        >
+          <CaseSensitive :size="16" />
+        </button>
+        <button
+          aria-label="全词匹配"
+          title="全词匹配"
+          :aria-pressed="wholeWord"
+          @click="wholeWord = !wholeWord"
+        >
+          <WholeWord :size="16" />
+        </button>
+        <button
+          aria-label="正则表达式"
+          title="正则表达式"
+          :aria-pressed="regex"
+          @click="regex = !regex"
+        >
+          <Regex :size="15" />
+        </button>
+      </div>
+      <button
+        class="filter-toggle"
+        aria-label="路径筛选"
+        :title="filtersActive ? '已自定义路径筛选' : '路径筛选'"
+        :aria-expanded="filtersOpen"
+        aria-controls="search-path-filters"
+        :data-active="filtersActive"
+        @click="filtersOpen = !filtersOpen"
+      >
+        <ListFilter :size="15" />
+      </button>
     </div>
-    <button
-      class="filter-toggle"
-      aria-label="路径筛选"
-      :title="filtersActive ? '路径筛选已启用' : '路径筛选'"
-      :aria-expanded="filtersOpen"
-      aria-controls="search-path-filters"
-      :data-active="filtersActive"
-      @click="filtersOpen = !filtersOpen"
-    >
-      <ListFilter :size="15" />
-    </button>
   </div>
+  <p v-if="errorField === 'query'" id="search-error" class="search-error" role="alert">
+    {{ searchError }}
+  </p>
   <div v-if="filtersOpen" id="search-path-filters" class="path-filters">
     <label for="search-include">包含的文件</label>
     <button
-      v-if="filtersActive"
+      v-if="pathPatternsActive"
       class="clear-filters"
       aria-label="清除路径筛选"
       title="清除路径筛选"
@@ -423,17 +482,35 @@ defineExpose({ focus })
       :aria-invalid="errorField === 'exclude'"
       :aria-describedby="errorField === 'exclude' ? 'search-error' : undefined"
     />
+    <label for="search-respect-ignore" class="ignore-rules">
+      <span id="search-ignore-label">遵循 .gitignore</span>
+      <button
+        id="search-respect-ignore"
+        type="button"
+        class="switch"
+        role="switch"
+        aria-labelledby="search-ignore-label"
+        :aria-checked="respectIgnoreFiles"
+        @click="respectIgnoreFiles = !respectIgnoreFiles"
+      >
+        <i></i>
+      </button>
+    </label>
   </div>
-  <p v-if="searchError" id="search-error" class="search-error" role="alert">{{ searchError }}</p>
+  <p
+    v-if="searchError && errorField !== 'query'"
+    id="search-error"
+    class="search-error"
+    role="alert"
+  >
+    {{ searchError }}
+  </p>
   <button v-if="!roots.length" class="outline within" @click="emit('open-project')">
     打开工程…
   </button>
   <template v-else>
-    <p class="search-summary" role="status">
-      {{
-        summary ||
-        (mode === 'content' ? '在工程中按原文查找，区分大小写。' : '按文件名查找工程中的文件。')
-      }}
+    <p v-if="summary" class="search-summary" role="status">
+      {{ summary }}
       <span v-if="skipped"> · {{ skipped }} 项已跳过</span>
     </p>
     <div ref="scroller" class="tree-scroll search-results" :aria-busy="phase === 'searching'">
@@ -521,7 +598,8 @@ defineExpose({ focus })
                   (hit.column + 1) +
                   ' 列 · ' +
                   hit.before +
-                  query +
+                  (hit.matched || '〔零长度匹配〕') +
+                  (hit.matchLength > hit.matched.length ? '…' : '') +
                   hit.after
                 "
                 @click="activate(hit)"
@@ -532,7 +610,10 @@ defineExpose({ focus })
                     ><bdi dir="ltr"
                       >{{ hit.column > hit.before.length ? '…' : '' }}{{ hit.before }}</bdi
                     ></span
-                  ><mark>{{ query }}</mark
+                  ><mark
+                    :class="{ 'empty-match': !hit.matched }"
+                    :aria-label="!hit.matched ? '零长度匹配' : undefined"
+                    >{{ hit.matched }}{{ hit.matchLength > hit.matched.length ? '…' : '' }}</mark
                   ><span class="snippet-after">{{ hit.after }}</span></code
                 >
               </button>
@@ -594,9 +675,9 @@ defineExpose({ focus })
           <X :size="15" />
         </button>
       </header>
-      <p>{{ workspacePathLabel(preview.hit.path, roots) }}</p>
-      <p>第 {{ preview.hit.line + 1 }} 行，第 {{ preview.hit.column + 1 }} 列 · 只读</p>
-      <pre><code>{{ preview.hit.before }}<mark>{{ preview.needle }}</mark>{{ preview.hit.after }}</code></pre>
+      <p>{{ workspacePathLabel(preview.path, roots) }}</p>
+      <p>第 {{ preview.line + 1 }} 行，第 {{ preview.column + 1 }} 列 · 只读</p>
+      <pre><code>{{ preview.before }}<mark :class="{ 'empty-match': !preview.matched }" :aria-label="!preview.matched ? '零长度匹配' : undefined">{{ preview.matched }}{{ preview.matchLength > preview.matched.length ? '…' : '' }}</mark>{{ preview.after }}</code></pre>
     </template>
   </dialog>
 </template>
@@ -612,6 +693,10 @@ defineExpose({ focus })
 .project-tools button {
   width: 25px;
 }
+.query-controls {
+  container-type: inline-size;
+  flex: none;
+}
 .query-row {
   display: flex;
   align-items: center;
@@ -622,6 +707,39 @@ defineExpose({ focus })
   margin: 0;
   flex: 1;
   min-width: 0;
+}
+.match-options {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+}
+.match-options button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+  border: 1px solid transparent;
+  border-radius: 5px;
+}
+.match-options button[aria-pressed='true'] {
+  color: var(--accent-text);
+  background: var(--selected);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+@container (max-width: 279px) {
+  .content-query {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px;
+  }
+  .content-query .filter {
+    grid-column: 1 / -1;
+  }
+  .content-query .filter-toggle {
+    height: 24px;
+  }
 }
 .filter-toggle {
   position: relative;
@@ -672,8 +790,32 @@ defineExpose({ focus })
 .path-filters input + label {
   margin-top: 3px;
 }
+.query-row input[aria-invalid='true'],
 .path-filters input[aria-invalid='true'] {
   border-color: var(--search-error);
+}
+.path-filters .ignore-rules {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 3px;
+  min-height: 28px;
+  color: var(--text);
+  cursor: pointer;
+}
+.ignore-rules .switch {
+  flex: none;
+  width: 32px;
+  height: 18px;
+}
+.ignore-rules .switch i {
+  width: 12px;
+  height: 12px;
+}
+.ignore-rules .switch:focus-visible {
+  outline-offset: 2px;
 }
 .clear-filters {
   grid-column: 2;
@@ -682,6 +824,7 @@ defineExpose({ focus })
   border-radius: 4px;
   padding: 1px 4px;
 }
+.query-controls,
 .path-filters,
 .search-error {
   --search-error: light-dark(#a33636, #f7a2a2);
@@ -848,6 +991,10 @@ defineExpose({ focus })
   max-width: 42%;
   flex: 0 1 auto;
 }
+.snippet-before bdi::after {
+  /* Keep trailing source spaces next to the match inside the RTL ellipsis container. */
+  content: '\200e';
+}
 .snippet-after {
   min-width: 0;
   flex: 1 1 0;
@@ -863,6 +1010,18 @@ defineExpose({ focus })
   color: var(--accent-text);
   border-radius: 2px;
   box-shadow: inset 0 -1px color-mix(in srgb, var(--primary) 40%, transparent);
+}
+.hit-snippet mark.empty-match,
+.match-preview mark.empty-match {
+  display: inline-block;
+  width: 3px;
+  height: 1em;
+  box-shadow: none;
+  background: var(--accent-text);
+  border-radius: 1px;
+  align-self: center;
+  vertical-align: -0.12em;
+  margin-inline: 1px;
 }
 .match-line {
   width: auto;

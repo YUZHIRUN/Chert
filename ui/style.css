@@ -225,7 +225,7 @@ footer,
   color: var(--title);
   font-weight: 500;
 }
-button:hover:not(:disabled),
+button:where(:not(.switch)):hover:not(:disabled),
 .opened {
   background: var(--hover);
   color: var(--primary-hover);

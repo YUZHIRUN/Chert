@@ -1,7 +1,9 @@
+use crate::content_matcher::ContentMatcher;
 use crate::path_filters::{PathFilters, relative_path};
+use crate::search_ignore::{SearchIgnores, is_link};
 use crate::{EDITABLE_FILE_LIMIT, Request, Result, write_message};
 use ignore::{DirEntry, WalkBuilder, WalkState};
-use memchr::{memchr, memchr_iter, memmem::Finder, memrchr2};
+use memchr::{memchr, memchr_iter, memchr2, memrchr2};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -23,6 +25,11 @@ pub(crate) struct Hit {
     line: usize,
     column: usize,
     before: String,
+    matched: String,
+    #[serde(rename = "matchLength")]
+    match_length: usize,
+    #[serde(rename = "matchHash", skip_serializing_if = "Option::is_none")]
+    match_hash: Option<u32>,
     after: String,
     large: bool,
 }
@@ -136,7 +143,7 @@ impl Position {
 }
 
 struct DocumentScan<'a> {
-    finder: &'a Finder<'a>,
+    finder: &'a ContentMatcher<'a>,
     path: &'a Path,
     large: bool,
     limit: usize,
@@ -145,52 +152,154 @@ struct DocumentScan<'a> {
 }
 
 impl DocumentScan<'_> {
-    fn window(&mut self, text: &str, mut cursor: usize, end: usize) -> usize {
-        if cursor >= end {
-            return cursor;
+    fn window(
+        &mut self,
+        text: &str,
+        mut cursor: usize,
+        end: usize,
+        current: &impl Fn() -> bool,
+    ) -> usize {
+        if self.hits.len() > self.limit || (self.finder.overlap.is_some() && cursor >= end) {
+            return end.max(cursor);
         }
-        let needle_len = self.finder.needle().len();
-        let search_end = text.len().min(end.saturating_add(needle_len - 1));
-        let start = cursor;
-        for offset in self
-            .finder
-            .find_iter(&text.as_bytes()[start..search_end])
-            .map(|offset| offset + start)
-        {
-            let before = &text[..offset];
-            let after = &text[offset + needle_len..];
-            self.position.advance(&text[cursor..offset]);
+        self.finder.visit(text, cursor, end, |from, to| {
+            if !current() {
+                return false;
+            }
+            self.position.advance(&text[cursor..from]);
+            let before = &text[..from];
+            let after = &text[to..];
+            let original = &text[from..to];
             let prefix = before
                 .char_indices()
                 .rev()
                 .take(BEFORE_CHARS)
                 .take_while(|(_, ch)| !matches!(ch, '\r' | '\n'))
                 .last()
-                .map_or(offset, |(index, _)| index);
+                .map_or(from, |(index, _)| index);
             let suffix = after
                 .char_indices()
                 .take(AFTER_CHARS)
                 .take_while(|(_, ch)| !matches!(ch, '\r' | '\n'))
                 .last()
                 .map_or(0, |(index, ch)| index + ch.len_utf8());
+            let preview_end = original
+                .char_indices()
+                .nth(256)
+                .map_or(original.len(), |(index, _)| index);
+            let (match_length, match_hash) = if preview_end == original.len() {
+                (original.encode_utf16().count(), None)
+            } else {
+                let (mut length, mut hash) = (0, 2166136261u32);
+                for (index, unit) in original.encode_utf16().enumerate() {
+                    if index % BLOCK_BYTES == 0 && !current() {
+                        return false;
+                    }
+                    hash = (hash ^ u32::from(unit)).wrapping_mul(16777619);
+                    length += 1;
+                }
+                (length, Some(hash))
+            };
             self.hits.push(Hit {
                 path: self.path.to_owned(),
                 line: self.position.line,
                 column: self.position.column,
                 before: before[prefix..].to_owned(),
+                matched: original[..preview_end].to_owned(),
+                match_length,
+                match_hash,
                 after: after[..suffix].to_owned(),
                 large: self.large,
             });
-            cursor = offset + needle_len;
-            self.position.advance(&text[offset..cursor]);
-            if self.hits.len() > self.limit {
-                return end.max(cursor);
+            self.position.column += match_length;
+            if from != to {
+                self.position.after_cr = false;
             }
-        }
-        if cursor < end {
+            cursor = to;
+            self.hits.len() <= self.limit
+        });
+        if self.finder.overlap.is_some() && cursor < end && self.hits.len() <= self.limit {
             self.position.advance(&text[cursor..end]);
         }
         end.max(cursor)
+    }
+}
+
+#[derive(Default)]
+struct RegexLines {
+    pending: String,
+    after_cr: bool,
+}
+
+impl RegexLines {
+    fn complete(
+        &mut self,
+        text: &str,
+        document: &mut DocumentScan<'_>,
+        current: &impl Fn() -> bool,
+    ) {
+        if document.hits.len() <= document.limit {
+            if self.pending.is_empty() {
+                document.window(text, 0, text.len(), current);
+            } else {
+                self.pending.push_str(text);
+                document.window(&self.pending, 0, self.pending.len(), current);
+                self.pending.clear();
+            }
+        }
+        document.position.line += 1;
+        document.position.column = 0;
+    }
+
+    fn consume(
+        &mut self,
+        text: &str,
+        eof: bool,
+        document: &mut DocumentScan<'_>,
+        current: &impl Fn() -> bool,
+    ) {
+        if text.is_empty() && !eof {
+            return;
+        }
+        let mut start = usize::from(self.after_cr && text.starts_with('\n'));
+        self.after_cr = false;
+        let bytes = text.as_bytes();
+        let mut check_block = true;
+        while let Some(distance) = memchr2(b'\r', b'\n', &bytes[start..]) {
+            if !current() || document.hits.len() > document.limit {
+                return;
+            }
+            if check_block && self.pending.is_empty() {
+                check_block = false;
+                if let Some(last) = memrchr2(b'\n', b'\r', &bytes[start..]) {
+                    let after = start + last + 1;
+                    let complete = &text[start..after];
+                    if document.finder.skips_lines(complete) {
+                        let mut skipped = Position::default();
+                        skipped.advance(complete);
+                        document.position.line += skipped.line;
+                        self.after_cr = after == bytes.len() && bytes[after - 1] == b'\r';
+                        start = after;
+                        break;
+                    }
+                }
+            }
+            let end = start + distance;
+            self.complete(&text[start..end], document, current);
+            start = end + 1;
+            if bytes[end] == b'\r' {
+                if bytes.get(start) == Some(&b'\n') {
+                    start += 1;
+                } else {
+                    self.after_cr = start == bytes.len();
+                }
+            }
+        }
+        if eof {
+            self.complete(&text[start..], document, current);
+        } else if document.hits.len() <= document.limit {
+            self.pending.push_str(&text[start..]);
+        }
     }
 }
 
@@ -217,6 +326,7 @@ impl Scratch {
     ) -> io::Result<()> {
         let mut cursor = 0;
         let mut first = true;
+        let mut lines = RegexLines::default();
         self.window.clear();
         while current() {
             let read = match reader.read(&mut self.input) {
@@ -229,7 +339,10 @@ impl Scratch {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             self.window.extend_from_slice(new);
-            if first && (self.window.len() >= 3 || eof) {
+            if first {
+                if disk && !eof && self.window.len() < 3 {
+                    continue;
+                }
                 if disk && self.window.starts_with(b"\xef\xbb\xbf") {
                     self.window.drain(..3);
                 }
@@ -243,24 +356,30 @@ impl Scratch {
                 }
                 Err(_) => return Err(io::ErrorKind::InvalidData.into()),
             };
-            let end = if eof {
-                text.len()
-            } else {
-                text.floor_char_boundary(
+            let keep = if let Some(overlap) = document.finder.overlap {
+                let end = if eof {
                     text.len()
-                        .saturating_sub(document.finder.needle().len() + 4 * AFTER_CHARS),
-                )
-            };
-            if document.hits.len() <= document.limit {
-                cursor = document.window(text, cursor, end);
+                } else {
+                    text.floor_char_boundary(
+                        text.len()
+                            .saturating_sub(overlap.saturating_add(4 * AFTER_CHARS)),
+                    )
+                };
+                cursor = if document.hits.len() <= document.limit {
+                    document.window(text, cursor, end, &current)
+                } else {
+                    text.len()
+                };
+                text.floor_char_boundary(cursor.saturating_sub(4 * BEFORE_CHARS))
             } else {
-                // A NUL or invalid encoding late in this file must discard even its first matches.
+                // Unbounded regexes need the complete logical line to preserve greediness and anchors.
+                lines.consume(text, eof, document, &current);
                 cursor = text.len();
-            }
+                cursor
+            };
             if eof {
                 break;
             }
-            let keep = text.floor_char_boundary(cursor.saturating_sub(4 * BEFORE_CHARS));
             if keep > 0 {
                 self.window.copy_within(keep.., 0);
                 self.window.truncate(self.window.len() - keep);
@@ -271,35 +390,50 @@ impl Scratch {
     }
 }
 
-fn excluded(name: &std::ffi::OsStr) -> bool {
-    matches!(
-        name.to_str(),
-        Some(".git" | "node_modules" | "target" | "dist" | "dist-shell")
-    )
+fn named(component: &std::ffi::OsStr, reserved: &str) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        component.eq_ignore_ascii_case(reserved)
+    } else {
+        component == reserved
+    }
 }
 
-fn skip_entry(entry: &DirEntry, roots: &[PathBuf]) -> bool {
+fn excluded_directory(name: &std::ffi::OsStr, respect_ignores: bool) -> bool {
+    respect_ignores
+        && ["node_modules", "target", "dist", "dist-shell"]
+            .iter()
+            .any(|reserved| named(name, reserved))
+}
+
+fn skip_entry(entry: &DirEntry, roots: &[PathBuf], respect_ignores: bool) -> bool {
     if entry.depth() == 0 {
-        return false;
+        return entry
+            .path()
+            .components()
+            .any(|part| named(part.as_os_str(), ".git"));
+    }
+    if named(entry.file_name(), ".git") {
+        return true;
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if entry
-            .metadata()
-            .is_ok_and(|metadata| metadata.file_attributes() & 0x400 != 0)
-        {
-            return true;
-        }
+    if entry.metadata().is_ok_and(|metadata| is_link(&metadata)) {
+        return true;
     }
     entry.file_type().is_none_or(|kind| {
         kind.is_symlink()
             || (kind.is_dir()
-                && (excluded(entry.file_name()) || roots.iter().any(|root| root == entry.path())))
+                && (excluded_directory(entry.file_name(), respect_ignores)
+                    || roots.iter().any(|root| root == entry.path())))
     })
 }
 
-fn overlay_in_scope(path: &Path, roots: &[PathBuf]) -> bool {
+fn overlay_in_scope(path: &Path, roots: &[PathBuf], respect_ignores: bool) -> bool {
+    if path
+        .components()
+        .any(|part| named(part.as_os_str(), ".git"))
+    {
+        return false;
+    }
     let Some(relative) = relative_path(path, roots) else {
         return false;
     };
@@ -310,26 +444,17 @@ fn overlay_in_scope(path: &Path, roots: &[PathBuf]) -> bool {
     {
         return false;
     }
-    if relative
-        .parent()
-        .is_some_and(|parent| parent.components().any(|part| excluded(part.as_os_str())))
-    {
+    if relative.parent().is_some_and(|parent| {
+        parent
+            .components()
+            .any(|part| excluded_directory(part.as_os_str(), respect_ignores))
+    }) {
         return false;
     }
     path.ancestors()
         .take(relative.components().count())
         .all(|ancestor| match std::fs::symlink_metadata(ancestor) {
-            Ok(metadata) => {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    metadata.file_attributes() & 0x400 == 0
-                }
-                #[cfg(not(windows))]
-                {
-                    !metadata.file_type().is_symlink()
-                }
-            }
+            Ok(metadata) => !is_link(&metadata),
             Err(error) => error.kind() == io::ErrorKind::NotFound,
         })
 }
@@ -344,8 +469,16 @@ pub(crate) fn find(
         return Err("请输入单行搜索文本。".into());
     }
     let filters = PathFilters::new(&request.include, &request.exclude)?;
+    let ignores = request
+        .respect_ignore_files
+        .then(|| SearchIgnores::new(&roots));
     let name_query = request.text.to_lowercase();
-    let finder = Finder::new(request.text.as_bytes());
+    let finder = ContentMatcher::new(
+        &request.text,
+        !content || request.case_sensitive,
+        content && request.whole_word,
+        content && request.regex,
+    )?;
     let stopped = AtomicBool::new(false);
     let current =
         || generation.load(Ordering::Relaxed) == request.id && !stopped.load(Ordering::Relaxed);
@@ -377,7 +510,12 @@ pub(crate) fn find(
             if !current() || collector.content.truncated {
                 break;
             }
-            if !filters.allows(path, &roots, false) || !overlay_in_scope(path, &roots) {
+            if !filters.allows(path, &roots, false)
+                || !overlay_in_scope(path, &roots, request.respect_ignore_files)
+                || ignores
+                    .as_ref()
+                    .is_some_and(|rules| rules.ignores(path, false))
+            {
                 continue;
             }
             let mut document = DocumentScan {
@@ -407,8 +545,9 @@ pub(crate) fn find(
         builder.build_parallel().run(|| {
             let roots = &roots;
             let result = &result;
-            let finder = &finder;
+            let finder = finder.clone();
             let filters = &filters;
+            let ignores = &ignores;
             let name_query = name_query.as_str();
             let stopped = &stopped;
             let mut scratch = Scratch::new(request.text.len());
@@ -417,13 +556,13 @@ pub(crate) fn find(
                     return WalkState::Quit;
                 }
                 if entry.as_ref().is_ok_and(|entry| {
-                    skip_entry(entry, roots)
+                    let directory = entry.file_type().is_some_and(|kind| kind.is_dir());
+                    skip_entry(entry, roots, request.respect_ignore_files)
                         || (entry.depth() > 0
-                            && !filters.allows(
-                                entry.path(),
-                                roots,
-                                entry.file_type().is_some_and(|kind| kind.is_dir()),
-                            ))
+                            && (!filters.allows(entry.path(), roots, directory)
+                                || ignores
+                                    .as_ref()
+                                    .is_some_and(|rules| rules.ignores(entry.path(), directory))))
                 }) {
                     return WalkState::Skip;
                 }
@@ -449,7 +588,7 @@ pub(crate) fn find(
                     }
                     let file = File::open(path)?;
                     let mut document = DocumentScan {
-                        finder,
+                        finder: &finder,
                         path,
                         large: false,
                         limit: MATCH_LIMIT,
@@ -528,10 +667,204 @@ mod tests {
         }
     }
 
+    fn scan_options(
+        source: &[u8],
+        needle: &str,
+        case: bool,
+        word: bool,
+        regex: bool,
+        chunk: usize,
+        limit: usize,
+    ) -> io::Result<Vec<Hit>> {
+        let finder = ContentMatcher::new(needle, case, word, regex).map_err(io::Error::other)?;
+        let mut document = DocumentScan {
+            finder: &finder,
+            path: Path::new("source"),
+            large: false,
+            limit,
+            position: Position::default(),
+            hits: vec![],
+        };
+        Scratch::new(needle.len()).scan(ShortReads(source, chunk), &mut document, true, || true)?;
+        Ok(document.hits)
+    }
+
+    #[test]
+    fn unicode_and_whole_words_use_source_text_and_original_columns() -> io::Result<()> {
+        let text = "😀KS kſ 识别KS _ks ks_ sks Ks\r\nKſ";
+        for chunk in [1, 7, BLOCK_BYTES] {
+            let hits = scan_options(
+                text.as_bytes(),
+                "ks",
+                false,
+                true,
+                false,
+                chunk,
+                MATCH_LIMIT,
+            )?;
+            let actual: Vec<_> = hits
+                .iter()
+                .map(|hit| (hit.line, hit.column, hit.matched.as_str(), hit.match_length))
+                .collect();
+            assert_eq!(
+                actual,
+                [
+                    (0, 2, "KS", 2),
+                    (0, 5, "kſ", 2),
+                    (0, 25, "Ks", 2),
+                    (1, 0, "Kſ", 2)
+                ]
+            );
+            let literal = scan_options(
+                "u C++! C++x .c Xc".as_bytes(),
+                "C++",
+                true,
+                true,
+                false,
+                chunk,
+                MATCH_LIMIT,
+            )?;
+            assert_eq!(literal.len(), 1);
+            let dots = scan_options(b".C xc", ".c", false, false, false, chunk, MATCH_LIMIT)?;
+            assert_eq!(dots.len(), 1);
+            assert_eq!(dots[0].matched, ".C");
+        }
+        let padding = "x".repeat(BLOCK_BYTES - 227);
+        let boundary = format!("{padding} Kſ KSx KS");
+        let hits = scan_options(
+            boundary.as_bytes(),
+            "ks",
+            false,
+            true,
+            false,
+            BLOCK_BYTES,
+            MATCH_LIMIT,
+        )?;
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].column, padding.len() + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn line_regex_keeps_unbounded_matches_and_reports_bounded_previews() -> io::Result<()> {
+        let body = "🚙a".repeat(BLOCK_BYTES);
+        let source = format!("\u{feff}前BEGIN{body}END后\r\n\r尾\n");
+        let hits = scan_options(
+            source.as_bytes(),
+            "begin.*end",
+            false,
+            false,
+            true,
+            BLOCK_BYTES,
+            MATCH_LIMIT,
+        )?;
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!(
+            (
+                hit.line,
+                hit.column,
+                hit.before.as_str(),
+                hit.after.as_str()
+            ),
+            (0, 1, "前", "后")
+        );
+        let whole = format!("BEGIN{body}END");
+        assert_eq!(hit.matched, whole.chars().take(256).collect::<String>());
+        assert_eq!(hit.match_length, 3 * BLOCK_BYTES + 8);
+        let hash = whole.encode_utf16().fold(2166136261u32, |hash, unit| {
+            (hash ^ u32::from(unit)).wrapping_mul(16777619)
+        });
+        assert_eq!(hit.match_hash, Some(hash));
+        for chunk in [1, 2, 13, BLOCK_BYTES] {
+            let empty = scan_options(
+                "ab\r\n\r尾\n".as_bytes(),
+                "^$|$",
+                true,
+                false,
+                true,
+                chunk,
+                MATCH_LIMIT,
+            )?;
+            let coords: Vec<_> = empty.iter().map(|hit| (hit.line, hit.column)).collect();
+            assert_eq!(coords, [(0, 2), (1, 0), (2, 1), (3, 0)]);
+            assert!(
+                empty
+                    .iter()
+                    .all(|hit| hit.matched.is_empty() && hit.match_length == 0)
+            );
+            let full = scan_options(b"a  abc!", "a|abc", true, true, true, chunk, MATCH_LIMIT)?;
+            assert_eq!(
+                full.iter()
+                    .map(|item| item.matched.as_str())
+                    .collect::<Vec<_>>(),
+                ["a", "abc"]
+            );
+        }
+        let invalid = [source.as_bytes(), &[0xff]].concat();
+        assert!(scan_options(&invalid, ".*", false, false, true, BLOCK_BYTES, 1).is_err());
+        assert!(
+            ContentMatcher::new("([", false, false, true)
+                .is_err_and(|error| error.starts_with("正则表达式"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn skipped_regex_blocks_preserve_line_anchors_and_exclude_cross_line_matches() -> io::Result<()>
+    {
+        let text = format!("{}\r\nfoo\rbar\nMARK\rmArK\n", "无匹配\r\n".repeat(120));
+        for chunk in [3, 64, BLOCK_BYTES] {
+            for needle in ["ma[r]k", "^ma[r]k$", r"\Ama[r]k\z", r"\bmark\b"] {
+                let hits = scan_options(
+                    text.as_bytes(),
+                    needle,
+                    false,
+                    false,
+                    true,
+                    chunk,
+                    MATCH_LIMIT,
+                )?;
+                assert_eq!(
+                    hits.iter()
+                        .map(|hit| (hit.line, hit.column))
+                        .collect::<Vec<_>>(),
+                    [(123, 0), (124, 0)]
+                );
+            }
+            assert!(
+                scan_options(
+                    text.as_bytes(),
+                    r"foo\s+bar",
+                    false,
+                    false,
+                    true,
+                    chunk,
+                    MATCH_LIMIT
+                )?
+                .is_empty()
+            );
+            let empty = scan_options(b"", "^$", true, false, true, chunk, 1)?;
+            assert_eq!(empty.len(), 1);
+            let zeros = scan_options(
+                "🥕".repeat(10005).as_bytes(),
+                "^|x*",
+                false,
+                false,
+                true,
+                chunk,
+                MATCH_LIMIT,
+            )?;
+            assert_eq!(zeros.len(), MATCH_LIMIT + 1);
+            assert_eq!(zeros.last().map(|hit| hit.column), Some(2 * MATCH_LIMIT));
+        }
+        Ok(())
+    }
+
     #[test]
     fn short_reads_preserve_unicode_columns_and_context() -> io::Result<()> {
         let needle = "🌱针";
-        let finder = Finder::new(needle.as_bytes());
+        let finder = ContentMatcher::new(needle, true, false, false).map_err(io::Error::other)?;
         let prefix = "文".repeat(124);
         let source = format!("\u{feff}{prefix}😀{needle}{needle}\r\nx{needle}\r{needle}\n{needle}");
         for chunk in [1, 2, 3, 7, 23, 224, 256, 65536] {
