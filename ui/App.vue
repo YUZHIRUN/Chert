@@ -28,23 +28,34 @@ import {
   Sun,
   Moon,
   Monitor,
+  PanelsTopLeft,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
-import { workspacePathLabel } from './workspacePaths.js'
+import DocumentTabs from './DocumentTabs.vue'
+import { useEditorGroups } from './editorGroups.js'
+import { workspacePathLabel, pathKey, within } from './workspacePaths.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const api = window.chert
 const roots = ref([])
 const root = computed(() => roots.value[0] || ''),
   recent = ref([]),
-  tabs = shallowReactive([]),
-  activeId = ref(''),
-  pane = ref(null)
+  tabs = shallowReactive([])
+const layout = useEditorGroups(tabs)
+const { groups: editorGroups, focused: focusedGroup, focusedId, byId } = layout
+const activeId = computed(() => focusedGroup.value.activeId)
+const editors = shallowReactive(new Map())
+const pane = computed(() => editors.get(focusedId.value))
+const pos = computed(() => focusedGroup.value.position)
+const tabMenu = ref(null)
+const switcher = ref(null)
+const switchEntries = ref([])
+const switchIndex = ref(0)
+let releaseToSwitch = false
 const sidebar = ref('files'),
   menu = ref(''),
-  message = ref(''),
-  pos = ref({ line: 1, column: 1 })
+  message = ref('')
 const matches = ref([]),
   searching = ref(false),
   settings = ref(null),
@@ -83,8 +94,7 @@ const currentTheme = computed(
 const themeTrigger = ref(null)
 const showLineNumbers = ref(localStorage.getItem('chert.lines') !== 'false')
 const wrapLines = ref(localStorage.getItem('chert.wrap') === 'true')
-const lineField = ref(null),
-  lineInput = ref(''),
+const lineInput = ref(''),
   lineError = ref(''),
   lineBar = ref(false)
 let pendingJump
@@ -148,11 +158,94 @@ function safe(action) {
   menu.value = ''
   Promise.resolve().then(action).catch(fail)
 }
-function activate(tab) {
+function focusGroup(group) {
+  if (focusedId.value === group.id) return
   ++navGeneration
   pendingJump = null
   lineBar.value = false
-  activeId.value = tab.id
+  focusedId.value = group.id
+  if (group.activeId) layout.select(group, group.activeId)
+}
+function tabLabel(tab) {
+  return tab.path && tabs.some((other) => other !== tab && other.name === tab.name)
+    ? workspacePathLabel(tab.path, roots.value)
+    : tab.name
+}
+function retire(tab) {
+  if (!tab || editorGroups.some((group) => group.ids.includes(tab.id))) return
+  const index = tabs.indexOf(tab)
+  if (index >= 0) tabs.splice(index, 1)
+  layout.recentIds.value = layout.recentIds.value.filter((id) => id !== tab.id)
+  if (tab.path) return api.closeFile(tab.path)
+}
+function activate(tab, group = focusedGroup.value, preview = false) {
+  ++navGeneration
+  pendingJump = null
+  lineBar.value = false
+  const previous = layout.open(group, tab, preview)
+  if (previous) Promise.resolve(retire(byId(previous))).catch(fail)
+  nextTick(() => editors.get(group.id)?.focus())
+}
+function splitEditor() {
+  layout.split()
+  lineBar.value = false
+  pendingJump = null
+}
+function pinTab(group, tab) {
+  if (!tab) return
+  layout.pin(group, tab.id)
+}
+function showTabMenu(event, group, tab) {
+  focusGroup(group)
+  const width = 180
+  tabMenu.value = {
+    group,
+    tab,
+    x: Math.max(4, Math.min(event.clientX, innerWidth - width - 4)),
+    y: Math.max(4, Math.min(event.clientY, innerHeight - 134)),
+  }
+  nextTick(() => document.querySelector('.editor-tab-menu button')?.focus())
+}
+function runTabMenu(action) {
+  const context = tabMenu.value
+  tabMenu.value = null
+  safe(() => action(context.group, context.tab))
+}
+function openSwitcher(cycle = 0) {
+  if (!tabs.length) return
+  if (!switcher.value.open) {
+    const ordered = [
+      ...new Set([activeId.value, ...layout.recentIds.value, ...tabs.map((tab) => tab.id)]),
+    ]
+    switchEntries.value = ordered.filter((id) => byId(id))
+    switchIndex.value = 0
+    releaseToSwitch = !!cycle
+    switcher.value.showModal()
+    switcher.value.focus()
+  }
+  if (cycle) moveSwitch(cycle)
+}
+function moveSwitch(step) {
+  const count = switchEntries.value.length
+  if (!count) return
+  switchIndex.value = (switchIndex.value + step + count) % count
+  nextTick(() =>
+    switcher.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }),
+  )
+}
+function pickSwitch(id = switchEntries.value[switchIndex.value]) {
+  switcher.value?.close()
+  const tab = byId(id)
+  if (!tab) return
+  const group = [focusedGroup.value, ...editorGroups].find((group) => group.ids.includes(id))
+  if (group) {
+    layout.select(group, id)
+    nextTick(() => editors.get(group.id)?.focus())
+  }
+}
+function switchKeyUp(event) {
+  if (releaseToSwitch && switcher.value?.open && ['Control', 'Meta'].includes(event.key))
+    pickSwitch()
 }
 function place(tab, line, column, needle = '') {
   if (activeId.value !== tab.id) return
@@ -165,10 +258,10 @@ function flushJump() {
   pendingJump = null
   pane.value.jump(point.line, point.column, point.needle)
 }
-watch(activeId, async () => {
+watch([activeId, focusedId], async () => {
   await nextTick()
   document
-    .querySelector('.documents .tab-current')
+    .querySelector('.editor-group[data-active="true"] .documents .tab-current')
     ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 })
 watch(pane, flushJump, { flush: 'post' })
@@ -178,8 +271,9 @@ function showLineBar() {
   lineError.value = ''
   lineBar.value = true
   nextTick(() => {
-    lineField.value?.focus()
-    lineField.value?.select()
+    const field = document.getElementById('jump-line')
+    field?.focus()
+    field?.select()
   })
 }
 function dismissLineBar() {
@@ -206,13 +300,11 @@ function submitLine() {
   place(active.value, line - 1, column - 1)
 }
 function inProject(path, project) {
-  if (!path || !project) return false
-  const normalizedRoot = project.replaceAll('\\', '/').replace(/\/$/, '')
-  return path.replaceAll('\\', '/').startsWith(normalizedRoot + '/')
+  return !!path && !!project && within(path, project)
 }
-function addFile(data) {
+function documentFrom(data) {
   if (!data) return
-  let tab = tabs.find((t) => t.path && t.path === data.path)
+  let tab = tabs.find((t) => t.path && data.path && pathKey(t.path) === pathKey(data.path))
   if (!tab) {
     const id = String(++nextTabId)
     if (!data.path) untitled++
@@ -228,6 +320,8 @@ function addFile(data) {
       failedAutoSave: null,
       missing: false,
       readOnly: !!data.readOnly,
+      editors: new Map(),
+      baselineText: null,
       state: null,
       baseline: null,
       dirty: false,
@@ -236,18 +330,22 @@ function addFile(data) {
     })
     tabs.push(tab)
   }
-  activate(tab)
   return tab
 }
-async function openPath(path) {
+function addFile(data, preview = false) {
+  const tab = documentFrom(data)
+  if (tab) activate(tab, focusedGroup.value, preview)
+  return tab
+}
+async function openPath(path, preview = false) {
   const turn = ++navGeneration
-  const existing = tabs.find((t) => t.path === path)
+  const existing = tabs.find((t) => t.path && pathKey(t.path) === pathKey(path))
   if (existing) {
-    activate(existing)
+    activate(existing, focusedGroup.value, preview)
     return existing
   }
   const result = await api.open(path)
-  if (turn === navGeneration) return addFile(result)
+  if (turn === navGeneration) return addFile(result, preview)
 }
 async function changeRoot(path) {
   if (treeMutation.value) throw Error('请等待当前文件操作完成。')
@@ -272,16 +370,30 @@ async function removeRoot(path) {
   roots.value = await api.removeRoot(path)
   fileClipboard.value = null
 }
-async function closeTab(tab) {
-  if (tab.saving) return
-  if (tab.dirty && !(await api.discard())) return
-  const index = tabs.indexOf(tab)
-  if (index < 0) return
+async function closeTab(tab, group = focusedGroup.value, everywhere = false) {
+  if (!tab || tab.saving) return
+  const memberships = editorGroups.filter((candidate) => candidate.ids.includes(tab.id))
+  if ((everywhere || memberships.length === 1) && tab.dirty && !(await api.discard())) return
   ++navGeneration
+  pendingJump = null
   lineBar.value = false
-  tabs.splice(index, 1)
-  if (activeId.value === tab.id) activeId.value = (tabs[index] || tabs[index - 1])?.id || ''
-  if (tab.path) await api.closeFile(tab.path)
+  for (const member of everywhere ? memberships : [group]) layout.detach(member, tab.id)
+  layout.dropEmptyGroups()
+  await retire(tab)
+}
+async function closeGroup(group = focusedGroup.value) {
+  if (editorGroups.length < 2) return
+  const entries = layout.visible(group)
+  if (entries.some((tab) => tab.saving)) return
+  const exclusiveDirty = entries.some(
+    (tab) =>
+      tab.dirty && !editorGroups.some((other) => other !== group && other.ids.includes(tab.id)),
+  )
+  if (exclusiveDirty && !(await api.discard())) return
+  for (const tab of entries) layout.detach(group, tab.id)
+  layout.dropEmptyGroups()
+  for (const tab of entries) await retire(tab)
+  nextTick(() => pane.value?.focus())
 }
 async function save(asNew = false, tab = active.value) {
   if (!tab || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
@@ -315,10 +427,7 @@ async function save(asNew = false, tab = active.value) {
   }
 }
 function related(path, parent) {
-  return (
-    !!path &&
-    (path.replaceAll('\\', '/') === parent.replaceAll('\\', '/') || inProject(path, parent))
-  )
+  return !!path && (pathKey(path) === pathKey(parent) || within(path, parent))
 }
 function remapTabs(from, target) {
   for (const tab of tabs) {
@@ -402,7 +511,7 @@ async function fileOperation(operation, ...args) {
       for (const tab of [...tabs]) {
         if (!result.removed.some((path) => related(tab.path, path))) continue
         if (tab.dirty) tab.missing = true
-        else await closeTab(tab)
+        else await closeTab(tab, focusedGroup.value, true)
       }
       if (result.failures.length) message.value = result.failures.join('；')
       return result
@@ -451,7 +560,9 @@ async function definition() {
   finding.value = true
   const source = tab.id
   const sourceTabs = tabs.filter(
-    (tab) => ['c', 'cpp'].includes(tab.language) && roots.value.some((folder) => inProject(tab.path, folder)),
+    (tab) =>
+      ['c', 'cpp'].includes(tab.language) &&
+      roots.value.some((folder) => inProject(tab.path, folder)),
   )
   const documents = Object.fromEntries(
     sourceTabs.filter((t) => t.dirty).map((t) => [t.path, textOf(t)]),
@@ -523,6 +634,15 @@ const menuItems = computed(() => ({
     ['文件内替换', 'Ctrl+H', () => pane.value?.replace(), !active.value || active.value.readOnly],
   ],
   视图: [
+    ['向右拆分编辑器', 'Ctrl+\\', splitEditor, !active.value],
+    ['关闭编辑器组', '', () => closeGroup(), editorGroups.length === 1],
+    [
+      focusedGroup.value.pinned.includes(activeId.value) ? '取消固定标签' : '固定标签',
+      '',
+      () => pinTab(focusedGroup.value, active.value),
+      !active.value,
+    ],
+    ['切换标签…', 'Ctrl+Tab', () => openSwitcher(), !tabs.length],
     ['工程文件树', '', () => switchPane('files')],
     ['查找工程文件', 'Ctrl+P', () => openSearch('file')],
     [
@@ -585,6 +705,21 @@ function hotkey(event) {
     document.querySelector('.tree-name-dialog[open]')
   )
     return
+  if (switcher.value?.open) {
+    if (event.key === 'Tab' || ['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(event.key)) {
+      event.preventDefault()
+      if (event.key === 'Enter') pickSwitch()
+      else if (event.key === 'Escape') switcher.value.close()
+      else moveSwitch(event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey) ? -1 : 1)
+    }
+    return
+  }
+  if (tabMenu.value && event.key === 'Escape') {
+    tabMenu.value = null
+    nextTick(() => pane.value?.focus())
+    event.preventDefault()
+    return
+  }
   if (menu.value) {
     menuKey(event)
     return
@@ -593,6 +728,8 @@ function hotkey(event) {
     mod = event.ctrlKey || event.metaKey
   let action
   if (mod && !event.altKey) {
+    if (key === 'tab') action = () => openSwitcher(event.shiftKey ? -1 : 1)
+    if (key === '\\' && active.value) action = splitEditor
     if (key === 'n') action = event.shiftKey ? () => api.newWindow() : newFile
     if (key === 'o') action = event.shiftKey ? () => changeRoot() : openFile
     if (key === 's') action = () => save(event.shiftKey)
@@ -691,34 +828,145 @@ watch(fontSize, (value) => localStorage.setItem('chert.font', String(value)))
 watch(dark, (value) => (document.documentElement.dataset.theme = value ? 'dark' : 'light'), {
   immediate: true,
 })
+let sessionTimer
+let sessionReady = false
+let stopSessionFlush
+function scheduleSession() {
+  if (!sessionReady) return
+  clearTimeout(sessionTimer)
+  sessionTimer = setTimeout(() => flushSession().catch(fail), 350)
+}
+async function flushSession() {
+  clearTimeout(sessionTimer)
+  if (!sessionReady) return
+  await api.saveSession({
+    version: 1,
+    focusedGroup: focusedId.value,
+    recentIds: [...layout.recentIds.value],
+    sidebar: sidebar.value,
+    documents: tabs.map((tab) => ({
+      id: tab.id,
+      path: tab.path || null,
+      name: tab.name,
+      version: tab.version,
+      dirty: tab.dirty,
+      missing: tab.missing,
+      conflict: tab.conflict,
+      ...(tab.dirty || !tab.path || tab.missing ? { text: textOf(tab) } : {}),
+    })),
+    groups: layout.exportGroups(),
+  })
+}
+watch(
+  () => [
+    sidebar.value,
+    focusedId.value,
+    ...roots.value,
+    ...editorGroups.flatMap((group) => [
+      group.id,
+      group.activeId,
+      group.preview,
+      ...group.ids,
+      ...group.pinned,
+    ]),
+    ...tabs.flatMap((tab) => [
+      tab.id,
+      tab.path,
+      tab.name,
+      tab.dirty,
+      tab.version,
+      tab.missing,
+      tab.conflict,
+    ]),
+  ],
+  scheduleSession,
+)
+async function restoreSession(session, warnings) {
+  if (!session || !Array.isArray(session.documents)) return
+  const ids = new Map()
+  for (const snapshot of session.documents) {
+    if (!snapshot || typeof snapshot.id !== 'string') continue
+    let data = { text: '' }
+    let missing = false
+    if (snapshot.path) {
+      try {
+        data = await api.restoreFile(snapshot.path)
+      } catch (error) {
+        warnings.push(
+          '恢复 ' +
+            (snapshot.name || snapshot.path) +
+            ' 时遇到问题。' +
+            String(error.message || error),
+        )
+        if (typeof snapshot.text !== 'string') continue
+        missing = true
+        data = { path: snapshot.path, version: snapshot.version, text: '' }
+      }
+    }
+    const tab = documentFrom(data)
+    if (!tab) continue
+    ids.set(snapshot.id, tab.id)
+    if (!tab.path && typeof snapshot.name === 'string') {
+      tab.name = snapshot.name
+      const number = /^未命名 (\d+)$/.exec(tab.name)
+      if (number) untitled = Math.max(untitled, Number(number[1]))
+    }
+    if (typeof snapshot.text === 'string' && (snapshot.dirty || !snapshot.path || missing)) {
+      tab.baselineText = data.text
+      tab.text = snapshot.text
+      tab.dirty = !!snapshot.dirty || missing
+      tab.missing = missing
+      tab.conflict =
+        !!snapshot.dirty &&
+        !!snapshot.path &&
+        !missing &&
+        (!!snapshot.conflict || snapshot.version !== data.version)
+      if (tab.conflict)
+        warnings.push(tab.name + ' 的磁盘内容已变化。已恢复未保存的编辑，可另存为新文件。')
+    }
+  }
+  layout.restore(session, ids)
+  if (['files', 'search', ''].includes(session.sidebar)) sidebar.value = session.sidebar
+}
 function systemChange(e) {
   systemDark.value = e.matches
 }
 function outside(e) {
+  if (!e.target.closest('.editor-tab-menu')) tabMenu.value = null
   if (!e.target.closest('.menus, .theme-control')) menu.value = ''
 }
 onMounted(async () => {
   stopWatching = api.onFileChanges(filesChanged)
   window.addEventListener('focus', syncOpenFiles)
   window.addEventListener('keydown', hotkey, true)
+  window.addEventListener('keyup', switchKeyUp, true)
   window.addEventListener('pointerdown', outside)
   media.addEventListener('change', systemChange)
   try {
     const initial = await api.initial()
     roots.value = initial.roots || (initial.root ? [initial.root] : [])
-    if (initial.warnings?.length) message.value = initial.warnings.join('。')
+    const warnings = [...(initial.warnings || [])]
     recent.value = initial.recent
-    if (initial.file) addFile(initial.file)
+    await restoreSession(initial.session, warnings)
+    for (const file of initial.files || (initial.file ? [initial.file] : [])) addFile(file)
+    if (warnings.length) message.value = warnings.join(' ')
+    await nextTick()
+    sessionReady = true
+    stopSessionFlush = api.onSessionFlush(flushSession)
+    scheduleSession()
   } catch (e) {
     fail(e)
   }
 })
 onBeforeUnmount(() => {
+  stopSessionFlush?.()
+  clearTimeout(sessionTimer)
   stopWatching?.()
   clearTimeout(saveTimer)
   window.removeEventListener('focus', syncOpenFiles)
   clearTimeout(timer)
   window.removeEventListener('keydown', hotkey, true)
+  window.removeEventListener('keyup', switchKeyUp, true)
   window.removeEventListener('pointerdown', outside)
   media.removeEventListener('change', systemChange)
 })
@@ -758,7 +1006,9 @@ onBeforeUnmount(() => {
       </nav>
       <div class="drag" @dblclick="api.maximize()"></div>
       <span v-if="root" class="project-chip" :title="roots.join('\n')"
-        ><Folder :size="12" />{{ roots.length > 1 ? roots.length + ' 个文件夹' : fileName(root) }}</span
+        ><Folder :size="12" />{{
+          roots.length > 1 ? roots.length + ' 个文件夹' : fileName(root)
+        }}</span
       >
       <div class="theme-control">
         <button
@@ -833,7 +1083,7 @@ onBeforeUnmount(() => {
           :perform="fileOperation"
           v-model:file-clipboard="fileClipboard"
           :active="active?.path"
-          @open="(path) => safe(() => openPath(path))"
+          @open="(path, preview) => safe(() => openPath(path, preview))"
           @error="fail"
         />
         <template v-else>
@@ -913,77 +1163,91 @@ onBeforeUnmount(() => {
         </template>
       </aside>
       <main>
-        <div v-if="tabs.length" class="tabs" aria-label="打开的文件">
-          <div class="documents">
-            <div
-              v-for="tab in tabs"
-              :key="tab.id"
-              class="tab"
-              :class="{ 'tab-current': activeId === tab.id }"
-            >
-              <button
-                :title="tab.path || tab.name"
-                :aria-current="activeId === tab.id ? 'page' : undefined"
-                @click="activate(tab)"
-              >
-                <span class="document-name">{{ tab.name }}</span
-                ><i v-if="tab.dirty" class="dirty" aria-label="已修改"></i>
-              </button>
-              <button
-                class="tab-close"
-                :aria-label="'关闭 ' + tab.name"
-                title="关闭文件"
-                @click="safe(() => closeTab(tab))"
-              >
-                <X :size="13" />
-              </button>
-            </div>
-          </div>
-        </div>
         <div v-if="message" class="notice" role="alert">
           <CircleAlert :size="16" /><span>{{ message }}</span
           ><button title="关闭提示" aria-label="关闭提示" @click="message = ''">
             <X :size="14" />
           </button>
         </div>
-        <template v-if="active"
-          ><div class="crumb">
-            <FileCode2 :size="13" /><span>{{
-              active.path ? workspacePathLabel(active.path, roots) : active.name
-            }}</span>
-          </div>
-          <form
-            v-if="lineBar"
-            class="goto-bar"
-            @submit.prevent="submitLine"
-            @keydown.esc.prevent="dismissLineBar"
+        <div v-if="tabs.length" class="editor-grid">
+          <section
+            v-for="(group, index) in editorGroups"
+            :key="group.id"
+            class="editor-group"
+            :data-active="focusedId === group.id"
+            :aria-label="'编辑器组 ' + (index + 1)"
+            @focusin="focusGroup(group)"
+            @pointerdown="focusGroup(group)"
           >
-            <label for="jump-line">跳转到行</label
-            ><input
-              ref="lineField"
-              id="jump-line"
-              v-model="lineInput"
-              autocomplete="off"
-              @input="lineError = ''"
+            <DocumentTabs
+              :group="group"
+              :tabs="layout.visible(group)"
+              :label="
+                editorGroups.length === 1 ? '打开的文件' : '第 ' + (index + 1) + ' 组打开的文件'
+              "
+              :tab-label="tabLabel"
+              :path-label="(path) => workspacePathLabel(path, roots)"
+              @select="(tab) => activate(tab, group, group.preview === tab.id)"
+              @keep="(tab) => layout.keep(tab.id)"
+              @context="(event, tab) => showTabMenu(event, group, tab)"
+              @close="(tab) => safe(() => closeTab(tab, group))"
+              @split="splitEditor"
             />
-            <button type="submit" class="primary">跳转</button
-            ><span :role="lineError ? 'alert' : undefined">{{
-              lineError || '行号或行号:列号'
-            }}</span>
-            <button type="button" title="关闭" aria-label="关闭行号输入" @click="dismissLineBar">
-              <X :size="15" />
-            </button>
-          </form>
-          <CodePane
-            ref="pane"
-            :line-numbers="showLineNumbers"
-            :wrap="wrapLines"
-            :tab="active"
-            :dark="dark"
-            @position="pos = $event"
-            @error="fail"
-          />
-        </template>
+            <template v-if="byId(group.activeId)"
+              ><div class="crumb">
+                <FileCode2 :size="13" /><span>{{
+                  byId(group.activeId).path
+                    ? workspacePathLabel(byId(group.activeId).path, roots)
+                    : byId(group.activeId).name
+                }}</span>
+              </div>
+              <form
+                v-if="lineBar && group.id === focusedId"
+                class="goto-bar"
+                @submit.prevent="submitLine"
+                @keydown.esc.prevent="dismissLineBar"
+              >
+                <label for="jump-line">跳转到行</label
+                ><input
+                  id="jump-line"
+                  v-model="lineInput"
+                  autocomplete="off"
+                  @input="lineError = ''"
+                />
+                <button type="submit" class="primary">跳转</button
+                ><span :role="lineError ? 'alert' : undefined">{{
+                  lineError || '行号或行号:列号'
+                }}</span>
+                <button
+                  type="button"
+                  title="关闭"
+                  aria-label="关闭行号输入"
+                  @click="dismissLineBar"
+                >
+                  <X :size="15" />
+                </button>
+              </form>
+              <CodePane
+                :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
+                :group="group"
+                :focused="focusedId === group.id"
+                :line-numbers="showLineNumbers"
+                :wrap="wrapLines"
+                :tab="byId(group.activeId)"
+                :dark="dark"
+                @position="group.position = $event"
+                @changed="
+                  (tab) => {
+                    layout.keep(tab.id)
+                    scheduleSession()
+                  }
+                "
+                @view-change="scheduleSession"
+                @error="fail"
+              />
+            </template>
+          </section>
+        </div>
         <div v-else class="welcome">
           <section class="welcome-content">
             <div class="welcome-title">
@@ -1048,6 +1312,62 @@ onBeforeUnmount(() => {
         ><span>UTF-8</span><span>{{ names[active.language] }}</span></template
       >
     </footer>
+    <div
+      v-if="tabMenu"
+      class="editor-tab-menu menu-list"
+      role="menu"
+      :style="{ left: tabMenu.x + 'px', top: tabMenu.y + 'px' }"
+    >
+      <button role="menuitem" @click="runTabMenu(pinTab)">
+        {{ tabMenu.group.pinned.includes(tabMenu.tab.id) ? '取消固定标签' : '固定标签' }}
+      </button>
+      <button
+        role="menuitem"
+        @click="
+          runTabMenu((group, tab) => {
+            activate(tab, group)
+            splitEditor()
+          })
+        "
+      >
+        向右拆分编辑器
+      </button>
+      <button role="menuitem" @click="runTabMenu((group, tab) => closeTab(tab, group))">
+        关闭标签
+      </button>
+    </div>
+    <dialog
+      ref="switcher"
+      tabindex="-1"
+      class="tab-switcher"
+      aria-label="切换标签"
+      @click="
+        (event) => {
+          if (event.target === switcher) switcher.close()
+        }
+      "
+      @close="releaseToSwitch = false"
+    >
+      <h2><PanelsTopLeft :size="17" />切换标签</h2>
+      <div role="listbox" aria-label="打开的标签">
+        <button
+          v-for="(id, index) in switchEntries"
+          :key="id"
+          role="option"
+          :aria-selected="index === switchIndex"
+          @click="pickSwitch(id)"
+          @pointermove="switchIndex = index"
+        >
+          <FileText :size="16" /><span
+            >{{ byId(id)?.name
+            }}<small v-if="byId(id)?.path">{{
+              workspacePathLabel(byId(id).path, roots)
+            }}</small></span
+          >
+          <i v-if="byId(id)?.dirty" class="dirty" aria-label="已修改"></i>
+        </button>
+      </div>
+    </dialog>
     <SettingsDialog
       ref="settings"
       v-model:appearance="appearance"
@@ -1058,3 +1378,108 @@ onBeforeUnmount(() => {
     />
   </div>
 </template>
+
+<style>
+.editor-grid {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.editor-group {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.editor-group + .editor-group {
+  border-inline-start: 1px solid var(--line);
+}
+.editor-group .documents {
+  flex: 1;
+}
+.editor-group .tabs {
+  justify-content: space-between;
+}
+.editor-group[data-active='false'] .tab-current {
+  color: var(--muted);
+  box-shadow: none;
+}
+.tab-preview .document-name {
+  font-style: italic;
+}
+.tab-pinned > button:first-child > svg {
+  color: var(--accent-text);
+  flex: none;
+}
+.group-split {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  flex: none;
+  margin-inline: 2px 6px;
+  color: var(--muted);
+  border-radius: 5px;
+}
+.group-split:hover {
+  color: var(--accent-text);
+  background: var(--hover);
+}
+.editor-tab-menu.menu-list {
+  position: fixed;
+  z-index: 12;
+  min-width: 176px;
+}
+.tab-switcher {
+  padding: 12px;
+  width: min(420px, 86vw);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 12px 44px #0003;
+}
+.tab-switcher::backdrop {
+  background: #08122238;
+}
+.tab-switcher h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  margin: 3px 5px 10px;
+  color: var(--title);
+}
+.tab-switcher [role='listbox'] {
+  max-height: 45vh;
+  overflow: auto;
+}
+.tab-switcher button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  padding: 7px 9px;
+  gap: 9px;
+  border-radius: 6px;
+}
+.tab-switcher button[aria-selected='true'] {
+  background: var(--selected);
+  color: var(--accent-text);
+}
+.tab-switcher button span,
+.tab-switcher button small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tab-switcher button small {
+  color: var(--muted);
+  margin-top: 2px;
+  font-size: 11px;
+}
+</style>

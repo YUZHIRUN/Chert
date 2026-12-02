@@ -1,0 +1,377 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import executablePath from 'electron'
+import { _electron as electron } from 'playwright-core'
+
+const runDir = await mkdtemp(join(tmpdir(), 'chert-r02-'))
+const roots = ['动力', '车身'].map((area) => join(runDir, area, '控制器'))
+const isolatedRoot = join(runDir, '仪表')
+const primaryFile = join(roots[0], 'signal.rs')
+const duplicate = roots.map((root) => join(root, 'ports.toml'))
+const pinnedFile = join(roots[1], 'matrix.toml')
+const keptFile = join(roots[0], 'filters.toml')
+const longNames = [
+  'motor_controller_calibration_constants.rs',
+  'communication_channel_diagnostics.rs',
+  'network_configuration_export.rs',
+  'battery_voltage_validation_rules.rs',
+]
+const screenshots = resolve('artifacts/windows-preview')
+const draftText = '仪表窗口的未命名草稿'
+const extraLine = '// 待确认的标定值'
+const primarySource =
+  [
+    'pub fn signal(identifier: u32) -> u32 {',
+    '    identifier',
+    '}',
+    ...Array.from(
+      { length: 180 },
+      (_, index) => 'pub const CHANNEL_' + (index + 1) + ': u32 = ' + (index + 1) + ';',
+    ),
+  ].join('\n') + '\n'
+const editorGroups = '.editor-group'
+const errors = []
+let app
+
+const env = { ...process.env }
+delete env.ELECTRON_RUN_AS_NODE
+async function launch(...paths) {
+  app = await electron.launch({
+    executablePath,
+    args: ['.', '--user-data-dir=' + join(runDir, 'profile'), ...paths],
+    env,
+    timeout: 30000,
+  })
+  const attached = new Set()
+  function observe(page) {
+    if (attached.has(page)) return
+    attached.add(page)
+    page.setDefaultTimeout(10000)
+    page.on('pageerror', (error) => errors.push(error.message))
+  }
+  app.on('window', observe)
+  const first = await app.firstWindow()
+  for (const page of app.windows()) observe(page)
+  return first
+}
+async function quitNormally() {
+  await app.close()
+  app = undefined
+}
+async function menu(page, section, item) {
+  await page.locator('nav.menus').getByRole('button', { name: section, exact: true }).click()
+  await page.getByRole('menuitem', { name: item }).click()
+}
+async function pickDirectory(page, item, path) {
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, path)
+  await menu(page, '文件', item)
+}
+function treeRow(page, path) {
+  return page.getByTitle(path, { exact: true }).and(page.locator('.tree-row'))
+}
+function tabFor(group, path) {
+  return group.getByTitle(path, { exact: true }).and(group.locator('.tab > button:first-child'))
+}
+async function goTo(page, line, column) {
+  await page.keyboard.press('Control+g')
+  await page.getByLabel('跳转到行', { exact: true }).fill(line + ':' + column)
+  await page.keyboard.press('Enter')
+  await page
+    .locator('.shell > footer')
+    .filter({ hasText: '行 ' + line + '，列 ' + column })
+    .waitFor()
+}
+async function waitCount(locator, count) {
+  if (count > 0) await locator.nth(count - 1).waitFor()
+  await locator.nth(count).waitFor({ state: 'detached' })
+  assert.equal(await locator.count(), count)
+}
+async function restoredWindow(root) {
+  const until = Date.now() + 10000
+  do {
+    for (const page of app.windows()) {
+      if (await treeRow(page, root).isVisible()) return page
+    }
+    await delay(80)
+  } while (Date.now() < until)
+  throw Error('未恢复工程窗口 ' + root)
+}
+
+try {
+  await Promise.all(
+    [...roots, isolatedRoot, screenshots].map((path) => mkdir(path, { recursive: true })),
+  )
+  await Promise.all([
+    writeFile(primaryFile, primarySource),
+    ...longNames.map((name) => writeFile(join(roots[0], name), '// ' + name + '\n')),
+    writeFile(pinnedFile, 'mode = "pinned"\n'),
+    writeFile(keptFile, 'filter = "vehicle"\n'),
+    writeFile(duplicate[0], 'name = "动力"\nchannel = "共享索引 A"\n'),
+    writeFile(duplicate[1], 'name = "车身"\nchannel = "共享索引 B"\n'),
+    writeFile(join(isolatedRoot, 'cluster.txt'), '仪表窗口独立资源\n'),
+  ])
+
+  const page = await launch(roots[0])
+  await treeRow(page, primaryFile).waitFor()
+  await pickDirectory(page, /添加.*工作区/, roots[1])
+  await waitCount(page.locator('.tree-root'), 2)
+  const rootLabels = await page.locator('.tree-root').allTextContents()
+  assert.notEqual(rootLabels[0].trim(), rootLabels[1].trim(), '同名工程根的树行应可区分')
+
+  await page.keyboard.press('Control+p')
+  await page.getByLabel('搜索文件名').fill('ports.toml')
+  const fileResults = page.locator('button.result')
+  await waitCount(fileResults, 2)
+  assert.equal(new Set((await fileResults.allTextContents()).map((text) => text.trim())).size, 2)
+  await fileResults.and(page.getByTitle(duplicate[1], { exact: true })).click()
+  await page.locator('.cm-line').filter({ hasText: '共享索引 B' }).waitFor()
+  await page.getByRole('button', { name: '显示本栏标签' }).waitFor({ state: 'hidden' })
+  const baseTabHeight = await page.locator('.tabs').evaluate((element) => element.clientHeight)
+
+  await page.keyboard.press('Control+Shift+f')
+  await page.getByLabel('搜索文件内容').fill('共享索引')
+  await waitCount(page.locator('.match-list section'), 2)
+  const matchLabels = await page.locator('.match-list h3').allTextContents()
+  assert.notEqual(matchLabels[0], matchLabels[1], '同名文件匹配结果的路径应可区分')
+  await page.locator('.match-list button').filter({ hasText: '共享索引 A' }).click()
+  await page.locator('.shell > footer').filter({ hasText: '行 2' }).waitFor()
+  await page.getByRole('button', { name: '工程文件树', exact: true }).click()
+  await treeRow(page, roots[0]).click()
+  await treeRow(page, duplicate[0]).waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '定位当前文件' }).click()
+  await treeRow(page, duplicate[0]).waitFor()
+  assert.equal(
+    await treeRow(page, duplicate[0]).evaluate(
+      (button) => button === document.activeElement || button.classList.contains('selected'),
+    ),
+    true,
+  )
+  console.log('多根、重名文件名/内容搜索和定位通过')
+
+  const groups = page.locator(editorGroups)
+  const first = groups.first()
+  await treeRow(page, primaryFile).click()
+  await first.locator('.tab-current.tab-preview').filter({ hasText: 'signal.rs' }).waitFor()
+  await treeRow(page, pinnedFile).click()
+  await first.locator('.tab-current.tab-preview').filter({ hasText: 'matrix.toml' }).waitFor()
+  assert.equal(await tabFor(first, primaryFile).count(), 0, '新的预览应复用上一个预览位')
+  await menu(page, '视图', /^固定标签/)
+  await first.locator('.tab-current.tab-pinned').waitFor()
+  await treeRow(page, primaryFile).click()
+  await first.locator('.tab-current.tab-preview').waitFor()
+  await first.getByLabel('代码编辑区').focus()
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.insertText(extraLine + '\n')
+  await first.locator('.tab-current .dirty').waitFor()
+  assert.equal(await first.locator('.tab-current.tab-preview').count(), 0, '编辑后应保留预览文件')
+  await treeRow(page, keptFile).dblclick()
+  await tabFor(first, keptFile).waitFor()
+  assert.equal(await first.locator('.tab-current.tab-preview').count(), 0, '双击应保留文件')
+  await tabFor(first, pinnedFile).click()
+  await tabFor(first, primaryFile).click()
+  await page.keyboard.down('Control')
+  await page.keyboard.press('Tab')
+  await page.locator('.tab-switcher[open]').waitFor()
+  await page.keyboard.up('Control')
+  await first.locator('.tab-current.tab-pinned').waitFor()
+  await tabFor(first, primaryFile).click()
+  console.log('预览复用、双击保留、编辑保留、固定与 Ctrl+Tab 通过')
+
+  await menu(page, '视图', /向右拆分/)
+  await waitCount(groups, 2)
+  const right = groups.nth(1)
+  await right.getByLabel('代码编辑区').focus()
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.insertText('// 同步\n')
+  for (const group of [first, right]) {
+    await group.locator('.cm-line').filter({ hasText: '// 同步' }).waitFor()
+    await group.locator('.tab-current .dirty').waitFor()
+  }
+  await first.getByLabel('代码编辑区').focus()
+  await page.keyboard.press('Control+z')
+  for (const group of [first, right]) {
+    await group.locator('.cm-line').filter({ hasText: '// 同步' }).waitFor({ state: 'detached' })
+    await group.locator('.cm-line').filter({ hasText: extraLine }).waitFor()
+  }
+  await page.keyboard.press('Control+Shift+z')
+  for (const group of [first, right]) {
+    await group.locator('.cm-line').filter({ hasText: '// 同步' }).waitFor()
+  }
+  await goTo(page, 112, 6)
+  await page.waitForFunction(
+    () => document.querySelector('.editor-group .cm-scroller').scrollTop > 300,
+  )
+  await right.getByLabel('代码编辑区').focus()
+  await goTo(page, 5, 2)
+  const leftScroll = await first.locator('.cm-scroller').evaluate((el) => el.scrollTop)
+  const rightScroll = await right.locator('.cm-scroller').evaluate((el) => el.scrollTop)
+  assert.ok(leftScroll > rightScroll + 300)
+  const geometries = await page.evaluate(() => ({
+    width: window.innerWidth,
+    closeEdge: document.querySelector('[aria-label="关闭窗口"]').getBoundingClientRect().right,
+    mainWidth: document.querySelector('main').getBoundingClientRect().width,
+    groups: [...document.querySelectorAll('.editor-group')].map((group) => {
+      const { left, right, width } = group.getBoundingClientRect()
+      return { left, right, width }
+    }),
+  }))
+  assert.ok(geometries.closeEdge <= geometries.width + 1, '窗口操作区必须位于视口内')
+  assert.ok(geometries.groups[1].right <= geometries.width + 1, '右侧分栏必须完整可见')
+  const paneWidth = geometries.groups[1].right - geometries.groups[0].left
+  assert.ok(Math.abs(paneWidth - geometries.mainWidth) <= 2, '分栏应适配可用主区宽度')
+  await page.screenshot({ path: join(screenshots, 'r02-split-workspace.png') })
+  console.log('分栏文字同步、独立光标和滚动位置通过')
+
+  const opened = app.waitForEvent('window')
+  await menu(page, '文件', /新建窗口/)
+  const other = await opened
+  await other.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
+  assert.equal(await other.locator('.tree-root').count(), 0)
+  await pickDirectory(other, /打开工程/, isolatedRoot)
+  await treeRow(other, join(isolatedRoot, 'cluster.txt')).waitFor()
+  assert.equal(await treeRow(other, roots[0]).count(), 0)
+  assert.equal(await treeRow(page, isolatedRoot).count(), 0)
+  await other.keyboard.press('Control+n')
+  await other.getByLabel('代码编辑区').waitFor()
+  await other.keyboard.insertText(draftText)
+  await other.locator('.tab-current .dirty').waitFor()
+  assert.equal(
+    await page.locator('.editor-group .cm-content').filter({ hasText: draftText }).count(),
+    0,
+  )
+  const getScroll = (group) => group.locator('.cm-scroller').evaluate((el) => el.scrollTop)
+  const beforeQuit = [await getScroll(first), await getScroll(right)]
+  await quitNormally()
+
+  assert.equal(await readFile(primaryFile, 'utf8'), primarySource, '关窗保存会话不能修改源文件')
+  await launch()
+  const mainRestored = await restoredWindow(roots[0])
+  const otherRestored = await restoredWindow(isolatedRoot)
+  assert.notEqual(mainRestored, otherRestored)
+  const restoredGroups = mainRestored.locator(editorGroups)
+  await waitCount(restoredGroups, 2)
+  await waitCount(mainRestored.locator('.tree-root'), 2)
+  const restoreLeft = restoredGroups.first(),
+    restoreRight = restoredGroups.nth(1)
+  await restoreLeft.locator('.tab-pinned').filter({ hasText: 'matrix.toml' }).waitFor()
+  await restoreRight.locator('.tab-current .dirty').waitFor()
+  await restoreRight.locator('.cm-line').filter({ hasText: extraLine }).waitFor()
+  await otherRestored.locator('.cm-line').filter({ hasText: draftText }).waitFor()
+  await otherRestored.locator('.tab-current .dirty').waitFor()
+  await otherRestored.screenshot({ path: join(screenshots, 'r02-restored-draft.png') })
+  const footer = mainRestored.locator('.shell > footer')
+  await footer.filter({ hasText: '行 5，列 2' }).waitFor()
+  const afterRestart = [await getScroll(restoreLeft), await getScroll(restoreRight)]
+  const pairs = beforeQuit.map((before, index) => ({ before, restored: afterRestart[index] }))
+  await restoreLeft.getByLabel('代码编辑区').evaluate((el) => el.focus({ preventScroll: true }))
+  await footer.filter({ hasText: '行 112，列 6' }).waitFor()
+  console.log('重启前后两栏 scrollTop', JSON.stringify(pairs))
+  assert.equal(await readFile(primaryFile, 'utf8'), primarySource)
+  console.log('正常退出重启后多窗口、多根、固定、分栏、光标及两类草稿恢复通过')
+
+  const nativeWindow = await app.browserWindow(mainRestored)
+  await nativeWindow.evaluate((win) => win.setSize(860, 650))
+  await nativeWindow.dispose()
+  await mainRestored.bringToFront()
+  for (const name of longNames) {
+    const path = join(roots[0], name)
+    await treeRow(mainRestored, path).dblclick()
+    await tabFor(restoreLeft, path).waitFor()
+  }
+  const trigger = restoreLeft.getByRole('button', { name: '显示本栏标签', exact: true })
+  await trigger.waitFor()
+  await restoreRight
+    .getByRole('button', { name: '显示本栏标签', exact: true })
+    .waitFor({ state: 'hidden' })
+  const strips = mainRestored.locator('.editor-group .documents')
+  const dimensions = await strips.first().evaluate((el) => ({
+    stripHeight: el.closest('.tabs').clientHeight,
+    nativeTrack: el.offsetHeight - el.clientHeight,
+    scrollLeft: el.scrollLeft,
+    overflow: el.scrollWidth - el.clientWidth,
+  }))
+  assert.ok(dimensions.overflow > 50, '长文件名应触发横向溢出')
+  assert.ok(
+    dimensions.nativeTrack <= 1 && Math.abs(dimensions.stripHeight - baseTabHeight) <= 1,
+    '溢出时标签栏应等高且无原生滚动条 ' + JSON.stringify({ baseTabHeight, ...dimensions }),
+  )
+  const otherOffset = await strips.nth(1).evaluate((el) => el.scrollLeft)
+  await strips.first().hover()
+  await mainRestored.mouse.wheel(0, dimensions.scrollLeft > 5 ? -300 : 300)
+  await mainRestored.waitForFunction(
+    (previous) =>
+      Math.abs(document.querySelector('.editor-group .documents').scrollLeft - previous) > 4,
+    dimensions.scrollLeft,
+  )
+  assert.equal(await strips.nth(1).evaluate((el) => el.scrollLeft), otherOffset)
+  await trigger.click()
+  const tabList = mainRestored.getByRole('menu', { name: '本栏标签' })
+  await tabList.waitFor()
+  const target = join(roots[0], longNames[0])
+  const choice = tabList.getByRole('menuitemradio').and(tabList.getByTitle(target, { exact: true }))
+  const description = await choice.innerText()
+  assert.ok(
+    description.includes(longNames[0]) && description.includes('动力'),
+    '列表需显示完整文件名和根路径',
+  )
+  await choice.click()
+  await tabList.waitFor({ state: 'hidden' })
+  await restoreLeft
+    .locator('.tab-current .document-name')
+    .filter({ hasText: longNames[0] })
+    .waitFor()
+  await restoreRight
+    .locator('.tab-current .document-name')
+    .filter({ hasText: 'signal.rs' })
+    .waitFor()
+  await trigger.click()
+  await tabList.waitFor()
+  await mainRestored.keyboard.press('Home')
+  assert.equal(
+    await tabList
+      .getByRole('menuitemradio')
+      .first()
+      .evaluate((el) => el === document.activeElement),
+    true,
+  )
+  await mainRestored.screenshot({ path: join(screenshots, 'r02-tab-overflow.png') })
+  const strip = await strips.first().boundingBox()
+  const list = await tabList.boundingBox()
+  const rightStrip = await restoreRight.locator('.tabs').boundingBox()
+  assert.ok(strip && list && rightStrip)
+  const x = Math.max(0, Math.floor(Math.min(strip.x, list.x) - 6))
+  const y = Math.max(0, Math.floor(strip.y - 5))
+  await mainRestored.screenshot({
+    path: join(screenshots, 'r02-tab-detail.png'),
+    clip: { x, y, width: Math.floor(rightStrip.x + rightStrip.width - x), height: 204 },
+  })
+  await mainRestored.keyboard.press('Escape')
+  await tabList.waitFor({ state: 'hidden' })
+  console.log('窄窗口长标签等高、本栏滚轮横移、列表选择、右栏隔离及无溢出入口隐藏通过')
+  assert.ok(
+    pairs.every(({ before, restored }) => Math.abs(restored - before) < 60),
+    '重启前后两栏 scrollTop ' + JSON.stringify(pairs),
+  )
+
+  await quitNormally()
+  assert.deepEqual(errors, [])
+  if (dirname(runDir) === tmpdir()) await rm(runDir, { recursive: true, force: true })
+} catch (error) {
+  console.error('R02 验收失败，保留测试目录', runDir)
+  if (app) {
+    for (const page of app.windows())
+      console.error(await page.locator('body').innerText().catch(String))
+    await app
+      .evaluate(({ BrowserWindow }) => {
+        for (const window of BrowserWindow.getAllWindows()) window.destroy()
+      })
+      .catch(console.error)
+    await app.close().catch(console.error)
+  }
+  throw error
+}

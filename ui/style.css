@@ -128,6 +128,7 @@ svg {
 }
 .shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 40px minmax(0, 1fr) 24px;
 }
 .appbar,
@@ -511,10 +512,6 @@ main {
   align-items: center;
   align-self: stretch;
   min-width: 0;
-  gap: 3px;
-  padding-inline: 7px;
-  overflow-x: auto;
-  scrollbar-width: thin;
 }
 .tab {
   flex: none;

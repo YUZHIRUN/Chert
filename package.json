@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
-    "test:desktop": "node checks/workbench.mjs"
+    "test:desktop": "node checks/workbench.mjs && node checks/workspace.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.8.0",

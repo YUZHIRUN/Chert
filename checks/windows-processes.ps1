@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][int]$RootProcess)
+param([Parameter(Mandatory)][int]$RootProcess, [switch]$InventoryOnly)
 $ErrorActionPreference='Stop'
 $processes=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name)
 $known=[Collections.Generic.HashSet[int]]::new()
@@ -10,8 +10,10 @@ do {
     }
 } while($count -ne $known.Count)
 $memory=@{}
-foreach($sample in Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Property IDProcess,WorkingSetPrivate){
-    $memory[[int]$sample.IDProcess]=[long]$sample.WorkingSetPrivate
+if (-not $InventoryOnly) {
+    foreach ($sample in Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Property IDProcess,WorkingSetPrivate) {
+        $memory[[int]$sample.IDProcess] = [long]$sample.WorkingSetPrivate
+    }
 }
 $result=@(foreach($process in $processes){
     $number=[int]$process.ProcessId

@@ -27,17 +27,22 @@ await writeFile(
 await writeFile(join(project, 'compile_flags.txt'), '-xc\n-std=c11\n')
 async function windowsTree(app) {
   if (process.platform !== 'win32') return null
-  const output = execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-File',
-      resolve('checks/windows-processes.ps1'),
-      '-RootProcess',
-      String(await app.evaluate(() => process.pid)),
-    ],
-    { encoding: 'utf8', windowsHide: true },
-  )
+  const args = [
+    '-NoProfile',
+    '-File',
+    resolve('checks/windows-processes.ps1'),
+    '-RootProcess',
+    String(await app.evaluate(() => process.pid)),
+  ]
+  const options = { encoding: 'utf8', windowsHide: true, timeout: 20000 }
+  let output
+  try {
+    output = execFileSync('powershell.exe', args, options)
+  } catch (error) {
+    if (error.code !== 'ETIMEDOUT') throw error
+    console.warn('Windows 内存采样超时，本次仅记录进程树。')
+    output = execFileSync('powershell.exe', [...args, '-InventoryOnly'], options)
+  }
   return JSON.parse(output.replace(/^\uFEFF/, ''))
 }
 const errors = []

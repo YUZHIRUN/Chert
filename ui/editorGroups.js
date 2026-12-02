@@ -1,0 +1,155 @@
+import { computed, reactive, ref, shallowReactive } from 'vue'
+
+export function useEditorGroups(tabs) {
+  let sequence = 0
+  function makeGroup() {
+    return reactive({
+      id: String(++sequence),
+      ids: [],
+      activeId: '',
+      pinned: [],
+      preview: '',
+      views: {},
+      position: { line: 1, column: 1 },
+    })
+  }
+  const groups = shallowReactive([makeGroup()])
+  const focusedId = ref(groups[0].id)
+  const focused = computed(() => groups.find((group) => group.id === focusedId.value) || groups[0])
+  const recentIds = ref([])
+  const byId = (id) => tabs.find((tab) => tab.id === id)
+  const visible = (group) => group.ids.map(byId).filter(Boolean)
+  function select(group, id) {
+    focusedId.value = group.id
+    group.activeId = id
+    recentIds.value = [id, ...recentIds.value.filter((previous) => previous !== id)]
+  }
+  function detach(group, id) {
+    const index = group.ids.indexOf(id)
+    if (index < 0) return
+    group.ids.splice(index, 1)
+    group.pinned = group.pinned.filter((other) => other !== id)
+    if (group.preview === id) group.preview = ''
+    if (group.activeId === id) group.activeId = group.ids[index] || group.ids[index - 1] || ''
+    delete group.views[id]
+    byId(id)?.editors.delete(group.id)
+  }
+  function dropEmptyGroups() {
+    for (const group of [...groups]) {
+      if (!group.ids.length && groups.length > 1) groups.splice(groups.indexOf(group), 1)
+    }
+    if (!groups.some((group) => group.id === focusedId.value)) focusedId.value = groups[0].id
+  }
+  function open(group, tab, preview) {
+    let replaced = ''
+    if (!group.ids.includes(tab.id)) {
+      if (preview && group.preview) {
+        const old = byId(group.preview)
+        if (old && !old.dirty && !group.pinned.includes(old.id)) {
+          const index = group.ids.indexOf(old.id)
+          replaced = old.id
+          detach(group, old.id)
+          group.ids.splice(index, 0, tab.id)
+        }
+      }
+      if (!group.ids.includes(tab.id)) group.ids.push(tab.id)
+      if (preview && !tab.dirty) group.preview = tab.id
+    }
+    if (!preview && group.preview === tab.id) group.preview = ''
+    select(group, tab.id)
+    return replaced
+  }
+  function keep(id) {
+    for (const group of groups) if (group.preview === id) group.preview = ''
+  }
+  function pin(group, id) {
+    if (group.pinned.includes(id)) group.pinned = group.pinned.filter((other) => other !== id)
+    else {
+      group.pinned.push(id)
+      if (group.preview === id) group.preview = ''
+    }
+    group.ids = [...group.pinned, ...group.ids.filter((other) => !group.pinned.includes(other))]
+  }
+  function split() {
+    const previous = focused.value
+    if (!previous.activeId) return
+    keep(previous.activeId)
+    const group = makeGroup()
+    groups.splice(groups.indexOf(previous) + 1, 0, group)
+    group.views[previous.activeId] = { ...previous.views[previous.activeId] }
+    group.ids.push(previous.activeId)
+    select(group, previous.activeId)
+  }
+  function exportGroups() {
+    return groups.map(({ id, ids, activeId, pinned, preview, views }) => ({
+      id,
+      ids: [...ids],
+      activeId,
+      pinned: [...pinned],
+      preview,
+      views: Object.fromEntries(Object.entries(views).map(([key, value]) => [key, { ...value }])),
+    }))
+  }
+  function restore(session, ids) {
+    const restored = []
+    let selected = ''
+    for (const entry of Array.isArray(session.groups) ? session.groups : []) {
+      if (!entry || !Array.isArray(entry.ids)) continue
+      const group = makeGroup()
+      group.ids = [...new Set(entry.ids.map((id) => ids.get(id)).filter(Boolean))]
+      if (!group.ids.length) continue
+      group.activeId = ids.get(entry.activeId)
+      if (!group.ids.includes(group.activeId)) group.activeId = group.ids[0]
+      group.pinned = (Array.isArray(entry.pinned) ? entry.pinned : [])
+        .map((id) => ids.get(id))
+        .filter((id) => group.ids.includes(id))
+      const preview = ids.get(entry.preview)
+      if (group.ids.includes(preview) && !group.pinned.includes(preview) && !byId(preview)?.dirty)
+        group.preview = preview
+      for (const [key, position] of Object.entries(entry.views || {})) {
+        const id = ids.get(key)
+        if (!group.ids.includes(id) || !position) continue
+        const memo = {}
+        for (const field of [
+          'anchor',
+          'head',
+          'scrollTop',
+          'scrollLeft',
+          'scrollAnchor',
+          'scrollOffset',
+        ]) {
+          if (Number.isFinite(position[field])) memo[field] = Math.max(0, position[field])
+        }
+        group.views[id] = memo
+      }
+      if (entry.id === session.focusedGroup) selected = group.id
+      restored.push(group)
+    }
+    if (restored.length) groups.splice(0, groups.length, ...restored)
+    for (const id of ids.values()) {
+      if (!groups.some((group) => group.ids.includes(id))) groups[0].ids.push(id)
+    }
+    groups[0].activeId ||= groups[0].ids[0] || ''
+    focusedId.value = selected || groups[0].id
+    recentIds.value = (Array.isArray(session.recentIds) ? session.recentIds : [])
+      .map((id) => ids.get(id))
+      .filter(Boolean)
+  }
+  return {
+    groups,
+    focusedId,
+    focused,
+    recentIds,
+    byId,
+    visible,
+    select,
+    detach,
+    dropEmptyGroups,
+    open,
+    keep,
+    pin,
+    split,
+    exportGroups,
+    restore,
+  }
+}
