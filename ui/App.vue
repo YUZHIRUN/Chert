@@ -487,6 +487,8 @@ async function syncFile(tab) {
     tab.eol = data.eol
     tab.readOnly = !!data.readOnly
     tab.text = data.text
+    tab.pendingHistory = null
+    tab.baselineText = null
     tab.state = null
     tab.fileRevision++
   } catch (error) {
@@ -602,10 +604,21 @@ async function definition() {
     finding.value = false
   }
 }
-function openSearch(mode) {
+async function prepareReplacement(request) {
+  const replace = await import('./projectReplace.js')
+  return replace.prepareReplacement(request, tabs, roots.value)
+}
+async function applyReplacement(preview, selections) {
+  if (treeMutation.value) throw Error('文件操作正在进行，请稍后重试。')
+  const replace = await import('./projectReplace.js')
+  const result = await replace.applyReplacement(preview, selections, tabs, roots.value, layout.keep)
+  scheduleSession()
+  return result
+}
+function openSearch(mode, replace = false) {
   searchMode.value = mode
   sidebar.value = 'search'
-  nextTick(() => searchPanel.value?.focus())
+  nextTick(() => (replace ? searchPanel.value?.openReplace() : searchPanel.value?.focus()))
 }
 async function jumpMatch(hit) {
   const tab = await openPath(hit.path)
@@ -639,6 +652,7 @@ const menuItems = computed(() => ({
     ['撤销', 'Ctrl+Z', () => pane.value?.undo(), !active.value],
     ['重做', 'Ctrl+Shift+Z', () => pane.value?.redo(), !active.value],
     ['在工程中搜索…', 'Ctrl+Shift+F', () => openSearch('content')],
+    ['在工程中替换…', 'Ctrl+Shift+H', () => openSearch('content', true)],
     ['文件内查找', 'Ctrl+F', () => pane.value?.find(), !active.value],
     ['文件内替换', 'Ctrl+H', () => pane.value?.replace(), !active.value || active.value.readOnly],
   ],
@@ -711,7 +725,7 @@ function hotkey(event) {
   if (
     event.isComposing ||
     settings.value?.opened ||
-    document.querySelector('.tree-name-dialog[open], .match-preview[open]')
+    document.querySelector('.tree-name-dialog[open], .match-preview[open], .replace-preview[open]')
   )
     return
   if (switcher.value?.open) {
@@ -748,6 +762,7 @@ function hotkey(event) {
     if (key === 'p') action = () => openSearch('file')
     if (key === 'f' && event.shiftKey) action = () => openSearch('content')
     if (key === 'f' && !event.shiftKey && pane.value) action = () => pane.value?.find()
+    if (key === 'h' && event.shiftKey) action = () => openSearch('content', true)
     if (key === 'h' && !event.shiftKey && pane.value && !active.value?.readOnly)
       action = () => pane.value?.replace()
   }
@@ -758,8 +773,8 @@ function hotkey(event) {
   }
 }
 watch(
-  () => tabs.some((tab) => tab.dirty),
-  (value) => api.setDirty(value).catch(fail),
+  () => tabs.filter((tab) => tab.dirty).map((tab) => tab.path),
+  (paths) => api.setDirty(paths.length > 0, paths.filter(Boolean)).catch(fail),
   { flush: 'sync' },
 )
 watch(autoSave, (value) => localStorage.setItem('chert.autoSave', String(value)))
@@ -1082,6 +1097,8 @@ onBeforeUnmount(() => {
           v-model:filters-open="searchOptions.filtersOpen"
           :roots="roots"
           :documents="searchDocuments"
+          :prepare-replacement="prepareReplacement"
+          :apply-replacement="applyReplacement"
           @open-project="safe(() => changeRoot())"
           @open-file="(path) => safe(() => openPath(path))"
           @jump="(hit) => safe(() => jumpMatch(hit))"

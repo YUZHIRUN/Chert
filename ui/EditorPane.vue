@@ -289,13 +289,16 @@ function show(tab) {
     cached = { owner, revision: tab.fileRevision, state, language: null, apply: null }
     tab.editors.set(props.group.id, cached)
     if (!tab.state) {
-      tab.documentHistory = markRaw(
-        EditorState.create({
-          doc,
-          selection: state.selection,
-          extensions: [history(), EditorState.allowMultipleSelections.of(true)],
-        }),
-      )
+      tab.documentHistory =
+        tab.pendingHistory ??
+        markRaw(
+          EditorState.create({
+            doc,
+            selection: state.selection,
+            extensions: [history(), EditorState.allowMultipleSelections.of(true)],
+          }),
+        )
+      tab.pendingHistory = null
       tab.state = markRaw(state)
       tab.baseline =
         tab.baselineText == null ? markRaw(doc) : markRaw(Text.of(tab.baselineText.split('\n')))

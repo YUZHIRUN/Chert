@@ -148,7 +148,7 @@ fn copy_name(source: &Path, is_directory: bool, index: usize) -> Result<OsString
 }
 
 impl Workspace {
-    fn tree_target(&self, path: &Path, allow_root: bool) -> Result<PathBuf> {
+    pub(crate) fn tree_target(&self, path: &Path, allow_root: bool) -> Result<PathBuf> {
         let target = absolute(path)?;
         let root = self
             .containing_root(&target)

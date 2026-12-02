@@ -1,6 +1,7 @@
 mod content_matcher;
 mod definition;
 mod path_filters;
+mod replace;
 mod search;
 mod search_ignore;
 mod workspace_files;
@@ -60,6 +61,14 @@ struct Request {
     copy: bool,
     #[serde(default)]
     version: String,
+    #[serde(default)]
+    replacement: String,
+    #[serde(default)]
+    buffer: Option<String>,
+    #[serde(default)]
+    snapshot: String,
+    #[serde(default)]
+    sites: Vec<replace::Site>,
 }
 
 fn default_respect_ignore_files() -> bool {
@@ -111,6 +120,37 @@ fn version(bytes: &[u8]) -> String {
     let mut hasher = std::hash::DefaultHasher::new();
     bytes.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
+}
+
+fn persist_checked(
+    path: &Path,
+    previous: &[u8],
+    bytes: &[u8],
+    permissions: fs::Permissions,
+) -> Result<()> {
+    let mut temp = NamedTempFile::new_in(path.parent().ok_or("文件目录无效。")?)
+        .map_err(|error| error.to_string())?;
+    temp.write_all(bytes).map_err(|error| error.to_string())?;
+    temp.as_file()
+        .set_permissions(permissions)
+        .map_err(|error| error.to_string())?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    let current = fs::symlink_metadata(path)
+        .map_err(|error| format!("冲突：文件已删除或无法访问。{error}"))?;
+    if search_ignore::is_link(&current) || !current.is_file() {
+        return Err("冲突：文件类型已改变。".into());
+    }
+    if current.permissions().readonly() {
+        return Err("文件为只读。".into());
+    }
+    if read_bytes(path)? != previous {
+        return Err("冲突：文件已被其他程序修改。请保留当前编辑并另存为，或重新打开文件。".into());
+    }
+    temp.persist(path)
+        .map_err(|error| format!("保存失败。{error}"))?;
+    Ok(())
 }
 
 fn document(path: &Path, bytes: &[u8]) -> Result<Value> {
@@ -246,23 +286,12 @@ impl Workspace {
                 } else {
                     bytes.extend_from_slice(req.text.as_bytes());
                 }
-                let mut temp = NamedTempFile::new_in(path.parent().ok_or("文件目录无效。")?)
-                    .map_err(|e| e.to_string())?;
-                temp.write_all(&bytes).map_err(|e| e.to_string())?;
-                temp.as_file()
-                    .set_permissions(permissions)
-                    .map_err(|e| e.to_string())?;
-                temp.as_file().sync_all().map_err(|e| e.to_string())?;
-                if read_bytes(&path)? != *previous {
-                    return Err(
-                        "文件已被其他程序修改。请保留当前编辑并另存为，或重新打开文件。".into(),
-                    );
-                }
-                temp.persist(&path).map_err(|e| format!("保存失败。{e}"))?;
+                persist_checked(&path, previous, &bytes, permissions)?;
                 let saved = json!(version(&bytes));
                 self.opened.insert(path, bytes);
                 Ok(saved)
             }
+            "previewReplace" | "applyReplace" => self.replace_matches(req),
             "close" => {
                 self.opened.remove(&req.path);
                 Ok(Value::Null)

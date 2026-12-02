@@ -75,6 +75,13 @@ impl<'a> ContentMatcher<'a> {
         })
     }
 
+    pub(crate) fn line_regex(&self) -> Option<&Regex> {
+        match &self.engine {
+            Engine::Pattern(regex) if self.overlap.is_none() => Some(regex),
+            _ => None,
+        }
+    }
+
     pub(crate) fn skips_lines(&self, complete_lines: &str) -> bool {
         self.probe_lines
             && matches!(&self.engine, Engine::Pattern(regex) if !regex.is_match(complete_lines))

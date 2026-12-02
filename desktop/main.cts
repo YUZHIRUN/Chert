@@ -23,6 +23,7 @@ class WindowState {
   workspace: WindowWorkspace
   session: WindowSession
   dirty: boolean
+  dirtyPaths = new Set<string>()
   listening = false
   allowClose = false
   closing = false
@@ -37,6 +38,10 @@ class WindowState {
     this.workspace = new WindowWorkspace(win)
     this.session = new WindowSession(record)
     this.dirty = record.dirty
+    const saved = record.snapshot as { documents?: { path?: string; dirty?: boolean }[] } | null
+    for (const document of saved?.documents ?? []) {
+      if (document.dirty && document.path) this.dirtyPaths.add(fileKey(document.path))
+    }
   }
 }
 
@@ -212,19 +217,73 @@ handle('closeFile', (state, path: string) => state.workspace.closeFile(path))
 
 // Two windows can edit the same file. Serialize the backend's version check and replacement across workers.
 const saves = new Map<string, Promise<unknown>>()
-handle('save', async (state, path: string, text: string, version: string) => {
-  const key = process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
+function fileKey(path: string) {
+  return process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
+}
+async function withFileWrite(path: string, run: () => Promise<unknown>) {
+  const key = fileKey(path)
   const previous = saves.get(key) ?? Promise.resolve()
-  const save = previous
-    .catch(() => {})
-    .then(() => state.workspace.backend.request('save', { path, text, version }))
+  const save = previous.catch(() => {}).then(run)
   saves.set(key, save)
   try {
     return await save
   } finally {
     if (saves.get(key) === save) saves.delete(key)
   }
-})
+}
+handle('save', (state, path: string, text: string, version: string) =>
+  withFileWrite(path, () => state.workspace.backend.request('save', { path, text, version })),
+)
+type ReplaceRequest = ContentSearchOptions & {
+  path: string
+  text: string
+  replacement: string
+  sites: unknown[]
+  snapshot?: string
+  buffer?: string
+  version?: string
+}
+function replaceFile(
+  state: WindowState,
+  method: 'previewReplace' | 'applyReplace',
+  request: ReplaceRequest,
+) {
+  const {
+    path,
+    text,
+    replacement,
+    sites,
+    snapshot,
+    buffer,
+    version,
+    caseSensitive,
+    wholeWord,
+    regex,
+  } = request
+  if (!state.workspace.roots.some((root) => within(root, path)))
+    throw Error('冲突：文件已移出当前工作区。')
+  const key = fileKey(path)
+  if ([...windows.values()].some((other) => other !== state && other.dirtyPaths.has(key)))
+    throw Error('冲突：另一个窗口中有此文件的未保存编辑。')
+  return state.workspace.backend.request(method, {
+    path,
+    text,
+    replacement,
+    sites,
+    snapshot,
+    buffer,
+    version,
+    caseSensitive,
+    wholeWord,
+    regex,
+  })
+}
+handle('previewReplace', (state, request: ReplaceRequest) =>
+  replaceFile(state, 'previewReplace', request),
+)
+handle('applyReplace', (state, request: ReplaceRequest) =>
+  withFileWrite(request.path, () => replaceFile(state, 'applyReplace', request)),
+)
 handle('treeCreate', (state, path: string, text: string, directory: boolean) =>
   state.workspace.backend.request('treeCreate', { path, text, directory }),
 )
@@ -336,8 +395,9 @@ function confirmDiscard(win: BrowserWindow) {
 }
 
 handle('discard', (state) => confirmDiscard(state.win))
-handle('setDirty', (state, value: boolean) => {
+handle('setDirty', (state, value: boolean, paths: string[] = []) => {
   state.dirty = Boolean(value)
+  state.dirtyPaths = new Set(paths.map(fileKey))
 })
 handle('saveSession', (state, snapshot: unknown) =>
   state.session.save(snapshot, state.workspace.roots, state.workspace.opened, state.dirty),

@@ -47,6 +47,7 @@ dependencies = [
  "libc",
  "memchr",
  "regex",
+ "regex-automata",
  "serde",
  "serde_json",
  "tempfile",

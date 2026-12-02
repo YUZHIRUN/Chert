@@ -32,16 +32,21 @@ import {
   List,
   ListFilter,
   RefreshCw,
+  Replace,
+  FileDiff,
   Search,
   Square,
   X,
 } from '@lucide/vue'
+import ReplacePreview from './ReplacePreview.vue'
 import { workspacePathLabel } from './workspacePaths.js'
 import { searchResultTree, visibleSearchLeaves, searchPageRows } from './searchResultTree.js'
 
 const props = defineProps({
   roots: { type: Array, required: true },
   documents: { type: Array, required: true },
+  prepareReplacement: { type: Function, required: true },
+  applyReplacement: { type: Function, required: true },
 })
 const emit = defineEmits(['open-project', 'open-file', 'jump', 'error'])
 const mode = defineModel('mode', { required: true })
@@ -67,12 +72,83 @@ const api = window.chert
 const field = ref(null)
 const scroller = ref(null)
 const dialog = ref(null)
+const replaceDialog = ref(null)
+const replaceField = ref(null)
+const replacement = ref('')
+const replaceOpen = ref(false)
+const preparing = ref(false)
+const replaceError = ref('')
+let replacementRequest
+
+async function openReplace() {
+  mode.value = 'content'
+  replaceOpen.value = true
+  await nextTick()
+  if (query.value) replaceField.value?.focus()
+  else focus()
+}
+function toggleReplace() {
+  if (!replaceOpen.value) return openReplace()
+  replaceOpen.value = false
+  invalidateReplacement()
+  nextTick(focus)
+}
+function cancelPreparation() {
+  replacementRequest?.abort()
+  preparing.value = false
+  replaceError.value = ''
+}
+function invalidateReplacement() {
+  cancelPreparation()
+  replaceDialog.value?.invalidate()
+}
+async function prepare() {
+  if (!canPreview.value) return
+  const trigger = document.activeElement
+  const controller = new AbortController()
+  replacementRequest = controller
+  preparing.value = true
+  replaceError.value = ''
+  try {
+    const plan = await props.prepareReplacement({
+      signal: controller.signal,
+      query: query.value,
+      replacement: replacement.value,
+      caseSensitive: caseSensitive.value,
+      wholeWord: wholeWord.value,
+      regex: regex.value,
+      include: include.value.trim(),
+      exclude: exclude.value.trim(),
+      respectIgnoreFiles: respectIgnoreFiles.value,
+      files: [...groups.value].map(([path, matches]) => ({ path, matches })),
+    })
+    if (!controller.signal.aborted) await replaceDialog.value?.show(plan, limited.value, trigger)
+  } catch (error) {
+    if (!controller.signal.aborted)
+      replaceError.value = String(error?.message || error).replace(
+        /^Error invoking remote method '[^']+': (Error: )?/,
+        '',
+      )
+  } finally {
+    if (replacementRequest === controller) {
+      preparing.value = false
+      replacementRequest = undefined
+    }
+  }
+}
 const preview = shallowRef(null)
 const groups = shallowRef(new Map())
 const hitCount = ref(0)
 const paths = shallowRef([])
 const contentPaths = shallowRef([])
 const phase = ref('idle')
+const canPreview = computed(
+  () =>
+    mode.value === 'content' &&
+    phase.value === 'complete' &&
+    hitCount.value > 0 &&
+    !preparing.value,
+)
 const skipped = ref(0)
 const limited = ref(false)
 const selected = shallowRef(null)
@@ -245,6 +321,7 @@ function stop() {
   phase.value = 'stopped'
 }
 function start() {
+  cancelPreparation()
   cancel()
   const current = ++nextSearchToken
   token = current
@@ -344,22 +421,38 @@ watch(
     include,
     exclude,
     () => props.roots,
-    () => (mode.value === 'content' ? props.documents : null),
   ],
-  start,
+  () => {
+    invalidateReplacement()
+    start()
+  },
   { immediate: true },
 )
+watch(() => (mode.value === 'content' ? props.documents : null), start)
+watch(replacement, invalidateReplacement)
 onBeforeUnmount(() => {
+  invalidateReplacement()
   cancel()
   releaseBatches?.()
 })
-defineExpose({ focus })
+defineExpose({ focus, openReplace })
 </script>
 
 <template>
   <div class="side-head project-tools">
     <h2>工程搜索</h2>
     <div>
+      <button
+        v-if="mode === 'content'"
+        class="replace-toggle"
+        :aria-label="replaceOpen ? '收起工程替换' : '展开工程替换'"
+        :title="replaceOpen ? '收起工程替换' : '展开工程替换（Ctrl+Shift+H）'"
+        :aria-expanded="replaceOpen"
+        aria-controls="project-replace-input"
+        @click="toggleReplace"
+      >
+        <Replace :size="15" />
+      </button>
       <button v-if="phase === 'searching'" title="停止搜索" aria-label="停止搜索" @click="stop">
         <Square :size="14" />
       </button>
@@ -450,7 +543,32 @@ defineExpose({ focus })
         <ListFilter :size="15" />
       </button>
     </div>
+    <div v-if="mode === 'content' && replaceOpen" id="project-replace-input" class="replace-row">
+      <div class="filter">
+        <Replace :size="15" />
+        <input
+          ref="replaceField"
+          v-model="replacement"
+          aria-label="替换为"
+          placeholder="替换为"
+          :title="
+            regex ? '可用 $1 或 ${name} 引用捕获组；留空将删除命中内容' : '留空将删除命中内容'
+          "
+          @keydown.enter.prevent="prepare"
+        />
+      </div>
+      <button
+        class="preview-action"
+        aria-label="预览替换"
+        title="预览替换"
+        :disabled="!canPreview"
+        @click="prepare"
+      >
+        <FileDiff :size="14" />{{ preparing ? '生成中…' : '预览' }}
+      </button>
+    </div>
   </div>
+  <p v-if="replaceError" class="search-error" role="alert">{{ replaceError }}</p>
   <p v-if="errorField === 'query'" id="search-error" class="search-error" role="alert">
     {{ searchError }}
   </p>
@@ -667,6 +785,13 @@ defineExpose({ focus })
       </button>
     </div>
   </template>
+  <ReplacePreview
+    ref="replaceDialog"
+    :roots="roots"
+    :apply-replacement="applyReplacement"
+    @applied="start"
+    @restore-focus="replaceField?.focus()"
+  />
   <dialog ref="dialog" class="match-preview" aria-label="大文件匹配片段" @close="preview = null">
     <template v-if="preview">
       <header>
@@ -684,6 +809,7 @@ defineExpose({ focus })
 
 <style scoped>
 .project-tools {
+  container-type: inline-size;
   gap: 2px;
   padding-inline: 9px 5px;
 }
@@ -692,6 +818,14 @@ defineExpose({ focus })
 }
 .project-tools button {
   width: 25px;
+}
+.project-tools h2 {
+  white-space: nowrap;
+}
+@container (max-width: 185px) {
+  .project-tools button {
+    width: 21px;
+  }
 }
 .query-controls {
   container-type: inline-size;
@@ -707,6 +841,33 @@ defineExpose({ focus })
   margin: 0;
   flex: 1;
   min-width: 0;
+}
+.replace-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 10px 10px;
+}
+.replace-row .filter {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.preview-action {
+  height: 29px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--fine);
+  border-radius: 6px;
+  color: var(--accent-text);
+  background: var(--hover);
+  font-size: 12px;
+}
+.project-tools .replace-toggle[aria-expanded='true'] {
+  background: var(--selected);
+  color: var(--accent-text);
 }
 .match-options {
   display: flex;

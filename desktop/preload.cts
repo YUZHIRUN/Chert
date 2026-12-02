@@ -13,6 +13,8 @@ const methods = [
   'findFile',
   'findContent',
   'cancelSearch',
+  'previewReplace',
+  'applyReplace',
   'open',
   'save',
   'create',

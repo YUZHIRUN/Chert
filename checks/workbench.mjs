@@ -71,12 +71,6 @@ async function launch(name, ...paths) {
   page.setDefaultTimeout(12000)
   return { app, page, start }
 }
-async function finish(app) {
-  await app.evaluate(({ BrowserWindow }) => {
-    for (const win of BrowserWindow.getAllWindows()) win.destroy()
-  })
-  await app.close()
-}
 const welcome = await launch('welcome')
 try {
   await welcome.page.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
@@ -123,10 +117,10 @@ try {
   await welcome.page.locator('.tab-current').filter({ hasText: 'draft.c' }).waitFor()
   assert.equal(await readFile(created, 'utf8'), '开发验证')
 } catch (error) {
-  console.error(await welcome.page.locator('body').innerText(), errors)
+  console.error(await welcome.page.locator('body').innerText().catch(String), errors)
   throw error
 } finally {
-  await finish(welcome.app)
+  await welcome.app.close()
 }
 
 const restored = await launch('welcome', project)
@@ -155,7 +149,7 @@ try {
   assert.equal(await page.getByLabel('代码字号').inputValue(), '15')
   await page.keyboard.press('Escape')
 } finally {
-  await finish(restored.app)
+  await restored.app.close()
 }
 const { app, page, start } = await launch('editor', project, file)
 try {
@@ -300,11 +294,11 @@ try {
   await writeFile(join(screenshots, name), JSON.stringify(evidence, null, 2))
   console.log(JSON.stringify(evidence, null, 2))
 } catch (error) {
-  await page.screenshot({ path: join(screenshots, 'failed.png') })
-  console.error(await page.locator('body').innerText(), errors)
+  await page.screenshot({ path: join(screenshots, 'failed.png') }).catch(console.error)
+  console.error(await page.locator('body').innerText().catch(String), errors)
   throw error
 } finally {
-  await finish(app)
+  await app.close()
 }
 
 const filesProject = join(runDir, '文件操作')
@@ -368,7 +362,8 @@ try {
   await page.keyboard.press('Control+x')
   await row('dst').focus()
   await page.keyboard.press('Control+v')
-  await row('renamed.txt').waitFor()
+  await tree.getByTitle(join(targetFolder, 'renamed.txt'), { exact: true }).waitFor()
+  await tree.getByTitle(join(sourceFolder, 'renamed.txt'), { exact: true }).waitFor({ state: 'hidden' })
   await page.waitForFunction(() =>
     document.querySelector('.tab-current button').title.includes('dst'),
   )
@@ -426,20 +421,7 @@ try {
   await row('renamed.txt').click()
 
   await writeFile(join(sourceFolder, 'renamed.txt'), '源不覆盖\n')
-  await tree
-    .locator('.tree-row')
-    .filter({ hasText: /^renamed\.txt$/ })
-    .first()
-    .waitFor()
-  const sources = tree.getByRole('button', { name: 'renamed.txt', exact: true })
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll('.tree-row')].filter(
-        (row) => row.textContent.trim() === 'renamed.txt',
-      ).length === 2,
-  )
-  const toCut = sources.filter({ hasText: /^renamed\.txt$/ }).last()
-  await toCut.focus()
+  await tree.getByTitle(join(sourceFolder, 'renamed.txt'), { exact: true }).focus()
   await page.keyboard.press('Control+x')
   await row('dst').focus()
   await page.keyboard.press('Control+v')
@@ -468,24 +450,17 @@ try {
   await app.evaluate(({ dialog }) => {
     dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
   })
-  await tree
-    .locator('.tree-row')
-    .filter({ hasText: /^trash-me\.txt$/ })
-    .last()
-    .click({ button: 'right' })
+  const discarded = tree.getByTitle(join(filesProject, 'trash-me.txt'), { exact: true })
+  await discarded.click({ button: 'right' })
   await action('移至回收站…').click()
-  await page.waitForFunction(
-    () =>
-      [...document.querySelectorAll('.tree-row')].filter(
-        (row) => row.textContent.trim() === 'trash-me.txt',
-      ).length === 1,
-  )
+  await discarded.waitFor({ state: 'hidden' })
+  await tree.getByTitle(join(targetFolder, 'trash-me.txt'), { exact: true }).waitFor()
   await assert.rejects(readFile(join(filesProject, 'trash-me.txt')), { code: 'ENOENT' })
   assert.deepEqual(errors, [])
   console.log('R01 菜单、新建、重命名、未保存移动、同名保护、外部刷新、自动保存及系统回收站通过。')
 } catch (error) {
-  await fileCheck.page.screenshot({ path: join(screenshots, 'r01-failed.png') })
+  await fileCheck.page.screenshot({ path: join(screenshots, 'r01-failed.png') }).catch(console.error)
   throw error
 } finally {
-  await finish(fileCheck.app)
+  await fileCheck.app.close()
 }
