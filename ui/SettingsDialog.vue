@@ -7,6 +7,28 @@ const fontSize = defineModel('fontSize', { required: true })
 const lineNumbers = defineModel('lineNumbers', { required: true })
 const wrap = defineModel('wrap', { required: true })
 const autoSave = defineModel('autoSave', { required: true })
+const showWhitespace = defineModel('showWhitespace', { required: true })
+const showRuler = defineModel('showRuler', { required: true })
+const rulerColumn = defineModel('rulerColumn', { required: true })
+const vimMode = defineModel('vimMode', { required: true })
+const editorSwitches = [
+  { id: 'line-numbers', label: '显示行号', model: lineNumbers },
+  { id: 'auto-save', label: '自动保存', model: autoSave },
+  { id: 'wrap-lines', label: '长行自动折行', model: wrap },
+  { id: 'whitespace', label: '显示空白字符', model: showWhitespace },
+  { id: 'ruler', label: '显示列参考线', model: showRuler },
+  {
+    id: 'vim-mode',
+    label: 'Vim 模式',
+    model: vimMode,
+    hint: '按 i 开始输入，按 Esc 返回普通模式。',
+  },
+]
+function setColumn(event) {
+  const number = event.target.valueAsNumber
+  if (Number.isFinite(number)) rulerColumn.value = Math.max(1, Math.min(1000, Math.round(number)))
+  event.target.value = String(rulerColumn.value)
+}
 const panel = ref('appearance')
 const dialog = ref(null)
 const heading = ref(null)
@@ -180,42 +202,52 @@ defineExpose({ showModal, opened })
                   </button>
                 </div>
               </div>
-              <div class="setting-row">
-                <span id="line-numbers">显示行号</span
-                ><button
-                  class="switch"
-                  role="switch"
-                  aria-labelledby="line-numbers"
-                  :aria-checked="lineNumbers"
-                  @click="lineNumbers = !lineNumbers"
-                >
-                  <i />
-                </button>
-              </div>
-              <div class="setting-row">
-                <span id="auto-save">自动保存</span>
-                <button
-                  class="switch"
-                  role="switch"
-                  aria-labelledby="auto-save"
-                  :aria-checked="autoSave"
-                  @click="autoSave = !autoSave"
-                >
-                  <i />
-                </button>
-              </div>
-              <div class="setting-row">
-                <span id="wrap-lines">长行自动折行</span
-                ><button
-                  class="switch"
-                  role="switch"
-                  aria-labelledby="wrap-lines"
-                  :aria-checked="wrap"
-                  @click="wrap = !wrap"
-                >
-                  <i />
-                </button>
-              </div>
+              <template v-for="setting in editorSwitches" :key="setting.id">
+                <div class="setting-row">
+                  <div>
+                    <label :for="'switch-' + setting.id">{{ setting.label }}</label>
+                    <small v-if="setting.hint" :id="'hint-' + setting.id">{{ setting.hint }}</small>
+                  </div>
+                  <button
+                    :id="'switch-' + setting.id"
+                    class="switch"
+                    role="switch"
+                    :aria-label="setting.label"
+                    :aria-checked="setting.model.value"
+                    :aria-describedby="setting.hint ? 'hint-' + setting.id : undefined"
+                    @click="setting.model.value = !setting.model.value"
+                  >
+                    <i />
+                  </button>
+                </div>
+                <div v-if="setting.id === 'ruler' && showRuler" class="setting-row">
+                  <label for="chert-ruler-column">参考线列号</label>
+                  <div class="stepper column-stepper">
+                    <button
+                      aria-label="减小参考线列号"
+                      :disabled="rulerColumn <= 1"
+                      @click="rulerColumn--"
+                    >
+                      <Minus :size="14" />
+                    </button>
+                    <input
+                      id="chert-ruler-column"
+                      type="number"
+                      min="1"
+                      max="1000"
+                      :value="rulerColumn"
+                      @change="setColumn"
+                    />
+                    <button
+                      aria-label="增大参考线列号"
+                      :disabled="rulerColumn >= 1000"
+                      @click="rulerColumn++"
+                    >
+                      <Plus :size="14" />
+                    </button>
+                  </div>
+                </div>
+              </template>
             </div>
           </section>
         </div>

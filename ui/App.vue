@@ -16,7 +16,6 @@ import {
   Settings,
   FolderOpen,
   FilePlus2,
-  FileCode2,
   FileText,
   Folder,
   ChevronRight,
@@ -31,6 +30,9 @@ import {
   PanelsTopLeft,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
+import CommandPicker from './CommandPicker.vue'
+import EditorNavigation from './EditorNavigation.vue'
+import { editorCommands } from './editorCommandList.js'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
 import ProjectSearch from './ProjectSearch.vue'
@@ -50,6 +52,9 @@ const { groups: editorGroups, focused: focusedGroup, focusedId, byId } = layout
 const activeId = computed(() => focusedGroup.value.activeId)
 const editors = shallowReactive(new Map())
 const pane = computed(() => editors.get(focusedId.value))
+const navigation = new Map()
+const picker = ref(null)
+const pickerMode = ref('commands')
 const pos = computed(() => focusedGroup.value.position)
 const tabMenu = ref(null)
 const switcher = ref(null)
@@ -109,6 +114,13 @@ const currentTheme = computed(
 const themeTrigger = ref(null)
 const showLineNumbers = ref(localStorage.getItem('chert.lines') !== 'false')
 const wrapLines = ref(localStorage.getItem('chert.wrap') === 'true')
+const showWhitespace = ref(localStorage.getItem('chert.whitespace') === 'true')
+const showRuler = ref(localStorage.getItem('chert.ruler') === 'true')
+const storedColumn = Number(localStorage.getItem('chert.rulerColumn'))
+const rulerColumn = ref(
+  Number.isInteger(storedColumn) && storedColumn >= 1 && storedColumn <= 1000 ? storedColumn : 80,
+)
+const vimMode = ref(localStorage.getItem('chert.vim') === 'true')
 const lineInput = ref(''),
   lineError = ref(''),
   lineBar = ref(false)
@@ -133,7 +145,10 @@ const codeLanguages = {
   js: 'javascript',
   jsx: 'javascript',
   mjs: 'javascript',
+  cjs: 'javascript',
   ts: 'typescript',
+  cts: 'typescript',
+  mts: 'typescript',
   tsx: 'typescript',
   json: 'json',
   md: 'markdown',
@@ -637,6 +652,26 @@ function newFile() {
 function openFile() {
   return api.chooseFile().then(addFile)
 }
+async function openPicker(mode = 'commands') {
+  pickerMode.value = mode
+  await nextTick()
+  return picker.value.open()
+}
+const openCommands = () => openPicker('commands')
+const openSnippets = () => openPicker('snippets')
+const openOutline = () => navigation.get(focusedId.value)?.showOutline()
+function editorMenuRows(edits) {
+  return editorCommands
+    .filter((command) => Boolean(command.edits) === edits)
+    .map((command) => [
+      command.label,
+      command.shortcut,
+      () => pane.value?.runCommand(command.id),
+      !active.value ||
+        (command.edits && active.value.readOnly) ||
+        !pane.value?.canRunCommand(command.id),
+    ])
+}
 const menuItems = computed(() => ({
   文件: [
     ['新建文件', 'Ctrl+N', newFile],
@@ -655,8 +690,17 @@ const menuItems = computed(() => ({
     ['在工程中替换…', 'Ctrl+Shift+H', () => openSearch('content', true)],
     ['文件内查找', 'Ctrl+F', () => pane.value?.find(), !active.value],
     ['文件内替换', 'Ctrl+H', () => pane.value?.replace(), !active.value || active.value.readOnly],
+    ...editorMenuRows(true),
+    [
+      '插入代码片段…',
+      '',
+      openSnippets,
+      !active.value || active.value.readOnly || !pane.value?.listSnippets().length,
+    ],
   ],
+  选择: editorMenuRows(false),
   视图: [
+    ['命令面板…', 'Ctrl+Shift+P', openCommands],
     ['向右拆分编辑器', 'Ctrl+\\', splitEditor, !active.value],
     ['关闭编辑器组', '', () => closeGroup(), editorGroups.length === 1],
     [
@@ -675,10 +719,30 @@ const menuItems = computed(() => ({
     ],
   ],
   转到: [
+    ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value],
     ['跳转到行…', 'Ctrl+G', showLineBar, !active.value],
     ['跳转到定义', 'F12', definition, !active.value || !root.value],
   ],
 }))
+const pickerEntries = computed(() => {
+  if (pickerMode.value === 'snippets')
+    return (pane.value?.listSnippets() || []).map((snippet) => ({
+      ...snippet,
+      run: () => pane.value?.insertSnippet(snippet.id),
+    }))
+  return Object.entries(menuItems.value).flatMap(([category, items]) =>
+    items
+      .filter(([, , run]) => run !== openCommands)
+      .map(([label, shortcut, run, disabled]) => ({
+        id: category + '/' + label,
+        label,
+        shortcut,
+        run,
+        disabled,
+        category,
+      })),
+  )
+})
 function hoverMenu(event, label) {
   if (event.pointerType === 'mouse' && menu.value && menu.value !== '主题') menu.value = label
 }
@@ -724,8 +788,8 @@ function menuKey(event) {
 function hotkey(event) {
   if (
     event.isComposing ||
-    settings.value?.opened ||
-    document.querySelector('.tree-name-dialog[open], .match-preview[open], .replace-preview[open]')
+    event.keyCode === 229 ||
+    document.querySelector('dialog[open]:not(.tab-switcher)')
   )
     return
   if (switcher.value?.open) {
@@ -759,14 +823,16 @@ function hotkey(event) {
     if (key === 'w' && active.value) action = () => closeTab(active.value)
     if (key === 'g' && !event.shiftKey && active.value) action = showLineBar
     if (key === ',') action = showSettings
-    if (key === 'p') action = () => openSearch('file')
+    if (key === 'p') action = event.shiftKey ? openCommands : () => openSearch('file')
     if (key === 'f' && event.shiftKey) action = () => openSearch('content')
     if (key === 'f' && !event.shiftKey && pane.value) action = () => pane.value?.find()
     if (key === 'h' && event.shiftKey) action = () => openSearch('content', true)
     if (key === 'h' && !event.shiftKey && pane.value && !active.value?.readOnly)
       action = () => pane.value?.replace()
   }
-  if (key === 'f12') action = definition
+  if (key === 'f1' && !mod && !event.altKey && !event.shiftKey) action = openCommands
+  if (key === 'f12' && !event.altKey && !event.shiftKey && active.value)
+    action = mod ? openOutline : definition
   if (action) {
     event.preventDefault()
     safe(action)
@@ -814,6 +880,10 @@ watch(appearance, (value) => localStorage.setItem('chert.theme', value))
 watch(showLineNumbers, (value) => localStorage.setItem('chert.lines', String(value)))
 watch(wrapLines, (value) => localStorage.setItem('chert.wrap', String(value)))
 watch(fontSize, (value) => localStorage.setItem('chert.font', String(value)))
+watch(showWhitespace, (value) => localStorage.setItem('chert.whitespace', String(value)))
+watch(showRuler, (value) => localStorage.setItem('chert.ruler', String(value)))
+watch(rulerColumn, (value) => localStorage.setItem('chert.rulerColumn', String(value)))
+watch(vimMode, (value) => localStorage.setItem('chert.vim', String(value)))
 watch(dark, (value) => (document.documentElement.dataset.theme = value ? 'dark' : 'light'), {
   immediate: true,
 })
@@ -1141,14 +1211,24 @@ onBeforeUnmount(() => {
               @close="(tab) => safe(() => closeTab(tab, group))"
               @split="splitEditor"
             />
-            <template v-if="byId(group.activeId)"
-              ><div class="crumb">
-                <FileCode2 :size="13" /><span>{{
-                  byId(group.activeId).path
-                    ? workspacePathLabel(byId(group.activeId).path, roots)
-                    : byId(group.activeId).name
-                }}</span>
-              </div>
+            <template v-if="byId(group.activeId)">
+              <EditorNavigation
+                :ref="(el) => (el ? navigation.set(group.id, el) : navigation.delete(group.id))"
+                :tab="byId(group.activeId)"
+                :roots="roots"
+                @open="
+                  (path) => {
+                    focusGroup(group)
+                    safe(() => openPath(path))
+                  }
+                "
+                @jump="
+                  ({ line, column }) => {
+                    focusGroup(group)
+                    place(byId(group.activeId), line, column)
+                  }
+                "
+              />
               <form
                 v-if="lineBar && group.id === focusedId"
                 class="goto-bar"
@@ -1181,6 +1261,16 @@ onBeforeUnmount(() => {
                 :focused="focusedId === group.id"
                 :line-numbers="showLineNumbers"
                 :wrap="wrapLines"
+                :show-whitespace="showWhitespace"
+                :show-ruler="showRuler"
+                :ruler-column="rulerColumn"
+                :vim-mode="vimMode"
+                @vim-save="(tab) => safe(() => save(false, tab))"
+                @vim-status="
+                  (mode) => {
+                    group.vimStatus = mode
+                  }
+                "
                 :tab="byId(group.activeId)"
                 :dark="dark"
                 @position="group.position = $event"
@@ -1254,6 +1344,9 @@ onBeforeUnmount(() => {
         }}</span
       >
       <div class="spacer"></div>
+      <span v-if="active && vimMode && focusedGroup.vimStatus"
+        >Vim · {{ focusedGroup.vimStatus }}</span
+      >
       <template v-if="active"
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
         ><span>{{ active.eol }}</span
@@ -1316,6 +1409,14 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </dialog>
+    <CommandPicker
+      ref="picker"
+      :title="pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
+      :search-label="pickerMode === 'snippets' ? '搜索代码片段' : '搜索命令'"
+      :entries="pickerEntries"
+      @choose="(entry) => safe(entry.run)"
+      @return-focus="pane?.focus()"
+    />
     <SettingsDialog
       ref="settings"
       v-model:appearance="appearance"
@@ -1323,6 +1424,10 @@ onBeforeUnmount(() => {
       v-model:line-numbers="showLineNumbers"
       v-model:wrap="wrapLines"
       v-model:auto-save="autoSave"
+      v-model:show-whitespace="showWhitespace"
+      v-model:show-ruler="showRuler"
+      v-model:ruler-column="rulerColumn"
+      v-model:vim-mode="vimMode"
     />
   </div>
 </template>

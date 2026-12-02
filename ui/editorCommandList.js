@@ -1,0 +1,37 @@
+export const editorCommands = [
+  { id: 'cursorAbove', label: '向上添加光标', shortcut: 'Ctrl+Alt+↑', key: 'Mod-Alt-ArrowUp' },
+  { id: 'cursorBelow', label: '向下添加光标', shortcut: 'Ctrl+Alt+↓', key: 'Mod-Alt-ArrowDown' },
+  { id: 'selectNext', label: '选中下一个相同文本', shortcut: 'Ctrl+D', key: 'Mod-d' },
+  { id: 'skipOccurrence', label: '跳过当前匹配', shortcut: 'Ctrl+K Ctrl+D', key: 'Mod-k Mod-d' },
+  {
+    id: 'selectAllOccurrences',
+    label: '选中所有相同文本',
+    shortcut: 'Ctrl+Shift+L',
+    key: 'Mod-Shift-l',
+  },
+  { id: 'moveLineUp', label: '上移行', shortcut: 'Alt+↑', key: 'Alt-ArrowUp', edits: true },
+  { id: 'moveLineDown', label: '下移行', shortcut: 'Alt+↓', key: 'Alt-ArrowDown', edits: true },
+  {
+    id: 'copyLineUp',
+    label: '向上复制行',
+    shortcut: 'Shift+Alt+↑',
+    key: 'Shift-Alt-ArrowUp',
+    edits: true,
+  },
+  {
+    id: 'copyLineDown',
+    label: '向下复制行',
+    shortcut: 'Shift+Alt+↓',
+    key: 'Shift-Alt-ArrowDown',
+    edits: true,
+  },
+  { id: 'deleteLine', label: '删除行', shortcut: 'Ctrl+Shift+K', key: 'Mod-Shift-k', edits: true },
+  { id: 'lineComment', label: '切换行注释', shortcut: 'Ctrl+/', key: 'Mod-/', edits: true },
+  {
+    id: 'blockComment',
+    label: '切换块注释',
+    shortcut: 'Shift+Alt+A',
+    key: 'Alt-Shift-a',
+    edits: true,
+  },
+]

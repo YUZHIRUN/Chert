@@ -179,6 +179,10 @@
   appearance: textfield;
   background: transparent;
 }
+.column-stepper input {
+  width: 4ch;
+  text-align: center;
+}
 .stepper input::-webkit-inner-spin-button {
   appearance: none;
 }

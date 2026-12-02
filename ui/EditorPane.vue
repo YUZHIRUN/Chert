@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref, watch, markRaw } from 'vue'
+import { onMounted, onBeforeUnmount, ref, shallowRef, watch, markRaw } from 'vue'
 import {
   EditorSelection,
   EditorState,
@@ -36,6 +36,16 @@ import {
 } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { fileSearch, openReplacePanel } from './FileFind'
+import { javascriptDialect } from './javascriptDialect.js'
+import {
+  canRun,
+  runEditingCommand,
+  editingKeys,
+  editingGuides,
+  commentFallback,
+  snippetsFor,
+  applySnippet,
+} from './editorEditing.js'
 
 const props = defineProps({
   tab: Object,
@@ -44,13 +54,68 @@ const props = defineProps({
   dark: Boolean,
   lineNumbers: Boolean,
   wrap: Boolean,
+  vimMode: Boolean,
+  showWhitespace: Boolean,
+  showRuler: Boolean,
+  rulerColumn: { type: Number, default: 80 },
 })
-const emit = defineEmits(['position', 'changed', 'view-change', 'error'])
+const emit = defineEmits(['position', 'changed', 'view-change', 'error', 'vim-status', 'vim-save'])
 const host = ref(null)
 const language = new Compartment(),
   appearance = new Compartment(),
-  display = new Compartment()
+  display = new Compartment(),
+  vimBindings = new Compartment()
+const noVim = []
+const vimState = ref('')
+let vimLoading, vimExtension
+function reportVim(mode) {
+  vimState.value = mode
+  const labels = { normal: '普通', insert: '插入', visual: '可视', replace: '替换' }
+  emit('vim-status', labels[mode.split(' ')[0]] || (mode ? '普通' : ''))
+}
+async function syncVim() {
+  if (!view || !slot) return
+  if (props.vimMode && !vimExtension) {
+    try {
+      vimLoading ??= import('./vimEditing.js')
+      const { vimEditing } = await vimLoading
+      if (!view || !props.vimMode) return
+      vimExtension ??= vimEditing({
+        undo: () => runHistory(undo),
+        redo: () => runHistory(redo),
+        save: () => emit('vim-save', current),
+        mode: reportVim,
+      })
+    } catch (error) {
+      vimLoading = null
+      emit('error', '加载 Vim 按键失败。' + error.message)
+      return
+    }
+  }
+  const configuration = props.vimMode ? vimExtension : noVim
+  if (vimBindings.get(view.state) !== configuration)
+    view.dispatch({ effects: vimBindings.reconfigure(configuration) })
+  if (!props.vimMode) reportVim('')
+}
+const commandContext = shallowRef(null)
 let view, current, slot
+function updateCommandContext() {
+  if (!view || !current) return
+  const lineComment = canRun(view, 'lineComment')
+  const blockComment = canRun(view, 'blockComment')
+  const previous = commandContext.value
+  if (
+    previous?.tab !== current ||
+    previous.lineComment !== lineComment ||
+    previous.blockComment !== blockComment
+  )
+    commandContext.value = { tab: current, lineComment, blockComment }
+}
+function commandAvailable(id) {
+  const context = commandContext.value
+  if (!context || context.tab !== props.tab) return false
+  return id === 'lineComment' || id === 'blockComment' ? context[id] : canRun(view, id)
+}
 const owner = Symbol('editor')
 let restoringScroll = false
 let restoreTarget
@@ -119,7 +184,13 @@ const documentHistoryKeys = historyKeymap
 const historyEvents = Prec.highest(
   EditorView.domEventHandlers({
     keydown(event) {
-      if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return false
+      if (
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.altKey ||
+        !(event.ctrlKey || event.metaKey)
+      )
+        return false
       const letter = event.key.toLowerCase()
       if (letter !== 'z' && (letter !== 'y' || event.shiftKey)) return false
       runHistory(letter === 'y' || event.shiftKey ? redo : undo)
@@ -132,16 +203,25 @@ const historyEvents = Prec.highest(
     },
   }),
 )
+function javascriptLanguage(tab) {
+  return import('@codemirror/lang-javascript').then((module) =>
+    module.javascript(javascriptDialect(tab.language, tab.path)),
+  )
+}
+function languageKey(tab) {
+  if (tab.language === 'text') return 'text:' + (tab.path || tab.name)
+  if (tab.language === 'javascript' || tab.language === 'typescript') {
+    return tab.language + (javascriptDialect(tab.language, tab.path).jsx ? ':jsx' : '')
+  }
+  return tab.language
+}
 const langs = {
   c: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
   cpp: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
   rust: () => import('@codemirror/lang-rust').then((m) => m.rust()),
   json: () => import('@codemirror/lang-json').then((m) => m.json()),
-  javascript: () => import('@codemirror/lang-javascript').then((m) => m.javascript({ jsx: true })),
-  typescript: () =>
-    import('@codemirror/lang-javascript').then((m) =>
-      m.javascript({ typescript: true, jsx: true }),
-    ),
+  javascript: javascriptLanguage,
+  typescript: javascriptLanguage,
   markdown: () => import('@codemirror/lang-markdown').then((m) => m.markdown()),
 }
 const ink = HighlightStyle.define([
@@ -194,7 +274,11 @@ function theme() {
   return EditorView.theme({}, { dark: props.dark })
 }
 function editorDisplay() {
-  return [props.lineNumbers ? lineNumbers() : [], props.wrap ? EditorView.lineWrapping : []]
+  return [
+    props.lineNumbers ? lineNumbers() : [],
+    props.wrap ? EditorView.lineWrapping : [],
+    editingGuides(props.showWhitespace, props.showRuler, props.rulerColumn),
+  ]
 }
 function rememberScroll() {
   if (!current || !view || restoringScroll || !props.group.ids.includes(current.id)) return
@@ -248,6 +332,11 @@ function dispatchTransactions(transactions, editor) {
     }
     emit('changed', current)
   }
+  if (
+    changes.length ||
+    transactions.some((transaction) => transaction.selection || transaction.reconfigured)
+  )
+    updateCommandContext()
   if (changes.length || transactions.some((transaction) => transaction.selection)) report()
 }
 function show(tab) {
@@ -268,6 +357,8 @@ function show(tab) {
         foldControls,
         fileSearch,
         historyEvents,
+        vimBindings.of(props.vimMode && vimExtension ? vimExtension : noVim),
+        editingKeys,
         restoreViewport,
         EditorState.allowMultipleSelections.of(true),
         drawSelection(),
@@ -280,6 +371,7 @@ function show(tab) {
         language.of([]),
         appearance.of(theme()),
         EditorState.readOnly.of(tab.readOnly),
+        tab.readOnly ? EditorState.changeFilter.of(() => false) : [],
         EditorView.editable.of(!tab.readOnly),
         EditorState.phrases.of(phrases),
         EditorView.contentAttributes.of({ 'aria-label': '代码编辑区', spellcheck: 'false' }),
@@ -336,22 +428,26 @@ function show(tab) {
     })
   }
   loadLanguage()
+  syncVim()
+  updateCommandContext()
   report()
   if (props.focused) view.focus()
 }
 function loadLanguage() {
   const tab = current
-  if (!slot || !tab || slot.language === tab.language) return
+  if (!slot || !tab) return
+  const key = languageKey(tab)
+  if (slot.language === key) return
   const name = tab.language
   const entry = slot
   const loader = langs[name]
   const apply = (extension) => {
-    if (current !== tab || slot !== entry || tab.language !== name) return
-    view.dispatch({ effects: language.reconfigure(extension) })
-    entry.language = name
+    if (current !== tab || slot !== entry || languageKey(tab) !== key) return
+    view.dispatch({ effects: language.reconfigure([extension, commentFallback(tab)]) })
+    entry.language = key
   }
   if (loader)
-    loader()
+    loader(tab)
       .then(apply)
       .catch((error) => emit('error', '加载语法着色失败。' + error.message))
   else apply([])
@@ -419,9 +515,16 @@ watch(
   (tab) => show(tab),
   { flush: 'post' },
 )
-watch(() => props.tab?.language, loadLanguage)
+watch([() => props.tab?.language, () => props.tab?.path], loadLanguage)
 watch(
-  () => [props.dark, props.lineNumbers, props.wrap],
+  () => [
+    props.dark,
+    props.lineNumbers,
+    props.wrap,
+    props.showWhitespace,
+    props.showRuler,
+    props.rulerColumn,
+  ],
   () => {
     if (view)
       view.dispatch({
@@ -429,6 +532,7 @@ watch(
       })
   },
 )
+watch(() => props.vimMode, syncVim)
 onBeforeUnmount(() => {
   rememberScroll()
   if (slot) slot.apply = null
@@ -440,10 +544,34 @@ onBeforeUnmount(() => {
 defineExpose({
   focus: () => view?.focus(),
   jump,
+  canRunCommand: commandAvailable,
+  runCommand(id) {
+    view?.focus()
+    return view ? runEditingCommand(view, id) : false
+  },
+  listSnippets: () =>
+    snippetsFor(props.tab).map(({ id, label, detail }) => ({ id, label, detail })),
+  insertSnippet: (id) => applySnippet(view, current, id),
   find: () => view && openSearchPanel(view),
   replace: () => view && openReplacePanel(view),
   undo: () => runHistory(undo),
   redo: () => runHistory(redo),
 })
 </script>
-<template><div ref="host" class="code-host" /></template>
+<template><div ref="host" class="code-host" :data-vim-mode="vimState || undefined" /></template>
+
+<style scoped>
+.code-host :deep(.cm-content.cm-chert-ruler) {
+  background-image: linear-gradient(var(--line), var(--line));
+  background-repeat: no-repeat;
+  background-position: var(--chert-ruler-x) top;
+  background-size: 1px 100%;
+}
+.code-host :deep(.cm-snippetField) {
+  background-color: var(--selected);
+  border-radius: 2px;
+}
+.code-host :deep(.cm-highlightSpace) {
+  background-image: radial-gradient(circle at 50% 55%, var(--muted) 0.7px, transparent 1px);
+}
+</style>

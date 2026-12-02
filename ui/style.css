@@ -242,6 +242,10 @@ button:where(:not(.switch)):hover:not(:disabled),
   border-radius: 9px;
   z-index: 10;
 }
+.menus .menu-list {
+  max-height: calc(100dvh - 68px);
+  overflow-y: auto;
+}
 .menu-list button {
   min-height: 32px;
   display: flex;
