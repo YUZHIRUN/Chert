@@ -35,7 +35,6 @@ function launch() {
   child.stdin.on('error', rejectAll)
   child.once('close', () => {
     rejectAll(new Error('文件服务已退出，请重新打开工作台。'))
-    if (current?.child === child) current = undefined
   })
   const output = createInterface({ input: child.stdout })
   output.on('line', (line) => {
@@ -52,23 +51,29 @@ function launch() {
   })
   return { child, pending }
 }
-let current: ReturnType<typeof launch> | undefined
-let serial = 0
-export function request(method: string, data: Record<string, unknown> = {}): Promise<unknown> {
-  const service = (current ??= launch())
-  const id = ++serial
-  return new Promise((resolve, reject) => {
-    service.pending.set(id, { resolve, reject })
-    service.child.stdin.write(JSON.stringify({ ...data, method, id }) + '\n', (error) => {
-      if (error) {
-        service.pending.delete(id)
-        reject(error)
-      }
+export class Backend {
+  private current?: ReturnType<typeof launch>
+  private serial = 0
+  private closed = false
+
+  request(method: string, data: Record<string, unknown> = {}): Promise<unknown> {
+    if (this.closed) return Promise.reject(new Error('窗口已关闭。'))
+    if (!this.current) this.current = launch()
+    const service = this.current
+    const id = ++this.serial
+    return new Promise((resolve, reject) => {
+      service.pending.set(id, { resolve, reject })
+      service.child.stdin.write(JSON.stringify({ ...data, method, id }) + '\n', (error) => {
+        if (error) {
+          service.pending.delete(id)
+          reject(error)
+        }
+      })
     })
-  })
-}
-export function shutdown() {
-  const previous = current
-  current = undefined
-  previous?.child.stdin.end()
+  }
+
+  shutdown() {
+    this.closed = true
+    this.current?.child.stdin.end()
+  }
 }

@@ -2,6 +2,11 @@ import { contextBridge, ipcRenderer } from 'electron'
 const methods = [
   'initial',
   'chooseRoot',
+  'addRoot',
+  'removeRoot',
+  'newWindow',
+  'saveSession',
+  'restoreFile',
   'recent',
   'chooseFile',
   'list',
@@ -34,6 +39,23 @@ const bridge = Object.fromEntries(
 )
 contextBridge.exposeInMainWorld('chert', {
   ...bridge,
+  onSessionFlush(listener: () => Promise<void>) {
+    if (typeof listener !== 'function') throw new TypeError('需要会话保存函数。')
+    const onFlush = async (_event: Electron.IpcRendererEvent, token: number) => {
+      try {
+        await listener()
+        ipcRenderer.send('chert:sessionFlushed', token, null)
+      } catch (error) {
+        ipcRenderer.send('chert:sessionFlushed', token, String(error))
+      }
+    }
+    ipcRenderer.on('chert:flushSession', onFlush)
+    ipcRenderer.send('chert:sessionListener', true)
+    return () => {
+      ipcRenderer.removeListener('chert:flushSession', onFlush)
+      ipcRenderer.send('chert:sessionListener', false)
+    }
+  },
   onFileChanges(listener: (change: unknown) => void) {
     if (typeof listener !== 'function') throw new TypeError('需要文件变化处理函数。')
     const onChange = (_event: Electron.IpcRendererEvent, change: unknown) => listener(change)

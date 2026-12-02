@@ -70,7 +70,11 @@ impl Search<'_> {
     }
 }
 
-pub(crate) fn find(root: PathBuf, request: &Request, generation: &AtomicU64) -> Result<Value> {
+pub(crate) fn find(
+    roots: Vec<PathBuf>,
+    request: &Request,
+    generation: &AtomicU64,
+) -> Result<Value> {
     let contents = request.method == "findContent";
     let query = request.text.to_lowercase();
     let mut search = Search {
@@ -80,14 +84,16 @@ pub(crate) fn find(root: PathBuf, request: &Request, generation: &AtomicU64) -> 
         skipped: 0,
         truncated: false,
     };
-    let mut directories = VecDeque::from([root.clone()]);
+    let mut directories = VecDeque::from(roots.clone());
     while let Some(directory) = directories.pop_front() {
         if !search.current() || search.truncated || request.text.is_empty() {
             break;
         }
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
-            Err(error) if directory == root => return Err(format!("无法读取工程目录。{error}")),
+            Err(error) if roots.contains(&directory) => {
+                return Err(format!("无法读取工程目录。{error}"));
+            }
             Err(_) => {
                 search.skipped += 1;
                 continue;
@@ -119,10 +125,12 @@ pub(crate) fn find(root: PathBuf, request: &Request, generation: &AtomicU64) -> 
             let path = entry.path();
             let name = entry.file_name();
             if kind.is_dir() {
-                if !matches!(
-                    name.to_str(),
-                    Some(".git" | "node_modules" | "target" | "dist" | "dist-shell")
-                ) {
+                if !roots.contains(&path)
+                    && !matches!(
+                        name.to_str(),
+                        Some(".git" | "node_modules" | "target" | "dist" | "dist-shell")
+                    )
+                {
                     directories.push_back(path);
                 }
             } else if kind.is_file() {

@@ -150,11 +150,19 @@ fn copy_name(source: &Path, is_directory: bool, index: usize) -> Result<OsString
 impl Workspace {
     fn tree_target(&self, path: &Path, allow_root: bool) -> Result<PathBuf> {
         let target = absolute(path)?;
-        if !self.in_root(&target) || (!allow_root && self.root.as_ref() == Some(&target)) {
+        let root = self
+            .containing_root(&target)
+            .ok_or("只能操作工程内的文件。")?;
+        if !allow_root
+            && self
+                .roots
+                .iter()
+                .any(|workspace_root| workspace_root.starts_with(&target))
+        {
             return Err("只能操作工程内的文件，项目根目录受保护。".into());
         }
         if target
-            .strip_prefix(self.root.as_ref().ok_or("请先打开工程。")?)
+            .strip_prefix(root)
             .map_err(|error| error.to_string())?
             .components()
             .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))

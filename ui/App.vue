@@ -32,9 +32,11 @@ import {
 import SettingsDialog from './SettingsDialog.vue'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
+import { workspacePathLabel } from './workspacePaths.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const api = window.chert
-const root = ref(''),
+const roots = ref([])
+const root = computed(() => roots.value[0] || ''),
   recent = ref([]),
   tabs = shallowReactive([]),
   activeId = ref(''),
@@ -252,12 +254,23 @@ async function changeRoot(path) {
   const result = path ? await api.recent(path) : await api.chooseRoot()
   if (result) {
     if (root.value !== result) fileClipboard.value = null
-    root.value = result
+    roots.value = [result]
     recent.value = [result, ...recent.value.filter((v) => v !== result)].slice(0, 8)
     sidebar.value = 'files'
     textQuery.value = ''
     fileQuery.value = ''
   }
+}
+async function addRoot() {
+  if (treeMutation.value) throw Error('请等待当前文件操作完成。')
+  const path = await api.addRoot()
+  if (path && !roots.value.includes(path)) roots.value = [...roots.value, path]
+  if (path) sidebar.value = 'files'
+}
+async function removeRoot(path) {
+  if (treeMutation.value) throw Error('请等待当前文件操作完成。')
+  roots.value = await api.removeRoot(path)
+  fileClipboard.value = null
 }
 async function closeTab(tab) {
   if (tab.saving) return
@@ -438,7 +451,7 @@ async function definition() {
   finding.value = true
   const source = tab.id
   const sourceTabs = tabs.filter(
-    (tab) => ['c', 'cpp'].includes(tab.language) && inProject(tab.path, root.value),
+    (tab) => ['c', 'cpp'].includes(tab.language) && roots.value.some((folder) => inProject(tab.path, folder)),
   )
   const documents = Object.fromEntries(
     sourceTabs.filter((t) => t.dirty).map((t) => [t.path, textOf(t)]),
@@ -494,8 +507,10 @@ function openFile() {
 const menuItems = computed(() => ({
   文件: [
     ['新建文件', 'Ctrl+N', newFile],
+    ['新建窗口', 'Ctrl+Shift+N', () => api.newWindow()],
     ['打开文件…', 'Ctrl+O', openFile],
     ['打开工程…', 'Ctrl+Shift+O', () => changeRoot()],
+    ['将文件夹添加到工作区…', '', addRoot],
     ['保存', 'Ctrl+S', () => save(), !active.value || active.value.readOnly],
     ['另存为新文件…', 'Ctrl+Shift+S', () => save(true), !active.value],
     ['关闭标签', 'Ctrl+W', () => closeTab(active.value), !active.value],
@@ -578,7 +593,7 @@ function hotkey(event) {
     mod = event.ctrlKey || event.metaKey
   let action
   if (mod && !event.altKey) {
-    if (key === 'n') action = newFile
+    if (key === 'n') action = event.shiftKey ? () => api.newWindow() : newFile
     if (key === 'o') action = event.shiftKey ? () => changeRoot() : openFile
     if (key === 's') action = () => save(event.shiftKey)
     if (key === 'w' && active.value) action = () => closeTab(active.value)
@@ -596,14 +611,14 @@ function hotkey(event) {
     safe(action)
   }
 }
-watch([activeQuery, root, searchMode, sidebar], ([value, folder, mode, side]) => {
+watch([activeQuery, roots, searchMode, sidebar], ([value, folders, mode, side]) => {
   const generation = ++searchGeneration
   clearTimeout(timer)
   matches.value = []
   searchInfo.value = ''
   if (searching.value) api.cancelSearch().catch(fail)
   searching.value = false
-  if (!value || !folder || side !== 'search') return
+  if (!value || !folders.length || side !== 'search') return
   searching.value = true
   timer = setTimeout(async () => {
     try {
@@ -613,7 +628,7 @@ watch([activeQuery, root, searchMode, sidebar], ([value, folder, mode, side]) =>
       } else {
         const documents = Object.fromEntries(
           tabs
-            .filter((tab) => tab.dirty && inProject(tab.path, folder))
+            .filter((tab) => tab.dirty && folders.some((folder) => inProject(tab.path, folder)))
             .map((tab) => [tab.path, textOf(tab)]),
         )
         const result = await api.findContent(value, documents)
@@ -690,7 +705,8 @@ onMounted(async () => {
   media.addEventListener('change', systemChange)
   try {
     const initial = await api.initial()
-    root.value = initial.root || ''
+    roots.value = initial.roots || (initial.root ? [initial.root] : [])
+    if (initial.warnings?.length) message.value = initial.warnings.join('。')
     recent.value = initial.recent
     if (initial.file) addFile(initial.file)
   } catch (e) {
@@ -741,8 +757,8 @@ onBeforeUnmount(() => {
         </div>
       </nav>
       <div class="drag" @dblclick="api.maximize()"></div>
-      <span v-if="root" class="project-chip" :title="root"
-        ><Folder :size="12" />{{ fileName(root) }}</span
+      <span v-if="root" class="project-chip" :title="roots.join('\n')"
+        ><Folder :size="12" />{{ roots.length > 1 ? roots.length + ' 个文件夹' : fileName(root) }}</span
       >
       <div class="theme-control">
         <button
@@ -811,7 +827,8 @@ onBeforeUnmount(() => {
       <aside v-if="(root && sidebar === 'files') || sidebar === 'search'" class="side">
         <FileTree
           v-if="sidebar === 'files'"
-          :path="root"
+          :roots="roots"
+          @remove-root="(path) => safe(() => removeRoot(path))"
           :revision="treeRevision"
           :perform="fileOperation"
           v-model:file-clipboard="fileClipboard"
@@ -859,7 +876,7 @@ onBeforeUnmount(() => {
             <div v-if="searchMode === 'content'" class="match-list" aria-label="匹配行">
               <section v-for="[path, hits] in groups" :key="path">
                 <h3 :title="path">
-                  <FileText :size="14" /><span>{{ path.slice(root.length + 1) }}</span
+                  <FileText :size="14" /><span>{{ workspacePathLabel(path, roots) }}</span
                   ><small>{{ hits.length }}</small>
                 </h3>
                 <button
@@ -888,7 +905,7 @@ onBeforeUnmount(() => {
                 @click="safe(() => openPath(file))"
               >
                 <FileText :size="15" /><span
-                  >{{ fileName(file) }}<small>{{ file.slice(root.length + 1) }}</small></span
+                  >{{ fileName(file) }}<small>{{ workspacePathLabel(file, roots) }}</small></span
                 >
               </button>
             </template>
@@ -932,9 +949,7 @@ onBeforeUnmount(() => {
         <template v-if="active"
           ><div class="crumb">
             <FileCode2 :size="13" /><span>{{
-              inProject(active.path, root)
-                ? active.path.slice(root.length + 1)
-                : active.path || active.name
+              active.path ? workspacePathLabel(active.path, roots) : active.name
             }}</span>
           </div>
           <form

@@ -42,7 +42,7 @@ struct Request {
 
 #[derive(Default)]
 struct Workspace {
-    root: Option<PathBuf>,
+    roots: Vec<PathBuf>,
     opened: HashMap<PathBuf, Vec<u8>>,
 }
 
@@ -105,20 +105,39 @@ fn document(path: &Path, bytes: &[u8]) -> Result<Value> {
 }
 
 impl Workspace {
+    fn containing_root(&self, path: &Path) -> Option<&PathBuf> {
+        self.roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count())
+    }
     fn in_root(&self, path: &Path) -> bool {
-        self.root
-            .as_ref()
-            .is_some_and(|root| path.starts_with(root))
+        self.containing_root(path).is_some()
     }
     fn execute(&mut self, req: Request) -> Result<Value> {
         match req.method.as_str() {
-            "root" => {
+            "root" | "addRoot" => {
                 let root = absolute(&req.path)?;
+                if root
+                    .components()
+                    .any(|component| component.as_os_str().eq_ignore_ascii_case(".git"))
+                {
+                    return Err("版本库元数据目录受保护。".into());
+                }
                 if !root.is_dir() {
                     return Err("所选路径不是文件夹。".into());
                 }
-                self.root = Some(root.clone());
+                if req.method == "root" {
+                    self.roots.clear();
+                }
+                if !self.roots.contains(&root) {
+                    self.roots.push(root.clone());
+                }
                 Ok(json!(root))
+            }
+            "removeRoot" => {
+                self.roots.retain(|root| root != &req.path);
+                Ok(json!(self.roots))
             }
             "list" => {
                 let dir = absolute(&req.path)?;
@@ -262,17 +281,21 @@ fn main() -> io::Result<()> {
             }
         };
         let id = request.id;
-        if request.method == "root" || request.method == "cancelSearch" {
+        if matches!(
+            request.method.as_str(),
+            "root" | "addRoot" | "removeRoot" | "cancelSearch"
+        ) {
             search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
         }
         if request.method == "cancelSearch" {
             reply(id, Ok(Value::Null))?;
         } else if matches!(request.method.as_str(), "findFile" | "findContent") {
-            if let Some(root) = workspace.root.clone() {
+            if !workspace.roots.is_empty() {
+                let roots = workspace.roots.clone();
                 search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
                 let generation = search_generation.clone();
                 std::thread::spawn(move || {
-                    if let Err(error) = reply(id, search::find(root, &request, &generation)) {
+                    if let Err(error) = reply(id, search::find(roots, &request, &generation)) {
                         eprintln!("{error}");
                     }
                 });
@@ -280,17 +303,20 @@ fn main() -> io::Result<()> {
                 reply(id, Err("请先打开工程。".into()))?;
             }
         } else if request.method == "definition" {
-            let path = absolute(&request.path);
-            match (&workspace.root, path) {
-                (Some(root), Ok(path))
-                    if workspace.in_root(&path)
-                        && workspace.opened.contains_key(&path)
+            let root = absolute(&request.path)
+                .ok()
+                .and_then(|path| workspace.containing_root(&path).cloned());
+            match (root, &request.path) {
+                (Some(root), path)
+                    if workspace.opened.contains_key(path)
                         && request
                             .documents
                             .keys()
                             .chain(request.files.iter())
                             .all(|p| workspace.opened.contains_key(p) && workspace.in_root(p)) =>
                 {
+                    request.files.retain(|file| file.starts_with(&root));
+                    request.documents.retain(|file, _| file.starts_with(&root));
                     for path in &request.files {
                         if !request.documents.contains_key(path)
                             && let Some(bytes) = workspace.opened.get(path)
@@ -301,7 +327,7 @@ fn main() -> io::Result<()> {
                                 .insert(path.clone(), text.replace("\r\n", "\n"));
                         }
                     }
-                    if send.send((root.clone(), request)).is_err() {
+                    if send.send((root, request)).is_err() {
                         reply(id, Err("语言服务已退出。".into()))?;
                     }
                 }

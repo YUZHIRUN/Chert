@@ -1,0 +1,157 @@
+import { type BrowserWindow } from 'electron'
+import { watch, type FSWatcher } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { Backend } from './backend.cjs'
+
+export function within(folder: string, path: string) {
+  const nested = relative(folder, path)
+  return !isAbsolute(nested) && nested !== '..' && !nested.startsWith('..' + sep)
+}
+
+export class WindowWorkspace {
+  readonly backend = new Backend()
+  roots: string[] = []
+  readonly opened = new Set<string>()
+  private readonly folderWatches = new Map<string, FSWatcher>()
+  private readonly fileWatches = new Map<string, FSWatcher>()
+  private readonly changed = new Set<string>()
+  private timer?: NodeJS.Timeout
+  private structure = false
+
+  constructor(private win: BrowserWindow) {}
+
+  async root(path: string, append = false) {
+    const folder = (await this.backend.request(append ? 'addRoot' : 'root', { path })) as string
+    this.roots = append ? [...new Set([...this.roots, folder])] : [folder]
+    this.updateWatches()
+    return folder
+  }
+
+  async removeRoot(path: string) {
+    this.roots = (await this.backend.request('removeRoot', { path })) as string[]
+    this.updateWatches()
+    return this.roots
+  }
+
+  async open(path: string, chosen = false) {
+    const file = (await this.backend.request(chosen ? 'chosenFile' : 'open', { path })) as {
+      path: string
+    }
+    this.track(file.path)
+    return file
+  }
+
+  track(path: string) {
+    this.opened.add(path)
+    this.updateFileWatch(path)
+  }
+
+  closeFile(path: string) {
+    this.opened.delete(path)
+    this.fileWatches.get(path)?.close()
+    this.fileWatches.delete(path)
+    return this.backend.request('close', { path })
+  }
+
+  async move(operation: Promise<unknown>) {
+    const result = (await operation) as { from: string; path: string }
+    for (const path of [...this.opened]) {
+      if (!within(result.from, path)) continue
+      this.opened.delete(path)
+      this.fileWatches.get(path)?.close()
+      this.fileWatches.delete(path)
+      this.track(join(result.path, relative(result.from, path)))
+    }
+    return result
+  }
+
+  private change(path: string, structure: boolean) {
+    this.changed.add(path)
+    this.structure ||= structure
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      if (!this.win.isDestroyed()) {
+        this.win.webContents.send('chert:filesChanged', {
+          paths: [...this.changed],
+          structure: this.structure,
+        })
+      }
+      this.changed.clear()
+      this.structure = false
+    }, 120)
+  }
+
+  private updateWatches() {
+    const wanted = this.roots.filter(
+      (root) => !this.roots.some((other) => other !== root && within(other, root)),
+    )
+    for (const [path, watcher] of this.folderWatches) {
+      if (!wanted.includes(path)) {
+        watcher.close()
+        this.folderWatches.delete(path)
+      }
+    }
+    for (const folder of wanted) {
+      if (this.folderWatches.has(folder)) continue
+      const report = (error: unknown) => {
+        if (!this.win.isDestroyed()) {
+          this.win.webContents.send('chert:filesChanged', {
+            error: '无法监听工程目录。' + String(error),
+          })
+        }
+      }
+      try {
+        const watcher = watch(folder, { recursive: true, persistent: false }, (event, name) => {
+          if (this.folderWatches.get(folder) !== watcher || name?.split(/[\\/]/).includes('.git'))
+            return
+          this.change(name ? join(folder, name) : folder, event === 'rename' || !name)
+        })
+        this.folderWatches.set(folder, watcher)
+        watcher.on('error', (error) => {
+          if (this.folderWatches.get(folder) !== watcher) return
+          watcher.close()
+          this.folderWatches.delete(folder)
+          report(error)
+          for (const path of this.opened) this.updateFileWatch(path)
+        })
+      } catch (error) {
+        report(error)
+      }
+    }
+    for (const path of this.opened) this.updateFileWatch(path)
+  }
+
+  private updateFileWatch(path: string) {
+    if ([...this.folderWatches.keys()].some((folder) => within(folder, path))) {
+      this.fileWatches.get(path)?.close()
+      this.fileWatches.delete(path)
+      return
+    }
+    if (this.fileWatches.has(path)) return
+    try {
+      const watcher = watch(dirname(path), { persistent: false }, (_event, name) => {
+        if (this.fileWatches.get(path) === watcher && (!name || name === basename(path)))
+          this.change(path, false)
+      })
+      this.fileWatches.set(path, watcher)
+      watcher.on('error', (error) => {
+        console.warn('停止监听文件', path, error)
+        if (this.fileWatches.get(path) === watcher) {
+          watcher.close()
+          this.fileWatches.delete(path)
+        }
+      })
+    } catch (error) {
+      console.warn('无法监听文件', path, error)
+    }
+  }
+
+  shutdown() {
+    clearTimeout(this.timer)
+    for (const watcher of [...this.fileWatches.values(), ...this.folderWatches.values()])
+      watcher.close()
+    this.fileWatches.clear()
+    this.folderWatches.clear()
+    this.backend.shutdown()
+  }
+}

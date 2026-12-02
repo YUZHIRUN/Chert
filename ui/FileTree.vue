@@ -12,10 +12,17 @@ import {
   FileText,
 } from '@lucide/vue'
 
-const props = defineProps({ path: String, active: String, revision: Number, perform: Function })
-const emit = defineEmits(['open', 'error'])
+import { owningRoot, pathKey, within, workspaceRootLabels } from './workspacePaths.js'
+
+const props = defineProps({
+  roots: { type: Array, required: true },
+  active: String,
+  revision: Number,
+  perform: Function,
+})
+const emit = defineEmits(['open', 'error', 'remove-root'])
 const tree = ref(null)
-const rootOpen = ref(true)
+const collapsedRoots = shallowReactive(new Set())
 const expanded = shallowReactive(new Set())
 const entriesByPath = shallowReactive(new Map())
 const pending = shallowReactive(new Map())
@@ -24,24 +31,29 @@ const busy = ref(false)
 let generation = 0
 let navigation = 0
 
-const pathKey = (path) => path.replaceAll('\\', '/')
-const within = (path, parent) => pathKey(path).startsWith(pathKey(parent).replace(/\/$/, '') + '/')
-const rootName = computed(() => props.path.split(/[\\/]/).filter(Boolean).at(-1) || props.path)
-const canReveal = computed(() => props.active && within(props.active, props.path))
+const rootLabels = computed(() => workspaceRootLabels(props.roots))
+const canReveal = computed(() => !!owningRoot(props.active, props.roots))
 const visible = computed(() => {
   const rows = []
-  function add(path, depth) {
-    for (const entry of entriesByPath.get(path) ?? []) {
+  function appendChildren(directory, depth) {
+    for (const entry of entriesByPath.get(directory) ?? []) {
+      if (rootLabels.value.has(entry.path)) continue
       rows.push({ ...entry, depth })
-      if (entry.directory && expanded.has(entry.path)) add(entry.path, depth + 1)
+      if (entry.directory && expanded.has(entry.path)) appendChildren(entry.path, depth + 1)
     }
   }
-  if (rootOpen.value) add(props.path, 1)
+  for (const [path, name] of rootLabels.value) {
+    rows.push({ path, name, depth: 0, directory: true, root: true })
+    if (!collapsedRoots.has(path)) appendChildren(path, 1)
+  }
   return rows
 })
 const closedFolders = computed(() =>
-  visible.value.filter((entry) => entry.directory && !expanded.has(entry.path)),
+  visible.value.filter((entry) => entry.directory && !isOpen(entry)),
 )
+function isOpen(entry) {
+  return entry.root ? !collapsedRoots.has(entry.path) : expanded.has(entry.path)
+}
 
 function load(path, refresh = false) {
   if (!refresh && entriesByPath.has(path)) return Promise.resolve(entriesByPath.get(path))
@@ -73,34 +85,29 @@ function load(path, refresh = false) {
 }
 
 function expand(entry) {
-  expanded.add(entry.path)
+  if (entry.root) collapsedRoots.delete(entry.path)
+  else expanded.add(entry.path)
   return load(entry.path)
 }
 
 function activate(entry) {
   ++navigation
-  if (!entry.directory) emit('open', entry.path)
-  else if (!expanded.delete(entry.path)) expand(entry)
-}
-
-function toggleRoot() {
-  ++navigation
-  rootOpen.value = !rootOpen.value
-  if (rootOpen.value) load(props.path)
+  if (!entry.directory) emit('open', entry.path, true)
+  else if (!isOpen(entry)) expand(entry)
+  else if (entry.root) collapsedRoots.add(entry.path)
+  else expanded.delete(entry.path)
 }
 
 function collapseAll() {
   ++navigation
   expanded.clear()
-  rootOpen.value = true
-  load(props.path)
+  collapsedRoots.clear()
+  if (props.roots.length > 1) {
+    for (const path of props.roots) collapsedRoots.add(path)
+  }
 }
 
 async function expandLevel() {
-  if (!rootOpen.value) {
-    toggleRoot()
-    return
-  }
   const current = generation
   ++navigation
   busy.value = true
@@ -114,8 +121,9 @@ async function reveal() {
   const turn = ++navigation
   const currentTarget = () =>
     current === generation && turn === navigation && target === props.active
-  rootOpen.value = true
-  let directory = props.path
+  let directory = owningRoot(target, props.roots)
+  if (!directory) return
+  collapsedRoots.delete(directory)
   while (currentTarget()) {
     const entries = await load(directory)
     if (!currentTarget()) return
@@ -134,12 +142,6 @@ async function reveal() {
 }
 
 const fileClipboard = defineModel('fileClipboard', { required: true })
-const rootEntry = computed(() => ({
-  path: props.path,
-  name: rootName.value,
-  directory: true,
-  root: true,
-}))
 const selection = ref([])
 const anchor = ref('')
 const context = ref(null)
@@ -154,7 +156,7 @@ let contextOpener, nameOpener
 
 function select(entry, event) {
   if (event.shiftKey && !entry.root && anchor.value) {
-    const rows = visible.value.map((item) => item.path)
+    const rows = visible.value.filter((item) => !item.root).map((item) => item.path)
     const from = rows.indexOf(anchor.value)
     const to = rows.indexOf(entry.path)
     if (from >= 0 && to >= 0) {
@@ -166,17 +168,16 @@ function select(entry, event) {
   if ((event.ctrlKey || event.metaKey) && !entry.root) {
     selection.value = selection.value.includes(entry.path)
       ? selection.value.filter((path) => path !== entry.path)
-      : [...selection.value.filter((path) => path !== props.path), entry.path]
+      : [...selection.value.filter((path) => !props.roots.includes(path)), entry.path]
   } else {
     selection.value = [entry.path]
-    if (entry.root) toggleRoot()
-    else activate(entry)
+    activate(entry)
   }
 }
 
 function selectedEntries(entry) {
   if (!selection.value.includes(entry.path)) return [entry]
-  return [rootEntry.value, ...visible.value].filter((item) => selection.value.includes(item.path))
+  return visible.value.filter((item) => selection.value.includes(item.path))
 }
 
 function topEntries(entries) {
@@ -189,7 +190,9 @@ function topEntries(entries) {
 }
 function parentOf(path) {
   const last = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-  return last >= 0 ? path.slice(0, last) : props.path
+  const root = owningRoot(path, props.roots)
+  const parent = path.slice(0, last)
+  return root && pathKey(parent) === pathKey(root) ? root : parent
 }
 
 function setClipboard(entries, cut) {
@@ -253,7 +256,7 @@ async function submitName() {
     } else {
       const created = await props.perform('treeCreate', entry.path, name.value, mode === 'folder')
       if (!entry.root) expanded.add(entry.path)
-      rootOpen.value = true
+      collapsedRoots.delete(owningRoot(entry.path, props.roots))
       selection.value = [created]
     }
     submitting.value = false
@@ -275,7 +278,7 @@ const actions = computed(() => {
   const single = entries.length === 1
   const actions = []
   if (single && !entry.directory)
-    actions.push({ label: '打开', run: () => emit('open', entry.path) })
+    actions.push({ label: '打开', run: () => emit('open', entry.path, false) })
   if (single && entry.directory)
     actions.push(
       { label: '新建文件…', run: () => startNaming('file', entry) },
@@ -315,11 +318,23 @@ const actions = computed(() => {
       keys: 'Delete',
       run: () => props.perform('treeTrash', paths),
     })
+  if (single && entry.root)
+    actions.push({
+      label: '从工作区移除文件夹',
+      separator: true,
+      run: () => emit('remove-root', entry.path),
+    })
   return actions
 })
 
-async function openContext(event, entry = rootEntry.value) {
+function contextEntry() {
+  const root = owningRoot(anchor.value, props.roots) ?? props.roots[0]
+  return visible.value.find((item) => item.root && item.path === root)
+}
+async function openContext(event, entry = contextEntry()) {
+  if (!entry) return
   if (!selection.value.includes(entry.path)) selection.value = [entry.path]
+  anchor.value = entry.path
   const opener = event.target.closest('.tree-row') || tree.value
   const box = opener.getBoundingClientRect()
   const x = event.clientX || box.left + 16
@@ -365,7 +380,8 @@ async function runAction(action) {
 
 function treeKeys(event) {
   const path = event.target.closest('.tree-row')?.dataset.path
-  const entry = visible.value.find((item) => item.path === path) ?? rootEntry.value
+  const entry = visible.value.find((item) => item.path === path) ?? contextEntry()
+  if (!entry) return
   const entries = selectedEntries(entry)
   const key = event.key.toLowerCase()
   const mod = event.ctrlKey || event.metaKey
@@ -397,17 +413,18 @@ function treeKeys(event) {
 onMounted(() => window.addEventListener('pointerdown', outsideContext))
 
 watch(
-  [() => props.path, () => props.revision],
-  async ([path], previous) => {
+  [() => props.roots, () => props.revision],
+  async ([roots], previous) => {
     const current = ++generation
     ++navigation
     busy.value = false
-    if (path !== previous?.[0]) {
+    if (roots !== previous?.[0]) {
       dismissContext()
-      expanded.clear()
-      selection.value = []
-      rootOpen.value = true
-      entriesByPath.clear()
+      for (const path of [...collapsedRoots]) if (!roots.includes(path)) collapsedRoots.delete(path)
+      for (const path of [...expanded]) if (!owningRoot(path, roots)) expanded.delete(path)
+      for (const path of entriesByPath.keys())
+        if (!owningRoot(path, roots)) entriesByPath.delete(path)
+      selection.value = selection.value.filter((path) => owningRoot(path, roots))
     }
     pending.clear()
     failed.clear()
@@ -420,7 +437,7 @@ watch(
           .map((entry) => refresh(entry.path)),
       )
     }
-    await refresh(path)
+    await Promise.all(roots.map(refresh))
   },
   { immediate: true },
 )
@@ -440,7 +457,7 @@ onBeforeUnmount(() => {
       <button
         aria-label="展开一级"
         title="展开一级"
-        :disabled="busy || (rootOpen && !closedFolders.length)"
+        :disabled="busy || !closedFolders.length"
         @click="expandLevel"
       >
         <ChevronsDown :size="15" />
@@ -448,7 +465,7 @@ onBeforeUnmount(() => {
       <button
         aria-label="折叠所有目录"
         title="折叠所有目录"
-        :disabled="!expanded.size"
+        :disabled="!expanded.size && (roots.length < 2 || collapsedRoots.size === roots.length)"
         @click="collapseAll"
       >
         <ChevronsUp :size="15" />
@@ -464,78 +481,62 @@ onBeforeUnmount(() => {
     @contextmenu.self.prevent="openContext($event)"
     @keydown="treeKeys"
   >
-    <button
-      class="tree-row tree-root"
-      :style="{ '--depth': 0 }"
-      :aria-expanded="rootOpen"
-      :title="path"
-      :data-path="path"
-      @click="select(rootEntry, $event)"
-      @contextmenu.prevent.stop="openContext($event, rootEntry)"
-    >
-      <component :is="rootOpen ? ChevronDown : ChevronRight" :size="12" />
-      <component :is="rootOpen ? FolderOpen : Folder" :size="15" />
-      <span>{{ rootName }}</span>
-    </button>
-    <template v-if="rootOpen">
-      <div v-if="pending.has(path)" class="tree-note tree-child-note">正在读取…</div>
-      <div v-else-if="!failed.has(path) && !visible.length" class="tree-note tree-child-note">
+    <template v-for="entry in visible" :key="entry.path">
+      <button
+        class="tree-row"
+        :class="{
+          'tree-root': entry.root,
+          selected: active && pathKey(active) === pathKey(entry.path),
+          'tree-picked': selection.includes(entry.path),
+          'tree-cut': fileClipboard?.cut && fileClipboard.paths.includes(entry.path),
+        }"
+        :style="{ '--depth': entry.depth }"
+        :title="entry.path"
+        :aria-expanded="entry.directory ? isOpen(entry) : undefined"
+        :data-path="entry.path"
+        @click="select(entry, $event)"
+        @dblclick="!entry.directory && emit('open', entry.path, false)"
+        @contextmenu.prevent.stop="openContext($event, entry)"
+      >
+        <component
+          v-if="entry.directory"
+          :is="isOpen(entry) ? ChevronDown : ChevronRight"
+          :size="12"
+        />
+        <span v-else class="tree-space" />
+        <component
+          :is="
+            entry.directory
+              ? isOpen(entry)
+                ? FolderOpen
+                : Folder
+              : entry.name.includes('.')
+                ? FileCode2
+                : FileText
+          "
+          :size="15"
+        />
+        <span>{{ entry.name }}</span>
+      </button>
+      <div
+        v-if="
+          entry.directory &&
+          isOpen(entry) &&
+          pending.has(entry.path) &&
+          !entriesByPath.has(entry.path)
+        "
+        class="tree-note tree-child-note"
+        :style="{ '--depth': entry.depth }"
+      >
+        正在读取…
+      </div>
+      <div
+        v-else-if="entry.directory && isOpen(entry) && entriesByPath.get(entry.path)?.length === 0"
+        class="tree-note tree-child-note"
+        :style="{ '--depth': entry.depth }"
+      >
         空文件夹
       </div>
-      <template v-for="entry in visible" :key="entry.path">
-        <button
-          class="tree-row"
-          :class="{
-            selected: active && pathKey(active) === pathKey(entry.path),
-            'tree-picked': selection.includes(entry.path),
-            'tree-cut': fileClipboard?.cut && fileClipboard.paths.includes(entry.path),
-          }"
-          :style="{ '--depth': entry.depth }"
-          :title="entry.path"
-          :aria-expanded="entry.directory ? expanded.has(entry.path) : undefined"
-          :data-path="entry.path"
-          @click="select(entry, $event)"
-          @contextmenu.prevent.stop="openContext($event, entry)"
-        >
-          <component
-            v-if="entry.directory"
-            :is="expanded.has(entry.path) ? ChevronDown : ChevronRight"
-            :size="12"
-          />
-          <span v-else class="tree-space" />
-          <component
-            :is="
-              entry.directory
-                ? expanded.has(entry.path)
-                  ? FolderOpen
-                  : Folder
-                : entry.name.includes('.')
-                  ? FileCode2
-                  : FileText
-            "
-            :size="15"
-          />
-          <span>{{ entry.name }}</span>
-        </button>
-        <div
-          v-if="entry.directory && expanded.has(entry.path) && pending.has(entry.path)"
-          class="tree-note tree-child-note"
-          :style="{ '--depth': entry.depth }"
-        >
-          正在读取…
-        </div>
-        <div
-          v-else-if="
-            entry.directory &&
-            expanded.has(entry.path) &&
-            entriesByPath.get(entry.path)?.length === 0
-          "
-          class="tree-note tree-child-note"
-          :style="{ '--depth': entry.depth }"
-        >
-          空文件夹
-        </div>
-      </template>
     </template>
   </div>
   <Teleport to="body">
