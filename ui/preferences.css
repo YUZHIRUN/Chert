@@ -226,6 +226,90 @@
   border-radius: 8px;
   font-weight: 600;
 }
+[data-theme='dark'] .preferences {
+  --prefs-divider: #7dd3fc20;
+  --prefs-field: #0f1924;
+  --prefs-field-edge: #79c8f030;
+  --prefs-accent-edge: #57c2f470;
+  --prefs-accent-fill: #31acde21;
+  background: linear-gradient(155deg, #1b2938, #151e2a 72%);
+  border-color: #7dd3fc35;
+  box-shadow:
+    0 24px 64px #0008,
+    0 8px 24px #0005,
+    0 0 0 1px #38bdf80d;
+}
+[data-theme='dark'] .preferences::backdrop {
+  background: #040b1566;
+  backdrop-filter: blur(8px);
+}
+[data-theme='dark'] .prefs-frame {
+  box-shadow: inset 0 1px #e5f5ff15;
+}
+[data-theme='dark'] .prefs-head,
+[data-theme='dark'] .prefs-layout,
+[data-theme='dark'] .prefs-foot {
+  background: transparent;
+  border-color: var(--prefs-divider);
+}
+[data-theme='dark'] .prefs-tabs {
+  background: #090f1847;
+  border-color: var(--prefs-divider);
+}
+[data-theme='dark'] .prefs-tabs button[aria-selected='true'] {
+  background: var(--prefs-accent-fill);
+  box-shadow:
+    inset 3px 0 var(--primary),
+    inset 0 0 0 1px #57c2f442;
+}
+[data-theme='dark'] .prefs-group {
+  background: #e4f3ff09;
+  border-color: var(--prefs-divider);
+  box-shadow: inset 0 1px #e5f5ff0a;
+}
+[data-theme='dark'] .prefs-group h4 {
+  color: var(--title);
+}
+[data-theme='dark'] .theme-options button,
+[data-theme='dark'] .stepper {
+  border-color: var(--prefs-field-edge);
+  background: var(--prefs-field);
+}
+[data-theme='dark'] .theme-options button:hover,
+[data-theme='dark'] .stepper:focus-within {
+  border-color: var(--prefs-accent-edge);
+}
+[data-theme='dark'] .theme-options button[aria-pressed='true'] {
+  background: var(--prefs-accent-fill);
+  border-color: var(--prefs-accent-edge);
+  color: var(--title);
+}
+[data-theme='dark'] .setting-row {
+  border-color: var(--prefs-divider);
+}
+[data-theme='dark'] .setting-row:last-child {
+  border-bottom: 0;
+}
+[data-theme='dark'] .switch {
+  background: var(--prefs-field);
+  border-color: var(--prefs-field-edge);
+}
+[data-theme='dark'] .switch[aria-checked='true'] {
+  background: #12536f;
+  border-color: var(--prefs-accent-edge);
+}
+[data-theme='dark'] .switch[aria-checked='true'] i {
+  background: #c2ebfd;
+}
+[data-theme='dark'] .prefs-foot .primary {
+  border: 1px solid #70d1ff38;
+  background: linear-gradient(180deg, #0876a6, #065580);
+  color: #f4faff;
+  box-shadow: 0 2px 6px #0005;
+}
+[data-theme='dark'] .prefs-foot .primary:hover {
+  background: linear-gradient(180deg, #097fb3, #086593);
+}
 @media (max-width: 680px) {
   .prefs-layout {
     grid-template-columns: 130px minmax(0, 1fr);

@@ -26,6 +26,9 @@
   --selected: rgba(0, 98, 176, 0.12);
   --focus: rgba(0, 98, 173, 0.16);
   --shadow: 0 6px 22px rgba(15, 23, 42, 0.13);
+  --popup-bg: var(--surface);
+  --popup-border: var(--fine);
+  --popup-shadow: var(--shadow);
   --syntax-key: #67418a;
   --syntax-type: #006576;
   --syntax-fn: #004b87;
@@ -56,6 +59,9 @@
   --selected: rgba(70, 171, 225, 0.15);
   --focus: rgba(86, 176, 232, 0.24);
   --shadow: 0 10px 32px #0007;
+  --popup-bg: #101923;
+  --popup-border: #72c5ef38;
+  --popup-shadow: 0 12px 34px #0008, inset 0 1px #d8efff0c;
   --syntax-key: #d4acf3;
   --syntax-type: #8bd4dc;
   --syntax-fn: #9bcaf1;
@@ -218,9 +224,9 @@ button:hover:not(:disabled),
   left: 0;
   min-width: 218px;
   padding: 5px;
-  background: var(--surface);
-  box-shadow: var(--shadow);
-  border: 1px solid var(--fine);
+  background: var(--popup-bg);
+  box-shadow: var(--popup-shadow);
+  border: 1px solid var(--popup-border);
   border-radius: 9px;
   z-index: 10;
 }
@@ -693,11 +699,11 @@ main {
   align-items: flex-start;
   gap: 4px;
   padding: 8px;
-  border: 1px solid var(--fine);
+  border: 1px solid var(--popup-border);
   border-radius: 11px;
-  background: var(--surface);
+  background: var(--popup-bg);
   color: var(--text);
-  box-shadow: var(--shadow);
+  box-shadow: var(--popup-shadow);
   font:
     13px/1.4 Inter,
     'Microsoft YaHei UI',
