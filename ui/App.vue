@@ -753,12 +753,13 @@ onBeforeUnmount(() => {
                 :aria-current="activeId === tab.id ? 'page' : undefined"
                 @click="activate(tab)"
               >
-                <FileCode2 :size="14" /><span class="document-name">{{ tab.name }}</span
+                <span class="document-name">{{ tab.name }}</span
                 ><i v-if="tab.dirty" class="dirty" aria-label="已修改"></i>
               </button>
               <button
                 class="tab-close"
                 :aria-label="'关闭 ' + tab.name"
+                title="关闭文件"
                 @click="safe(() => closeTab(tab))"
               >
                 <X :size="13" />
