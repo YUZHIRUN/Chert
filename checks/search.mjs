@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
 
 const temporary = await mkdtemp(join(tmpdir(), 'chert-project-search-'))
-const project = join(temporary, '动力控制')
+const project = join(temporary, '平台', '动力控制')
 const screenshots = resolve('artifacts/windows-preview')
-await mkdir(project)
+await mkdir(project, { recursive: true })
 await mkdir(screenshots, { recursive: true })
 const small = join(project, 'signal.rs')
 const query = '传感器'
@@ -40,6 +40,129 @@ const app = await electron.launch({
   args: ['.', '--user-data-dir=' + join(temporary, 'profile'), project, small],
   env,
 })
+
+async function checkPathControls(page, field, complete) {
+  const nested = join(project, '供应商', '动力控制')
+  const outerFile = join(project, 'src', 'drivetrain', 'signals.rs')
+  const nestedFile = join(nested, 'src', 'drivetrain', 'signals.rs')
+  const testFile = join(project, 'tests', 'simulation', 'signals.rs')
+  const manual = join(project, 'src', 'drivetrain', 'calibration.md')
+  const generated = join(project, 'src', 'generated', 'status.rs')
+  const term = 'drive_signal'
+  const fixtures = [
+    [outerFile, 'fn drive_signal() {}\n// drive_signal calibration\n'],
+    [nestedFile, '// 供应商驱动\nfn vehicle() {\n    drive_signal();\n}\n'],
+    [testFile, 'fn drive_signal() {}\n'],
+    [manual, '标定项目 drive_signal\n'],
+    [generated, 'fn drive_signal() {}\n'],
+  ]
+  await Promise.all(
+    fixtures.map(async ([path, contents]) => {
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, contents)
+    }),
+  )
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, nested)
+  await page.locator('nav.menus').getByRole('button', { name: '文件', exact: true }).click()
+  await page.getByRole('menuitem', { name: /添加.*工作区/ }).click()
+  await page.getByTitle(nested, { exact: true }).and(page.locator('.tree-root')).waitFor()
+  await page.keyboard.press('Control+Shift+f')
+  await field.fill(term)
+
+  const normalize = (path) => path.replaceAll('\\', '/')
+  const leaves = page.locator('.match-list section[data-path]')
+  const paths = () =>
+    leaves.evaluateAll((nodes) =>
+      nodes.map((node) => node.dataset.path.replaceAll('\\', '/')).sort(),
+    )
+  async function checkResults(expected, count) {
+    const summary = await complete()
+    assert.ok(summary.includes(expected.length + ' 个文件，' + count + ' 处匹配'), summary)
+    assert.deepEqual(await paths(), expected.map(normalize).sort())
+  }
+  const all = [outerFile, nestedFile, testFile, manual, generated]
+  await checkResults(all, 6)
+  const options = page.getByRole('button', { name: '路径筛选' })
+  await options.click()
+  const include = page.getByLabel('包含的文件', { exact: true })
+  const exclude = page.getByLabel('排除的文件', { exact: true })
+  const clear = page.getByRole('button', { name: '清除路径筛选' })
+  await include.fill('./src/**')
+  await checkResults([outerFile, nestedFile, generated, manual], 5)
+  await exclude.fill('**/generated/**')
+  await checkResults([outerFile, nestedFile, manual], 4)
+  await include.fill('')
+  await checkResults([outerFile, nestedFile, testFile, manual], 5)
+  await clear.click()
+  assert.equal(await include.inputValue(), '')
+  assert.equal(await exclude.inputValue(), '')
+  await checkResults(all, 6)
+  const failure = page.locator('.search-error[role=alert]')
+  for (const [input, wording] of [
+    [include, '包含文件规则'],
+    [exclude, '排除文件规则'],
+  ]) {
+    await input.fill('src/[')
+    await failure.filter({ hasText: wording }).waitFor()
+    assert.equal(await input.getAttribute('aria-invalid'), 'true')
+    assert.equal(await leaves.count(), 0, '无效规则不应显示未过滤的匹配')
+    await input.fill('')
+    await checkResults(all, 6)
+    await failure.waitFor({ state: 'hidden' })
+  }
+  await include.fill('./src/**')
+  await exclude.fill('**/generated/**')
+  await checkResults([outerFile, nestedFile, manual], 4)
+  const divider = page.getByRole('separator', { name: '调整侧栏宽度' })
+  for (let step = 0; step < 9; step++) await divider.press('ArrowRight')
+  await page.getByRole('button', { name: '切换主题' }).click()
+  await page.getByRole('menuitemradio', { name: '浅色' }).click()
+  await page.screenshot({ path: join(screenshots, 'r04-search-filter-list.png') })
+
+  await page.getByRole('button', { name: '切换到目录树视图' }).click()
+  const directory = (path) =>
+    page.locator('button.result-directory[data-path=' + JSON.stringify(normalize(path)) + ']')
+  async function expandDirectory(path) {
+    const row = directory(path)
+    await row.waitFor()
+    if ((await row.getAttribute('aria-expanded')) !== 'true') await row.click()
+  }
+  for (const folder of [project, nested]) {
+    for (const path of [folder, join(folder, 'src'), join(folder, 'src', 'drivetrain')])
+      await expandDirectory(path)
+  }
+  await checkResults([outerFile, nestedFile, manual], 4)
+  const outerFolder = directory(join(project, 'src', 'drivetrain'))
+  await outerFolder.click()
+  assert.equal(await outerFolder.getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(await paths(), [normalize(nestedFile)])
+  await outerFolder.click()
+  const matchingFile = leaves.filter({ has: page.getByTitle(nestedFile, { exact: true }) })
+  const fileRow = matchingFile.locator('.group-toggle')
+  if ((await fileRow.getAttribute('aria-expanded')) !== 'true') await fileRow.click()
+  await matchingFile.locator('.match-hit').click()
+  await page.locator('.shell > footer').filter({ hasText: '行 3，列 5' }).waitFor()
+  await page.locator('.tab-current').getByTitle(nestedFile, { exact: true }).waitFor()
+  await page.getByRole('button', { name: '切换主题' }).click()
+  await page.getByRole('menuitemradio', { name: '深色' }).click()
+  await page.locator('html[data-theme=dark]').waitFor({ state: 'attached' })
+  await page.screenshot({ path: join(screenshots, 'r04-search-filter-tree-dark.png') })
+  await page.getByRole('button', { name: '切换到文件列表视图' }).click()
+  await checkResults([outerFile, nestedFile, manual], 4)
+  assert.equal(await page.locator('button.result-directory').count(), 0)
+  await page.getByRole('button', { name: '文件名', exact: true }).click()
+  await page.getByLabel('搜索文件名').fill('signals.rs')
+  assert.match(await complete(), /2 个文件/)
+  const files = page.locator('button.result')
+  assert.deepEqual(
+    (await files.evaluateAll((nodes) => nodes.map((node) => node.title))).map(normalize).sort(),
+    [outerFile, nestedFile].map(normalize).sort(),
+  )
+  console.log('路径包含/排除/组合、无效恢复、清空、多根重名和目录树跳转通过')
+}
+
 try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(18000)
@@ -165,6 +288,7 @@ try {
       .then((text) => text.split('\n')[0]),
     '标定_000.csv',
   )
+  await checkPathControls(page, field, complete)
   assert.deepEqual(errors, [])
   console.log(
     '工程搜索桌面验收通过，已核对逐处定位、分组、大文件片段、未保存内容、分页、停止和刷新。',

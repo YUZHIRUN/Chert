@@ -20,12 +20,21 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   FileText,
+  FileCode2,
+  Braces,
+  FileType2,
+  FolderClosed,
+  FolderOpen,
+  ListTree,
+  List,
+  ListFilter,
   RefreshCw,
   Search,
   Square,
   X,
 } from '@lucide/vue'
 import { workspacePathLabel } from './workspacePaths.js'
+import { searchResultTree, visibleSearchLeaves, searchPageRows } from './searchResultTree.js'
 
 const props = defineProps({
   roots: { type: Array, required: true },
@@ -34,6 +43,17 @@ const props = defineProps({
 const emit = defineEmits(['open-project', 'open-file', 'jump', 'error'])
 const mode = defineModel('mode', { required: true })
 const query = defineModel('query', { required: true })
+const include = defineModel('include', { type: String, required: true })
+const exclude = defineModel('exclude', { type: String, required: true })
+const view = defineModel('view', { type: String, required: true })
+const filtersOpen = defineModel('filtersOpen', { type: Boolean, required: true })
+const filtersActive = computed(() => Boolean(include.value.trim() || exclude.value.trim()))
+const searchError = ref('')
+const errorField = computed(() => {
+  if (searchError.value.includes('包含文件规则')) return 'include'
+  if (searchError.value.includes('排除文件规则')) return 'exclude'
+  return null
+})
 const api = window.chert
 const field = ref(null)
 const scroller = ref(null)
@@ -42,6 +62,7 @@ const preview = shallowRef(null)
 const groups = shallowRef(new Map())
 const hitCount = ref(0)
 const paths = shallowRef([])
+const contentPaths = shallowRef([])
 const phase = ref('idle')
 const skipped = ref(0)
 const limited = ref(false)
@@ -62,19 +83,69 @@ function collect(hits, replace = false) {
     groups.value = new Map()
     hitCount.value = 0
   }
+  const newPaths = []
   for (const hit of hits) {
     const entries = groups.value.get(hit.path)
     if (entries) entries.push(hit)
-    else groups.value.set(hit.path, [hit])
+    else {
+      groups.value.set(hit.path, [hit])
+      newPaths.push(hit.path)
+    }
   }
+  if (replace) contentPaths.value = newPaths
+  else if (newPaths.length) contentPaths.value = contentPaths.value.concat(newPaths)
   hitCount.value += hits.length
   triggerRef(groups)
 }
-const fileList = computed(() => (mode.value === 'file' ? paths.value : [...groups.value.keys()]))
-const pageCount = computed(() => Math.ceil(fileList.value.length / filesPerPage))
-const visibleFiles = computed(() =>
-  fileList.value.slice(filePage.value * filesPerPage, (filePage.value + 1) * filesPerPage),
+const fileList = computed(() => (mode.value === 'file' ? paths.value : contentPaths.value))
+const treeMode = computed(() => view.value === 'tree')
+const tree = computed(() => searchResultTree(fileList.value, props.roots))
+const directories = ref(new Map())
+const directoryDefault = ref(true)
+const directoryOpen = (node) => directories.value.get(node.key) ?? directoryDefault.value
+const treeLeaves = computed(() => visibleSearchLeaves(tree.value, directoryOpen))
+const pageCount = computed(() =>
+  Math.ceil((treeMode.value ? treeLeaves.value.length : fileList.value.length) / filesPerPage),
 )
+const visibleRows = computed(() => {
+  const offset = filePage.value * filesPerPage
+  if (treeMode.value) return searchPageRows(treeLeaves.value.slice(offset, offset + filesPerPage))
+  return fileList.value.slice(offset, offset + filesPerPage).map((path) => ({
+    key: path,
+    path,
+    depth: 0,
+    ...fileParts(path),
+  }))
+})
+watch(pageCount, (count) => {
+  if (filePage.value >= count) filePage.value = Math.max(0, count - 1)
+})
+function toggleDirectory(row) {
+  directories.value.set(row.key, !directoryOpen(row))
+  const index = treeLeaves.value.findIndex((leaf) => {
+    for (let item = leaf; item; item = item.parent) if (item === row) return true
+    return false
+  })
+  if (index >= 0) filePage.value = Math.floor(index / filesPerPage)
+}
+function toggleView() {
+  view.value = treeMode.value ? 'list' : 'tree'
+  filePage.value = 0
+  scroller.value?.scrollTo({ top: 0 })
+}
+function clearFilters() {
+  include.value = ''
+  exclude.value = ''
+}
+const iconKinds = [
+  [/\.(?:ts|tsx|js|jsx|vue|html|css|rs|py|java|c|h|cpp|hpp|cs|go|sh)$/i, 'code'],
+  [/\.(?:json|toml|xml|ya?ml|ini|conf|lock)$/i, 'config'],
+  [/\.(?:md|txt|log|csv)$/i, 'text'],
+]
+const fileIcons = { code: FileCode2, config: Braces, text: FileType2, other: FileText }
+function fileKind(name) {
+  return iconKinds.find(([pattern]) => pattern.test(name))?.[1] || 'other'
+}
 const countText = computed(() => {
   if (mode.value === 'file') {
     return limited.value
@@ -98,24 +169,44 @@ const summary = computed(() => {
   if (!fileList.value.length) return mode.value === 'file' ? '未找到匹配文件' : '未找到匹配内容'
   return countText.value
 })
-const panelExpanded = computed(
-  () =>
-    !visibleFiles.value.length ||
-    visibleFiles.value.some((path, index) =>
-      isExpanded(path, index + filePage.value * filesPerPage),
-    ),
+const canExpand = computed(() =>
+  visibleRows.value.some((row) => row.directory || mode.value === 'content'),
 )
-function isExpanded(path, index) {
-  return expanded.value.get(path) ?? expansionDefault.value ?? index < 3
+const panelExpanded = computed(() =>
+  visibleRows.value.some((row) =>
+    row.directory ? directoryOpen(row) : mode.value === 'content' && isExpanded(row.path),
+  ),
+)
+const automaticallyExpanded = computed(() => {
+  const byFile = groups.value
+  if (byFile.size === 1) return new Set(byFile.keys())
+  const files = new Set()
+  let remainingRows = 8
+  for (const [path, hits] of byFile) {
+    if (hits.length > hitsPerPage || hits.length > remainingRows) continue
+    files.add(path)
+    remainingRows -= hits.length
+    if (files.size === 3 || !remainingRows) break
+  }
+  return files
+})
+function isExpanded(path) {
+  return expanded.value.get(path) ?? expansionDefault.value ?? automaticallyExpanded.value.has(path)
 }
 function toggleAll() {
-  expansionDefault.value = !panelExpanded.value
+  const open = !panelExpanded.value
+  expansionDefault.value = open
   expanded.value.clear()
+  if (treeMode.value) {
+    directoryDefault.value = open
+    directories.value.clear()
+    filePage.value = 0
+  }
 }
 function fileParts(path) {
   const label = workspacePathLabel(path, props.roots).replaceAll('\\', '/')
   const index = label.lastIndexOf('/')
-  return { name: label.slice(index + 1), directory: label.slice(0, Math.max(0, index)) }
+  return { name: label.slice(index + 1), parentLabel: label.slice(0, Math.max(0, index)) }
 }
 function pageHits(path) {
   const start = (matchPages.value.get(path) || 0) * hitsPerPage
@@ -155,6 +246,9 @@ function start() {
   matchPages.value.clear()
   expanded.value.clear()
   expansionDefault.value = null
+  directories.value.clear()
+  directoryDefault.value = true
+  searchError.value = ''
   selected.value = null
   scroller.value?.scrollTo({ top: 0 })
   const value = mode.value === 'file' ? query.value.trim() : query.value
@@ -162,12 +256,13 @@ function start() {
     phase.value = 'idle'
     return
   }
+  const filters = { include: include.value.trim(), exclude: exclude.value.trim() }
   phase.value = 'searching'
   timer = setTimeout(async () => {
     try {
       requestInFlight = true
       if (mode.value === 'file') {
-        const result = await api.findFile(value, true)
+        const result = await api.findFile(value, true, filters)
         if (token !== current) return
         paths.value = Array.isArray(result) ? result : result.paths
         limited.value = !Array.isArray(result) && result.truncated
@@ -175,7 +270,7 @@ function start() {
         const documents = Object.fromEntries(
           props.documents.map(({ path, doc }) => [path, doc.toString()]),
         )
-        const result = await api.findContent(value, documents, current)
+        const result = await api.findContent(value, documents, current, filters)
         if (token !== current) return
         collect(result.matches, true)
         limited.value = result.truncated
@@ -189,7 +284,11 @@ function start() {
     } catch (error) {
       if (token === current) {
         phase.value = 'error'
-        emit('error', error)
+        searchError.value = String(error?.message || error).replace(
+          /^Error invoking remote method '[^']+': (Error: )?/,
+          '',
+        )
+        if (errorField.value) filtersOpen.value = true
       }
     } finally {
       if (token === current) requestInFlight = false
@@ -215,7 +314,14 @@ onMounted(() => {
   })
 })
 watch(
-  [mode, query, () => props.roots, () => (mode.value === 'content' ? props.documents : null)],
+  [
+    mode,
+    query,
+    include,
+    exclude,
+    () => props.roots,
+    () => (mode.value === 'content' ? props.documents : null),
+  ],
   start,
   { immediate: true },
 )
@@ -246,13 +352,20 @@ defineExpose({ focus })
         <X :size="15" />
       </button>
       <button
-        v-if="mode === 'content'"
+        v-if="mode === 'content' || treeMode"
         :title="panelExpanded ? '折叠全部结果' : '展开全部结果'"
         :aria-label="panelExpanded ? '折叠全部结果' : '展开全部结果'"
-        :disabled="!groups.size"
+        :disabled="!canExpand"
         @click="toggleAll"
       >
         <component :is="panelExpanded ? ChevronsDownUp : ChevronsUpDown" :size="15" />
+      </button>
+      <button
+        :aria-label="treeMode ? '切换到文件列表视图' : '切换到目录树视图'"
+        :title="treeMode ? '切换到文件列表视图' : '切换到目录树视图'"
+        @click="toggleView"
+      >
+        <component :is="treeMode ? List : ListTree" :size="15" />
       </button>
     </div>
   </div>
@@ -260,15 +373,58 @@ defineExpose({ focus })
     <button :aria-pressed="mode === 'content'" @click="changeMode('content')">文件内容</button>
     <button :aria-pressed="mode === 'file'" @click="changeMode('file')">文件名</button>
   </div>
-  <div class="filter">
-    <Search :size="15" /><input
-      ref="field"
-      v-model="query"
-      :aria-label="mode === 'file' ? '搜索文件名' : '搜索文件内容'"
-      :placeholder="mode === 'file' ? '输入文件名' : '输入要查找的文本'"
-      :disabled="!roots.length"
+  <div class="query-row">
+    <div class="filter">
+      <Search :size="15" /><input
+        ref="field"
+        v-model="query"
+        :aria-label="mode === 'file' ? '搜索文件名' : '搜索文件内容'"
+        :placeholder="mode === 'file' ? '输入文件名' : '输入要查找的文本'"
+        :disabled="!roots.length"
+      />
+    </div>
+    <button
+      class="filter-toggle"
+      aria-label="路径筛选"
+      :title="filtersActive ? '路径筛选已启用' : '路径筛选'"
+      :aria-expanded="filtersOpen"
+      aria-controls="search-path-filters"
+      :data-active="filtersActive"
+      @click="filtersOpen = !filtersOpen"
+    >
+      <ListFilter :size="15" />
+    </button>
+  </div>
+  <div v-if="filtersOpen" id="search-path-filters" class="path-filters">
+    <label for="search-include">包含的文件</label>
+    <button
+      v-if="filtersActive"
+      class="clear-filters"
+      aria-label="清除路径筛选"
+      title="清除路径筛选"
+      @click="clearFilters"
+    >
+      清除
+    </button>
+    <input
+      id="search-include"
+      v-model="include"
+      placeholder="例如 *.py, *.rs"
+      title="匹配工程内的相对路径，可用逗号分隔多个模式"
+      :aria-invalid="errorField === 'include'"
+      :aria-describedby="errorField === 'include' ? 'search-error' : undefined"
+    />
+    <label for="search-exclude">排除的文件</label>
+    <input
+      id="search-exclude"
+      v-model="exclude"
+      placeholder="例如 **/tests/**"
+      title="匹配工程内的相对路径，可用逗号分隔多个模式"
+      :aria-invalid="errorField === 'exclude'"
+      :aria-describedby="errorField === 'exclude' ? 'search-error' : undefined"
     />
   </div>
+  <p v-if="searchError" id="search-error" class="search-error" role="alert">{{ searchError }}</p>
   <button v-if="!roots.length" class="outline within" @click="emit('open-project')">
     打开工程…
   </button>
@@ -281,97 +437,134 @@ defineExpose({ focus })
       <span v-if="skipped"> · {{ skipped }} 项已跳过</span>
     </p>
     <div ref="scroller" class="tree-scroll search-results" :aria-busy="phase === 'searching'">
-      <div v-if="mode === 'content'" class="match-list" aria-label="搜索结果">
-        <section v-for="(path, index) in visibleFiles" :key="path">
-          <h3 :title="path">
-            <button
-              class="group-toggle"
-              :aria-expanded="isExpanded(path, index + filePage * filesPerPage)"
-              @click="expanded.set(path, !isExpanded(path, index + filePage * filesPerPage))"
-            >
-              <component
-                :is="isExpanded(path, index + filePage * filesPerPage) ? ChevronDown : ChevronRight"
-                :size="13"
-              />
-              <FileText :size="14" /><span class="file-name">{{ fileParts(path).name }}</span>
-              <span class="directory">{{ fileParts(path).directory }}</span
-              ><small>{{ groups.get(path).length }}</small>
-            </button>
-          </h3>
-          <template v-if="isExpanded(path, index + filePage * filesPerPage)">
-            <button
-              v-for="hit in pageHits(path)"
-              :key="hit.line + ':' + hit.column"
-              class="match-hit"
-              :data-line="hit.line"
-              :data-column="hit.column"
-              :aria-current="
-                selected?.path === hit.path &&
-                selected?.line === hit.line &&
-                selected?.column === hit.column
-                  ? 'location'
-                  : undefined
-              "
-              :title="
-                '第 ' +
-                (hit.line + 1) +
-                ' 行，第 ' +
-                (hit.column + 1) +
-                ' 列 · ' +
-                hit.before +
-                query +
-                hit.after
-              "
-              @click="activate(hit)"
-            >
-              <span class="match-line">{{ hit.line + 1 }}</span
-              ><code class="hit-snippet"
-                ><span class="snippet-before"
-                  ><span>{{ hit.before }}</span></span
-                ><mark>{{ query }}</mark
-                ><span class="snippet-after">{{ hit.after }}</span></code
-              >
-            </button>
-            <div v-if="groups.get(path).length > hitsPerPage" class="result-pages">
-              <button
-                aria-label="上一页匹配"
-                title="上一页匹配"
-                :disabled="!matchPages.get(path)"
-                @click="matchPages.set(path, matchPages.get(path) - 1)"
-              >
-                <ChevronLeft :size="13" />
-              </button>
-              <span
-                >{{ (matchPages.get(path) || 0) + 1 }} /
-                {{ Math.ceil(groups.get(path).length / hitsPerPage) }}</span
-              >
-              <button
-                aria-label="下一页匹配"
-                title="下一页匹配"
-                :disabled="
-                  ((matchPages.get(path) || 0) + 1) * hitsPerPage >= groups.get(path).length
-                "
-                @click="matchPages.set(path, (matchPages.get(path) || 0) + 1)"
-              >
-                <ChevronRight :size="13" />
-              </button>
-            </div>
-          </template>
-        </section>
-      </div>
-      <template v-else>
-        <button
-          v-for="path in visibleFiles"
-          :key="path"
-          class="result"
-          :title="path"
-          @click="emit('open-file', path)"
-        >
-          <FileText :size="15" /><span
-            >{{ fileParts(path).name }}<small>{{ workspacePathLabel(path, roots) }}</small></span
+      <div :class="mode === 'content' ? 'match-list' : 'filename-list'" aria-label="搜索结果">
+        <template v-for="row in visibleRows" :key="row.key">
+          <button
+            v-if="row.directory"
+            class="result-directory"
+            :class="{ 'nested-result': row.depth > 0 }"
+            :style="{ '--tree-indent': Math.min(row.depth, 5) * 11 + 'px' }"
+            :data-path="row.path"
+            :title="row.path"
+            :aria-expanded="directoryOpen(row)"
+            @click="toggleDirectory(row)"
           >
-        </button>
-      </template>
+            <component :is="directoryOpen(row) ? ChevronDown : ChevronRight" :size="12" />
+            <component
+              :is="directoryOpen(row) ? FolderOpen : FolderClosed"
+              class="folder-glyph"
+              :size="15"
+            />
+            <span>{{ row.name }}</span
+            ><small :title="row.count + ' 个文件'">{{ row.count }}</small>
+          </button>
+          <button
+            v-else-if="mode === 'file'"
+            class="result"
+            :class="{ 'tree-file': treeMode, 'nested-result': row.depth > 0 }"
+            :style="{ '--tree-indent': Math.min(row.depth, 5) * 11 + 'px' }"
+            :title="row.path"
+            @click="emit('open-file', row.path)"
+          >
+            <component
+              :is="fileIcons[fileKind(row.name)]"
+              class="file-glyph"
+              :data-kind="fileKind(row.name)"
+              :size="15"
+            /><span
+              >{{ row.name
+              }}<small v-if="!treeMode">{{ workspacePathLabel(row.path, roots) }}</small></span
+            >
+          </button>
+          <section
+            v-else
+            :class="{ 'nested-result': row.depth > 0 }"
+            :data-path="row.path"
+            :style="{ '--tree-indent': Math.min(row.depth, 5) * 11 + 'px' }"
+          >
+            <h3 :title="row.path">
+              <button
+                class="group-toggle"
+                :aria-expanded="isExpanded(row.path)"
+                @click="expanded.set(row.path, !isExpanded(row.path))"
+              >
+                <component :is="isExpanded(row.path) ? ChevronDown : ChevronRight" :size="12" />
+                <component
+                  :is="fileIcons[fileKind(row.name)]"
+                  class="file-glyph"
+                  :data-kind="fileKind(row.name)"
+                  :size="15"
+                />
+                <span class="file-name">{{ row.name }}</span>
+                <span v-if="!treeMode" class="directory">{{ row.parentLabel }}</span>
+                <small>{{ groups.get(row.path).length }}</small>
+              </button>
+            </h3>
+            <div v-if="isExpanded(row.path)" class="file-hits">
+              <button
+                v-for="hit in pageHits(row.path)"
+                :key="hit.line + ':' + hit.column"
+                class="match-hit"
+                :data-line="hit.line"
+                :data-column="hit.column"
+                :aria-current="
+                  selected?.path === hit.path &&
+                  selected?.line === hit.line &&
+                  selected?.column === hit.column
+                    ? 'location'
+                    : undefined
+                "
+                :title="
+                  '第 ' +
+                  (hit.line + 1) +
+                  ' 行，第 ' +
+                  (hit.column + 1) +
+                  ' 列 · ' +
+                  hit.before +
+                  query +
+                  hit.after
+                "
+                @click="activate(hit)"
+              >
+                <span class="match-line">{{ hit.line + 1 }}</span
+                ><code class="hit-snippet"
+                  ><span class="snippet-before"
+                    ><bdi dir="ltr"
+                      >{{ hit.column > hit.before.length ? '…' : '' }}{{ hit.before }}</bdi
+                    ></span
+                  ><mark>{{ query }}</mark
+                  ><span class="snippet-after">{{ hit.after }}</span></code
+                >
+              </button>
+              <div v-if="groups.get(row.path).length > hitsPerPage" class="result-pages">
+                <button
+                  aria-label="上一页匹配"
+                  title="上一页匹配"
+                  :disabled="!matchPages.get(row.path)"
+                  @click="matchPages.set(row.path, matchPages.get(row.path) - 1)"
+                >
+                  <ChevronLeft :size="13" />
+                </button>
+                <span
+                  >{{ (matchPages.get(row.path) || 0) + 1 }} /
+                  {{ Math.ceil(groups.get(row.path).length / hitsPerPage) }}</span
+                >
+                <button
+                  aria-label="下一页匹配"
+                  title="下一页匹配"
+                  :disabled="
+                    ((matchPages.get(row.path) || 0) + 1) * hitsPerPage >=
+                    groups.get(row.path).length
+                  "
+                  @click="matchPages.set(row.path, (matchPages.get(row.path) || 0) + 1)"
+                >
+                  <ChevronRight :size="13" />
+                </button>
+              </div>
+            </div>
+          </section>
+        </template>
+      </div>
     </div>
     <div v-if="pageCount > 1" class="result-pages file-pages">
       <button
@@ -382,7 +575,7 @@ defineExpose({ focus })
       >
         <ChevronLeft :size="14" />
       </button>
-      <span>文件 {{ filePage + 1 }} / {{ pageCount }}</span>
+      <span>{{ treeMode ? '结果' : '文件' }} {{ filePage + 1 }} / {{ pageCount }}</span>
       <button
         aria-label="下一页文件"
         title="下一页文件"
@@ -409,57 +602,233 @@ defineExpose({ focus })
 </template>
 
 <style scoped>
-.search-summary {
+.project-tools {
+  gap: 2px;
+  padding-inline: 9px 5px;
+}
+.project-tools > div {
+  gap: 1px;
+}
+.project-tools button {
+  width: 25px;
+}
+.query-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 10px;
+}
+.query-row .filter {
   margin: 0;
-  padding: 0 12px 9px;
+  flex: 1;
+  min-width: 0;
+}
+.filter-toggle {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 30px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.filter-toggle[aria-expanded='true'],
+.filter-toggle[data-active='true'] {
+  background: var(--selected);
+  color: var(--accent-text);
+}
+.filter-toggle[data-active='true']::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.path-filters {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 0 10px 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.path-filters label {
+  grid-column: 1;
+}
+.path-filters input {
+  grid-column: 1/-1;
+  width: 100%;
+  height: 29px;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.path-filters input + label {
+  margin-top: 3px;
+}
+.path-filters input[aria-invalid='true'] {
+  border-color: var(--search-error);
+}
+.clear-filters {
+  grid-column: 2;
+  color: var(--accent-text);
+  font-size: 11px;
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+.path-filters,
+.search-error {
+  --search-error: light-dark(#a33636, #f7a2a2);
+}
+.search-error {
+  margin: 0 10px 7px;
+  color: var(--search-error);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.search-summary {
+  flex: none;
+  margin: 0 0 3px;
+  padding: 0 12px 7px;
+  border-bottom: 1px solid var(--fine);
   color: var(--muted);
   font-size: 11px;
 }
 .search-results {
   min-height: 0;
-  padding-top: 1px;
+  padding: 1px 4px 6px;
+  container-type: inline-size;
+}
+.match-list section {
+  margin-left: var(--tree-indent, 0px);
 }
 .match-list h3 {
   margin: 1px 0;
   padding: 0;
 }
-.match-list .group-toggle {
-  padding: 0 6px;
+.match-list .group-toggle,
+.result-directory {
+  display: flex;
+  align-items: center;
+  height: 27px;
+  padding: 0 5px;
   border-radius: 5px;
+  text-align: left;
   color: var(--title);
-  font: inherit;
   gap: 5px;
+  font-size: 12px;
+  font-weight: 620;
 }
-.group-toggle svg {
+.search-results .result-directory {
+  margin-left: var(--tree-indent, 0px);
+  width: calc(100% - var(--tree-indent, 0px));
+}
+.nested-result {
+  position: relative;
+}
+.nested-result::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -6px;
+  border-left: 1px solid var(--fine);
+  pointer-events: none;
+}
+.nested-result::after {
+  content: '';
+  position: absolute;
+  top: 13px;
+  left: -5px;
+  width: 4px;
+  border-top: 1px solid var(--fine);
+  pointer-events: none;
+}
+.result-directory > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.result-directory svg,
+.group-toggle svg,
+.file-glyph {
   flex: none;
 }
+.result-directory svg:first-child,
 .group-toggle svg:first-child {
   color: var(--muted);
 }
-.group-toggle .file-name {
-  flex-shrink: 1;
+.search-results .folder-glyph {
+  color: var(--accent-text);
 }
-.group-toggle .directory {
-  flex: 1 2 1.5rem;
-  min-width: 0;
-  font-size: 11px;
-  font-weight: 400;
+.search-results .file-glyph {
   color: var(--muted);
 }
-.group-toggle small {
+.search-results .file-glyph[data-kind='code'] {
+  color: var(--syntax-fn);
+}
+.search-results .file-glyph[data-kind='config'] {
+  color: var(--syntax-type);
+}
+.search-results .file-glyph[data-kind='text'] {
+  color: var(--syntax-num);
+}
+.group-toggle .file-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.group-toggle .directory {
+  min-width: 0;
+  flex: 1 4 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 400;
+}
+.group-toggle small,
+.result-directory small {
   flex: none;
-  padding: 1px 6px;
-  border-radius: 8px;
+  margin-left: auto;
+  min-width: 16px;
+  padding: 0 5px;
+  text-align: center;
   background: var(--selected);
+  border-radius: 7px;
   color: var(--accent-text);
-  font-size: 10px;
+  font:
+    500 10px/16px 'Inter Brand',
+    sans-serif;
   font-variant-numeric: tabular-nums;
 }
+.result-directory small {
+  background: transparent;
+  color: var(--muted);
+}
+.file-hits {
+  margin: 0 0 3px 11px;
+  padding-left: 7px;
+  border-left: 1px solid color-mix(in srgb, var(--muted) 26%, transparent);
+}
 .match-list .match-hit {
+  position: relative;
   border-radius: 4px;
-  padding-inline: 9px 6px;
-  gap: 8px;
-  height: 25px;
+  padding: 0 5px 0 3px;
+  gap: 6px;
+  height: 24px;
+}
+.match-list .match-hit::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: 50%;
+  width: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--muted) 26%, transparent);
 }
 .match-hit[aria-current] {
   background: var(--selected);
@@ -471,14 +840,17 @@ defineExpose({ focus })
   white-space: pre;
 }
 .snippet-before {
-  display: flex;
-  justify-content: flex-end;
+  direction: rtl;
+  text-align: left;
+  text-overflow: ellipsis;
   overflow: hidden;
+  min-width: 0;
   max-width: 42%;
-  flex-shrink: 0;
+  flex: 0 1 auto;
 }
-.snippet-before > span {
-  flex: none;
+.snippet-after {
+  min-width: 0;
+  flex: 1 1 0;
 }
 .hit-snippet mark,
 .snippet-after {
@@ -488,10 +860,28 @@ defineExpose({ focus })
 .hit-snippet mark {
   flex: none;
   max-width: 100%;
+  color: var(--accent-text);
+  border-radius: 2px;
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--primary) 40%, transparent);
 }
 .match-line {
   width: auto;
   min-width: 2.5ch;
+  font-size: 10px;
+  color: var(--muted);
+}
+.filename-list .result {
+  margin-left: var(--tree-indent, 0px);
+  width: calc(100% - var(--tree-indent, 0px));
+}
+.filename-list .result.tree-file {
+  min-height: 27px;
+  padding-block: 3px;
+}
+@container (max-width: 205px) {
+  .group-toggle .directory {
+    display: none;
+  }
 }
 .result-pages {
   display: flex;

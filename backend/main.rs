@@ -1,4 +1,5 @@
 mod definition;
+mod path_filters;
 mod search;
 mod workspace_files;
 
@@ -32,6 +33,10 @@ struct Request {
     documents: HashMap<PathBuf, String>,
     #[serde(default)]
     details: bool,
+    #[serde(default)]
+    include: String,
+    #[serde(default)]
+    exclude: String,
     #[serde(default)]
     files: Vec<PathBuf>,
     #[serde(default)]

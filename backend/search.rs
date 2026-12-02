@@ -1,3 +1,4 @@
+use crate::path_filters::{PathFilters, relative_path};
 use crate::{EDITABLE_FILE_LIMIT, Request, Result, write_message};
 use ignore::{DirEntry, WalkBuilder, WalkState};
 use memchr::{memchr, memchr_iter, memmem::Finder, memrchr2};
@@ -299,11 +300,7 @@ fn skip_entry(entry: &DirEntry, roots: &[PathBuf]) -> bool {
 }
 
 fn overlay_in_scope(path: &Path, roots: &[PathBuf]) -> bool {
-    let Some(relative) = roots
-        .iter()
-        .filter_map(|root| path.strip_prefix(root).ok())
-        .min_by_key(|relative| relative.components().count())
-    else {
+    let Some(relative) = relative_path(path, roots) else {
         return false;
     };
     if relative.as_os_str().is_empty()
@@ -346,6 +343,7 @@ pub(crate) fn find(
     if content && request.text.contains(['\r', '\n', '\0']) {
         return Err("请输入单行搜索文本。".into());
     }
+    let filters = PathFilters::new(&request.include, &request.exclude)?;
     let name_query = request.text.to_lowercase();
     let finder = Finder::new(request.text.as_bytes());
     let stopped = AtomicBool::new(false);
@@ -379,7 +377,7 @@ pub(crate) fn find(
             if !current() || collector.content.truncated {
                 break;
             }
-            if !overlay_in_scope(path, &roots) {
+            if !filters.allows(path, &roots, false) || !overlay_in_scope(path, &roots) {
                 continue;
             }
             let mut document = DocumentScan {
@@ -410,6 +408,7 @@ pub(crate) fn find(
             let roots = &roots;
             let result = &result;
             let finder = &finder;
+            let filters = &filters;
             let name_query = name_query.as_str();
             let stopped = &stopped;
             let mut scratch = Scratch::new(request.text.len());
@@ -417,7 +416,15 @@ pub(crate) fn find(
                 if !current() {
                     return WalkState::Quit;
                 }
-                if entry.as_ref().is_ok_and(|entry| skip_entry(entry, roots)) {
+                if entry.as_ref().is_ok_and(|entry| {
+                    skip_entry(entry, roots)
+                        || (entry.depth() > 0
+                            && !filters.allows(
+                                entry.path(),
+                                roots,
+                                entry.file_type().is_some_and(|kind| kind.is_dir()),
+                            ))
+                }) {
                     return WalkState::Skip;
                 }
                 let process = || -> io::Result<Option<(PathBuf, Vec<Hit>)>> {
@@ -562,6 +569,68 @@ mod tests {
                 Some(needle)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn path_filters_run_before_scanning_and_result_limits()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let project = tempfile::tempdir()?;
+        let root = project.path().to_path_buf();
+        let nested = root.join("embedded");
+        for parent in [&root, &nested] {
+            std::fs::create_dir_all(parent.join("src"))?;
+            std::fs::write(parent.join("src/signal.rs"), "needle")?;
+        }
+        let generated = root.join("src/generated");
+        std::fs::create_dir_all(&generated)?;
+        std::fs::write(
+            generated.join("dense.rs"),
+            "needle ".repeat(MATCH_LIMIT + 1),
+        )?;
+        std::fs::write(generated.join("bad.rs"), [0, 255])?;
+        for number in 0..105 {
+            std::fs::write(generated.join(format!("signal{number}.rs")), "")?;
+        }
+        let dirty = nested.join("src/signal.rs");
+        let mut request: Request = serde_json::from_value(serde_json::json!({
+            "id": 5, "method": "findContent", "text": "needle", "include": "./src/**", "exclude": "generated",
+        }))?;
+        request
+            .documents
+            .insert(dirty.clone(), "🚙needle needle".into());
+        request.documents.insert(
+            generated.join("dense.rs"),
+            "needle ".repeat(MATCH_LIMIT + 1),
+        );
+        let generation = AtomicU64::new(5);
+        let roots = vec![root.clone(), nested];
+        let Results::Content(content) = find(roots.clone(), &request, &generation)? else {
+            return Err("缺少正文结果".into());
+        };
+        assert_eq!(content.matches.len(), 3);
+        assert_eq!(content.skipped, 0);
+        assert!(!content.truncated);
+        assert_eq!(
+            content
+                .matches
+                .iter()
+                .filter(|hit| hit.path == dirty)
+                .map(|hit| hit.column)
+                .collect::<Vec<_>>(),
+            [2, 9]
+        );
+        request.method = "findFile".into();
+        request.text = "signal".into();
+        request.details = true;
+        let Results::FileDetails {
+            paths, truncated, ..
+        } = find(roots, &request, &generation)?
+        else {
+            return Err("缺少文件名结果".into());
+        };
+        assert!(!truncated);
+        assert_eq!(paths.len(), 2);
         Ok(())
     }
 }

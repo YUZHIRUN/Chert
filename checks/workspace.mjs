@@ -230,6 +230,35 @@ try {
   console.log('预览复用、双击保留、编辑保留、固定与 Ctrl+Tab 通过')
 
   const originalWidth = await sidebarWidth(page)
+  const sidebarHandle = divider(page)
+  for (const type of ['pointercancel', 'lostpointercapture', 'pointerup']) {
+    // Exercise a release coordinate that the browser never delivered in a pointermove.
+    await sidebarHandle.evaluate((handle, type) => {
+      handle.addEventListener(
+        'pointerdown',
+        (event) => {
+          handle.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              pointerId: event.pointerId,
+              pointerType: event.pointerType,
+              clientX: event.clientX + 32,
+              clientY: event.clientY,
+            }),
+          )
+        },
+        { once: true },
+      )
+    }, type)
+    await sidebarHandle.click()
+    near(
+      await sidebarWidth(page),
+      originalWidth + (type === 'pointerup' ? 32 : 0),
+      type + ' 结束拖动时的宽度',
+    )
+  }
+  await sidebarHandle.dblclick()
+  near(await sidebarWidth(page), originalWidth, '分隔线应恢复默认宽度')
   const editorWidth = () => page.locator('main').evaluate((el) => el.getBoundingClientRect().width)
   const originalEditor = await editorWidth()
   await first.getByLabel('代码编辑区').focus()

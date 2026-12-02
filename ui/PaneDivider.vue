@@ -28,6 +28,7 @@ function move(event) {
 
 function finish(event) {
   if (event.pointerId !== drag?.id) return
+  if (event.type === 'pointerup') move(event)
   drag = null
   dragging.value = false
   if (event.currentTarget.hasPointerCapture(event.pointerId))
