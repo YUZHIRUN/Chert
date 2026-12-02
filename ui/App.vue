@@ -24,6 +24,10 @@ import {
   Minus,
   Square,
   CircleAlert,
+  Check,
+  Sun,
+  Moon,
+  Monitor,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
 import flintMark from './chert-flint.svg'
@@ -66,6 +70,11 @@ const groups = computed(() => {
 })
 const appearance = ref(localStorage.getItem('chert.theme') || 'system'),
   fontSize = ref(Math.max(10, Math.min(26, Number(localStorage.getItem('chert.font')) || 14)))
+const themes = [
+  { value: 'system', label: '跟随系统', icon: Monitor },
+  { value: 'light', label: '浅色', icon: Sun },
+  { value: 'dark', label: '深色', icon: Moon },
+]
 const showLineNumbers = ref(localStorage.getItem('chert.lines') !== 'false')
 const wrapLines = ref(localStorage.getItem('chert.wrap') === 'true')
 const lineField = ref(null),
@@ -359,7 +368,20 @@ const menuItems = computed(() => ({
     ['跳转到行…', 'Ctrl+G', showLineBar, !active.value],
     ['跳转到定义', 'F12', definition, !active.value || !root.value],
   ],
+  主题: themes.map(({ value, label, icon }) => [
+    label,
+    '',
+    () => {
+      appearance.value = value
+    },
+    false,
+    appearance.value === value,
+    icon,
+  ]),
 }))
+function hoverMenu(event, label) {
+  if (event.pointerType === 'mouse' && menu.value) menu.value = label
+}
 async function focusMenu(label) {
   menu.value = label
   await nextTick()
@@ -375,9 +397,23 @@ function menuKey(event) {
     document.querySelector('[data-menu="' + label + '"]')?.focus()
     event.preventDefault()
   }
+  if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    const labels = Object.keys(menuItems.value)
+    const offset = event.key === 'ArrowRight' ? 1 : -1
+    const target = labels[(labels.indexOf(menu.value) + offset + labels.length) % labels.length]
+    event.preventDefault()
+    focusMenu(target)
+  }
   if (['ArrowDown', 'ArrowUp'].includes(event.key) && items.length) {
     event.preventDefault()
-    items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus()
+    const down = event.key === 'ArrowDown'
+    const target =
+      index < 0
+        ? down
+          ? 0
+          : items.length - 1
+        : (index + (down ? 1 : -1) + items.length) % items.length
+    items[target].focus()
   }
 }
 function hotkey(event) {
@@ -495,6 +531,7 @@ onBeforeUnmount(() => {
             :aria-expanded="menu === label"
             aria-haspopup="menu"
             @click="menu = menu === label ? '' : label"
+            @pointerenter="hoverMenu($event, label)"
             @keydown.down.prevent="focusMenu(label)"
           >
             {{ label }}
@@ -503,12 +540,16 @@ onBeforeUnmount(() => {
             <button
               v-for="item in items"
               :key="item[0]"
-              role="menuitem"
+              :role="item[4] === undefined ? 'menuitem' : 'menuitemradio'"
+              :aria-checked="item[4]"
               :disabled="!!item[3]"
               @click="safe(item[2])"
             >
-              <span>{{ item[0] }}</span
-              ><kbd>{{ item[1] }}</kbd>
+              <span class="menu-caption"
+                ><component v-if="item[5]" :is="item[5]" :size="15" />{{ item[0] }}</span
+              >
+              <Check v-if="item[4]" :size="15" class="menu-check" />
+              <kbd v-else-if="item[1]">{{ item[1] }}</kbd>
             </button>
           </div>
         </div>
@@ -552,24 +593,20 @@ onBeforeUnmount(() => {
         </button>
       </nav>
       <aside v-if="(root && sidebar === 'files') || sidebar === 'search'" class="side">
-        <div class="side-head">
-          <component :is="sidebar === 'search' ? Search : FolderOpen" :size="18" />
-          <div>
-            <h2>{{ sidebar === 'search' ? '工程搜索' : fileName(root) }}</h2>
-            <small :title="root">{{ root || '尚未打开工程' }}</small>
+        <FileTree
+          v-if="sidebar === 'files'"
+          :path="root"
+          :revision="treeRevision"
+          :active="active?.path"
+          @open="(path) => safe(() => openPath(path))"
+          @error="fail"
+        />
+        <template v-else>
+          <div class="side-head">
+            <Search :size="17" />
+            <h2>工程搜索</h2>
           </div>
-        </div>
-        <div v-if="sidebar === 'files'" class="tree-scroll">
-          <FileTree
-            :path="root"
-            :revision="treeRevision"
-            :active="active?.path"
-            @open="(path) => safe(() => openPath(path))"
-            @error="fail"
-          />
-        </div>
-        <template v-else
-          ><div class="search-modes" role="group" aria-label="搜索方式">
+          <div class="search-modes" role="group" aria-label="搜索方式">
             <button :aria-pressed="searchMode === 'content'" @click="openSearch('content')">
               文件内容
             </button>
