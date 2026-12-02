@@ -84,6 +84,14 @@ const phrases = {
   'Fold line': '折叠行',
   'Unfold line': '展开行',
 }
+function foldMarker(expanded) {
+  const marker = document.createElement('span')
+  marker.className = expanded ? 'fold-marker is-expanded' : 'fold-marker'
+  marker.title = expanded ? '折叠行' : '展开行'
+  return marker
+}
+const foldControls = foldGutter({ markerDOM: foldMarker })
+
 function theme() {
   return EditorView.theme({}, { dark: props.dark })
 }
@@ -105,7 +113,7 @@ function show(tab) {
       doc: tab.text,
       extensions: [
         display.of(editorDisplay()),
-        foldGutter(),
+        foldControls,
         history(),
         drawSelection(),
         highlightSpecialChars(),

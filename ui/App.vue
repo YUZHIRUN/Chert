@@ -11,8 +11,6 @@ import {
   defineAsyncComponent,
 } from 'vue'
 import {
-  ArrowLeft,
-  ArrowRight,
   Files,
   Search,
   Settings,
@@ -74,9 +72,6 @@ const lineField = ref(null),
   lineInput = ref(''),
   lineError = ref(''),
   lineBar = ref(false)
-const back = ref([]),
-  forward = ref([]),
-  travelling = ref(false)
 let pendingJump
 const media = matchMedia('(prefers-color-scheme: dark)'),
   systemDark = ref(media.matches)
@@ -130,31 +125,7 @@ function safe(action) {
   menu.value = ''
   Promise.resolve().then(action).catch(fail)
 }
-function location() {
-  const tab = active.value
-  if (!tab) return null
-  const head = tab.state?.selection.main.head ?? 0
-  const row = tab.state?.doc.lineAt(head)
-  return {
-    id: tab.id,
-    path: tab.path,
-    line: (row?.number ?? 1) - 1,
-    column: head - (row?.from ?? 0),
-  }
-}
-function pushLocation(stack, point) {
-  if (!point) return
-  const last = stack.value.at(-1)
-  if (last?.id === point.id && last.line === point.line && last.column === point.column) return
-  stack.value = [...stack.value.slice(-99), point]
-}
-function remember(point) {
-  if (!point) return
-  pushLocation(back, point)
-  forward.value = []
-}
-function activate(tab, record = true) {
-  if (tab.id !== activeId.value && record) remember(location())
+function activate(tab) {
   ++navGeneration
   pendingJump = null
   lineBar.value = false
@@ -178,31 +149,9 @@ watch(activeId, async () => {
     ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 })
 watch(pane, flushJump, { flush: 'post' })
-async function travel(from, to) {
-  if (travelling.value || !from.value.length) return
-  travelling.value = true
-  const target = from.value.at(-1),
-    previous = location()
-  try {
-    let tab = tabs.find((tab) => tab.id === target.id || (target.path && tab.path === target.path))
-    if (tab) activate(tab, false)
-    else if (target.path) tab = await openPath(target.path, false)
-    if (!tab) return
-    from.value = from.value.slice(0, -1)
-    pushLocation(to, previous)
-    place(tab, target.line, target.column)
-  } catch (error) {
-    if (from.value.at(-1) === target) from.value = from.value.slice(0, -1)
-    throw error
-  } finally {
-    travelling.value = false
-  }
-}
-const goBack = () => travel(back, forward)
-const goForward = () => travel(forward, back)
 function showLineBar() {
   if (!active.value) return
-  lineInput.value = String((location()?.line ?? 0) + 1)
+  lineInput.value = String(pos.value.line)
   lineError.value = ''
   lineBar.value = true
   nextTick(() => {
@@ -230,8 +179,6 @@ function submitLine() {
     lineError.value = '请输入有效的行号和列号。'
     return
   }
-  const point = location()
-  if (line - 1 !== point.line || column - 1 !== point.column) remember(point)
   lineBar.value = false
   place(active.value, line - 1, column - 1)
 }
@@ -240,7 +187,7 @@ function inProject(path, project) {
   const normalizedRoot = project.replaceAll('\\', '/').replace(/\/$/, '')
   return path.replaceAll('\\', '/').startsWith(normalizedRoot + '/')
 }
-function addFile(data, record = true) {
+function addFile(data) {
   if (!data) return
   let tab = tabs.find((t) => t.path && t.path === data.path)
   if (!tab) {
@@ -260,18 +207,18 @@ function addFile(data, record = true) {
     })
     tabs.push(tab)
   }
-  activate(tab, record)
+  activate(tab)
   return tab
 }
-async function openPath(path, record = true) {
+async function openPath(path) {
   const turn = ++navGeneration
   const existing = tabs.find((t) => t.path === path)
   if (existing) {
-    activate(existing, record)
+    activate(existing)
     return existing
   }
   const result = await api.open(path)
-  if (turn === navGeneration) return addFile(result, record)
+  if (turn === navGeneration) return addFile(result)
 }
 async function changeRoot(path) {
   const result = path ? await api.recent(path) : await api.chooseRoot()
@@ -288,13 +235,6 @@ async function closeTab(tab) {
   if (tab.dirty && !(await api.discard())) return
   const index = tabs.indexOf(tab)
   if (index < 0) return
-  if (!tab.path) {
-    back.value = back.value.filter((point) => point.id !== tab.id)
-    forward.value = forward.value.filter((point) => point.id !== tab.id)
-  } else {
-    for (const point of [...back.value, ...forward.value])
-      if (point.id === tab.id) point.path = tab.path
-  }
   ++navGeneration
   lineBar.value = false
   tabs.splice(index, 1)
@@ -355,15 +295,8 @@ async function definition() {
       message.value = '此位置没有可跳转的定义。'
       return
     }
-    const previous = location()
-    const target = await openPath(result.path, false)
+    const target = await openPath(result.path)
     if (target) {
-      if (
-        previous.id !== target.id ||
-        previous.line !== result.line ||
-        previous.column !== result.column
-      )
-        remember(previous)
       place(target, result.line, result.column)
       message.value = ''
     }
@@ -380,17 +313,9 @@ function openSearch(mode) {
   })
 }
 async function jumpMatch(hit) {
-  const previous = location(),
-    needle = textQuery.value
-  const tab = await openPath(hit.path, false)
-  if (tab) {
-    if (
-      previous &&
-      (previous.id !== tab.id || previous.line !== hit.line || previous.column !== hit.column)
-    )
-      remember(previous)
-    place(tab, hit.line, hit.column, needle)
-  }
+  const needle = textQuery.value
+  const tab = await openPath(hit.path)
+  if (tab) place(tab, hit.line, hit.column, needle)
 }
 function switchPane(value) {
   sidebar.value = sidebar.value === value ? '' : value
@@ -430,8 +355,6 @@ const menuItems = computed(() => ({
     ],
   ],
   转到: [
-    ['后退', 'Alt+←', () => travel(back, forward), !back.value.length],
-    ['前进', 'Alt+→', () => travel(forward, back), !forward.value.length],
     ['跳转到行…', 'Ctrl+G', showLineBar, !active.value],
     ['跳转到定义', 'F12', definition, !active.value || !root.value],
   ],
@@ -475,10 +398,6 @@ function hotkey(event) {
     if (key === 'p') action = () => openSearch('file')
     if (key === 'f' && event.shiftKey) action = () => openSearch('content')
   }
-  if (event.altKey && !mod && !event.shiftKey && key === 'arrowleft')
-    action = () => travel(back, forward)
-  if (event.altKey && !mod && !event.shiftKey && key === 'arrowright')
-    action = () => travel(forward, back)
   if (key === 'f12') action = definition
   if (action) {
     event.preventDefault()
@@ -718,29 +637,7 @@ onBeforeUnmount(() => {
         </template>
       </aside>
       <main>
-        <div
-          v-if="tabs.length || back.length || forward.length"
-          class="tabs"
-          aria-label="打开的文件"
-        >
-          <div class="travel" aria-label="导航历史">
-            <button
-              title="后退（Alt+←）"
-              aria-label="后退"
-              :disabled="!back.length || travelling"
-              @click="safe(goBack)"
-            >
-              <ArrowLeft :size="15" />
-            </button>
-            <button
-              title="前进（Alt+→）"
-              aria-label="前进"
-              :disabled="!forward.length || travelling"
-              @click="safe(goForward)"
-            >
-              <ArrowRight :size="15" />
-            </button>
-          </div>
+        <div v-if="tabs.length" class="tabs" aria-label="打开的文件">
           <div class="documents">
             <div
               v-for="tab in tabs"

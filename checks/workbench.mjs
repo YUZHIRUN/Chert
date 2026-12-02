@@ -181,10 +181,22 @@ try {
   await page.keyboard.press('Enter')
   const status = page.locator('.shell > footer')
   await status.filter({ hasText: '行 3，列 5' }).waitFor()
-  await page.getByRole('button', { name: '后退', exact: true }).click()
-  await status.filter({ hasText: '行 1，列 1' }).waitFor()
-  await page.keyboard.press('Alt+ArrowRight')
-  await status.filter({ hasText: '行 3，列 5' }).waitFor()
+  const tabStrip = page.getByLabel('打开的文件')
+  await tabStrip.locator('.tab-current').waitFor()
+  assert.equal(await tabStrip.getByRole('button', { name: /^(前进|后退)$/ }).count(), 0)
+  const fold = page.locator('.cm-foldGutter [title="折叠行"]:visible')
+  const declaration = editor.locator('.cm-line').filter({ hasText: 'int main' })
+  await fold.waitFor()
+  const marker = await fold.boundingBox()
+  const code = await declaration.boundingBox()
+  const numbers = await page.locator('.cm-lineNumbers').boundingBox()
+  assert.ok(marker && code && numbers)
+  assert.ok(Math.abs(marker.y + marker.height / 2 - (code.y + code.height / 2)) <= 1)
+  assert.ok(marker.x >= numbers.x + numbers.width && code.x - (marker.x + marker.width) >= 3)
+  await fold.click()
+  await editor.locator('.cm-foldPlaceholder').waitFor()
+  await page.locator('.cm-foldGutter [title="展开行"]:visible').click()
+  await editor.locator('.cm-line').filter({ hasText: 'return add_one' }).waitFor()
   await editor.click()
   await page.keyboard.press('Control+End')
   await page.keyboard.insertText('// 中文保存验证')
@@ -205,7 +217,8 @@ try {
   await page.locator('.shell > footer').filter({ hasText: '行 2，列 7' }).waitFor()
   await page.screenshot({ path: join(screenshots, 'project-search.png') })
   await page.keyboard.press('Alt+ArrowLeft')
-  await page.locator('.tab-current').filter({ hasText: 'main.c' }).waitFor()
+  assert.equal(await page.locator('.tab-current .document-name').textContent(), 'signal.rs')
+  await page.locator('.tab > button:first-child').filter({ hasText: 'main.c' }).click()
   await page.getByRole('button', { name: '工程文件树', exact: true }).click()
   await editor.click()
   await page.keyboard.press('Control+Home')
@@ -237,10 +250,6 @@ try {
     await page.locator('.tab-current').filter({ hasText: 'counter.h' }).waitFor()
     await page.locator('footer').filter({ hasText: '行 2' }).waitFor()
     await page.screenshot({ path: join(screenshots, 'definition.png') })
-    await page.keyboard.press('Alt+ArrowLeft')
-    await page.locator('.tab-current').filter({ hasText: 'main.c' }).waitFor()
-    await page.getByRole('button', { name: '前进', exact: true }).click()
-    await page.locator('.tab-current').filter({ hasText: 'counter.h' }).waitFor()
   }
   const languageTree = await windowsTree(app)
   if (languageTree && process.env.CHERT_TEST_NO_CLANGD !== '1')
@@ -271,7 +280,7 @@ try {
     checks: [
       '欢迎页',
       '设置遮罩、关闭焦点、字号、行号、折行',
-      '行列跳转和前进后退',
+      '行列跳转、标签栏和折叠边栏对齐',
       '跨文件正文搜索、UTF-16 列和未保存编辑',
       '新建',
       '真实编辑与保存',

@@ -162,27 +162,6 @@ footer,
 :root[data-theme='dark'] .brand strong {
   background-image: linear-gradient(135deg, #e0f2fe 0%, #7dd3fc 45%, #38bdf8 100%);
 }
-.travel {
-  display: flex;
-  align-items: center;
-  align-self: stretch;
-  flex: none;
-  gap: 2px;
-  padding: 0 6px;
-  border-right: 1px solid var(--fine);
-}
-.travel button {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 28px;
-  border-radius: 6px;
-  color: var(--muted);
-}
-.travel button:hover:enabled {
-  color: var(--primary);
-  background: var(--hover);
-}
 .goto-bar {
   display: flex;
   align-items: center;
@@ -555,7 +534,8 @@ main {
 }
 .cm-editor .cm-scroller {
   font-family: 'JetBrains Mono', Consolas, 'Noto Sans Mono', monospace;
-  line-height: 1.52;
+  --code-line-height: 1.52em;
+  line-height: var(--code-line-height);
 }
 .cm-editor.cm-focused {
   outline: none;
@@ -564,6 +544,38 @@ main {
   background: var(--surface);
   color: var(--muted);
   border-right: 1px solid var(--fine);
+}
+.cm-editor .cm-lineNumbers .cm-gutterElement {
+  min-width: calc(3ch + 17px);
+  padding: 0 7px 0 10px;
+  font-variant-numeric: tabular-nums;
+}
+.cm-editor .cm-foldGutter {
+  width: 23px;
+}
+.cm-editor .cm-foldGutter .fold-marker {
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: var(--code-line-height);
+  padding: 0;
+  margin-inline: 1px 3px;
+  border-radius: 4px;
+}
+.fold-marker::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateX(-1px) rotate(-45deg);
+}
+.fold-marker.is-expanded::before {
+  transform: translateY(-1px) rotate(45deg);
+}
+.fold-marker:hover {
+  background: var(--hover);
+  color: var(--primary-hover);
 }
 .cm-editor .cm-content {
   caret-color: var(--primary);
