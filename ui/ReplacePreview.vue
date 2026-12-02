@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, shallowRef } from 'vue'
+import MicaCheckbox from './MicaCheckbox.vue'
 import {
   Check,
   ChevronDown,
@@ -223,13 +224,12 @@ defineExpose({ show, invalidate })
         </header>
         <div v-if="!report" class="selection-bar">
           <label>
-            <input
-              type="checkbox"
+            <MicaCheckbox
               aria-label="选择全部匹配"
               :checked="availableCount > 0 && selectedCount === availableCount"
               :indeterminate="selectedCount > 0 && selectedCount < availableCount"
               :disabled="!availableCount || applying || stale"
-              @change="setAll($event.target.checked)"
+              @change="setAll"
             />
             全选
           </label>
@@ -274,8 +274,7 @@ defineExpose({ show, invalidate })
               class="replace-file"
             >
               <div class="replace-file-head">
-                <input
-                  type="checkbox"
+                <MicaCheckbox
                   :aria-label="'选择文件 ' + nameOf(file.path)"
                   :checked="
                     !!selectedFor(file.path)?.size &&
@@ -286,7 +285,7 @@ defineExpose({ show, invalidate })
                     selectedFor(file.path).size < file.matches.length
                   "
                   :disabled="Boolean(file.message) || !file.matches.length || applying || stale"
-                  @change="setFile(file, $event.target.checked)"
+                  @change="setFile(file, $event)"
                 />
                 <button
                   class="file-disclosure"
@@ -317,12 +316,11 @@ defineExpose({ show, invalidate })
                 >
                   <div class="hit-head">
                     <label>
-                      <input
-                        type="checkbox"
+                      <MicaCheckbox
                         :aria-label="'选择' + position(match)"
                         :checked="!!selectedFor(file.path)?.has(index)"
                         :disabled="applying || stale"
-                        @change="setHit(file.path, index, $event.target.checked)"
+                        @change="setHit(file.path, index, $event)"
                       />
                       <span>{{ position(match) }}</span>
                     </label>
@@ -516,19 +514,6 @@ defineExpose({ show, invalidate })
 .selection-bar label {
   color: var(--title);
   font-weight: 550;
-}
-input[type='checkbox'] {
-  width: 15px;
-  height: 15px;
-  flex: none;
-  margin: 0;
-  accent-color: var(--primary);
-  cursor: pointer;
-  box-shadow: none;
-}
-input[type='checkbox']:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
 }
 .preview-scroll {
   min-height: 0;

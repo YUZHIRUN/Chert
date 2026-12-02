@@ -61,6 +61,29 @@ function fileGroup(dialog, name) {
     has: dialog.page().getByRole('checkbox', { name: '选择文件 ' + name, exact: true }),
   })
 }
+async function checkboxAppearance(checkbox) {
+  return checkbox.evaluate((input) => {
+    const box = input.parentElement.querySelector('.gui-check__box')
+    if (!box) throw Error('缺少 Mica 复选框绘制面。')
+    const style = getComputedStyle(box)
+    const target = input.getBoundingClientRect()
+    const dash = getComputedStyle(box, '::after')
+    return {
+      width: box.getBoundingClientRect().width,
+      height: box.getBoundingClientRect().height,
+      radius: parseFloat(style.borderTopLeftRadius),
+      targetWidth: target.width,
+      targetHeight: target.height,
+      fill: style.backgroundColor + ' ' + style.backgroundImage,
+      focus: style.boxShadow + ' ' + style.outline,
+      keyboard: input === document.activeElement && input.matches(':focus-visible'),
+      mixed: input.indeterminate,
+      tick: getComputedStyle(box.querySelector('svg')).opacity,
+      dash: dash.content === 'none' ? null : [parseFloat(dash.width), parseFloat(dash.height)],
+      opacity: parseFloat(style.opacity),
+    }
+  })
+}
 const reportFor = (dialog, name) =>
   dialog.locator('.replace-report-file[data-path]').filter({
     has: dialog.page().getByText(name, { exact: true }),
@@ -78,6 +101,7 @@ try {
     env,
   })
   const page = await app.firstWindow()
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
   page.setDefaultTimeout(14000)
   page.on('pageerror', (error) => errors.push(error.message))
   const button = (name) => page.getByRole('button', { name, exact: true })
@@ -105,18 +129,51 @@ try {
   const second = changes.nth(1)
   assert.match(await second.innerText(), /CODE_22/)
   assert.match(await second.innerText(), /signal_22/)
-  await preview.getByRole('checkbox', { name: '选择全部匹配', exact: true }).uncheck()
+  const selectAll = preview.getByRole('checkbox', { name: '选择全部匹配', exact: true })
+  const selectFile = core.getByRole('checkbox', { name: '选择文件 通道.rs', exact: true })
+  const firstHit = changes.first().getByRole('checkbox')
+  const normal = await checkboxAppearance(selectAll)
+  for (const checkbox of [selectAll, selectFile, firstHit]) {
+    const { width, height, radius, targetWidth, targetHeight } = await checkboxAppearance(checkbox)
+    assert.deepEqual([width, height, radius], [18, 18, 5], '三级复选框的视觉尺寸和圆角一致')
+    assert.ok(targetWidth >= 24 && targetHeight >= 24, '可点击区域至少 24 × 24')
+    assert.ok(await checkbox.isChecked())
+  }
+  assert.equal(normal.tick, '1')
+  assert.equal(normal.dash, null)
+  await finish.focus()
+  await page.keyboard.press('Tab')
+  const focused = await checkboxAppearance(selectAll)
+  assert.ok(focused.keyboard, 'Tab 焦点落到全选框')
+  assert.notEqual(focused.focus, normal.focus, '自绘框显示键盘焦点环')
+  await page.keyboard.press('Space')
+  assert.equal(await selectAll.isChecked(), false)
   assert.equal(await apply.isDisabled(), true)
-  await preview.getByRole('checkbox', { name: '选择全部匹配', exact: true }).check()
+  assert.equal(await firstHit.isChecked(), false)
+  const empty = await checkboxAppearance(selectAll)
+  assert.equal(empty.tick, '0')
+  assert.equal(empty.dash, null)
+  assert.notEqual(empty.fill, normal.fill, '浅色未选中和选中有独立填充')
+  await page.keyboard.press('Space')
+  assert.ok(await firstHit.isChecked())
   await preview.getByRole('checkbox', { name: '选择文件 跳过.rs', exact: true }).uncheck()
-  await changes.first().getByRole('checkbox').uncheck()
+  await firstHit.uncheck()
+  for (const checkbox of [selectAll, selectFile]) {
+    const partial = await checkboxAppearance(checkbox)
+    assert.ok(partial.mixed)
+    assert.equal(partial.tick, '0')
+    assert.deepEqual(partial.dash, [8, 2], '半选显示短横线')
+  }
+  assert.ok(await changes.nth(1).getByRole('checkbox').isChecked())
   const third = changes.nth(2)
   await third.getByRole('button', { name: /编辑.*替换文本/ }).click()
   await preview.getByRole('textbox', { name: '单处替换文本' }).fill('手动_标定')
   await preview.getByRole('button', { name: '完成编辑', exact: true }).click()
   assert.match(await third.innerText(), /手动_标定/)
   for (const [name, text] of Object.entries(initial)) await diskEquals(name, text)
-  await page.screenshot({ path: join(screenshots, 'r05-replace-preview.png') })
+  await finish.focus()
+  await page.keyboard.press('Tab')
+  await page.screenshot({ path: join(screenshots, 'r05-replace-preview.png'), animations: 'disabled' })
   await apply.click()
   await reportFor(preview, '通道.rs').waitFor()
   assert.match(await reportFor(preview, '草稿.rs').innerText(), /待保存|未保存|缓冲/)
@@ -156,7 +213,26 @@ try {
   await page.locator('.search-summary').filter({ hasText: '6 个文件，6 处匹配' }).waitFor()
   await openPreview.click()
   await fileGroup(preview, '并发.rs').waitFor()
-  assert.ok(await preview.getByRole('checkbox', { name: '选择文件 预先只读.rs', exact: true }).isDisabled())
+  const disabledFile = preview.getByRole('checkbox', { name: '选择文件 预先只读.rs', exact: true })
+  assert.ok(await disabledFile.isDisabled())
+  assert.equal(await disabledFile.isChecked(), false)
+  assert.ok((await checkboxAppearance(disabledFile)).opacity < 1, '只读文件的框使用禁用配色')
+  const darkChecked = await checkboxAppearance(selectAll)
+  assert.notEqual(darkChecked.fill, normal.fill, '深色主题使用独立的选中填充')
+  for (const disclosure of await preview.locator('.replace-file-head button[aria-expanded]').all()) {
+    if (await disclosure.getAttribute('aria-expanded') === 'true') await disclosure.click()
+  }
+  const temporaryChoice = preview.getByRole('checkbox', { name: '选择文件 并发.rs', exact: true })
+  await temporaryChoice.uncheck()
+  await finish.focus()
+  await page.keyboard.press('Tab')
+  assert.ok((await checkboxAppearance(selectAll)).mixed)
+  assert.ok((await checkboxAppearance(selectAll)).keyboard)
+  await disabledFile.focus()
+  assert.equal(await disabledFile.evaluate((node) => node === document.activeElement), false)
+  await page.screenshot({ path: join(screenshots, 'r05-replace-preview-dark.png'), animations: 'disabled' })
+  await temporaryChoice.check()
+  console.log('Mica 替换复选框的三级大小与点击区、明暗填充、半选、禁用、Tab 焦点和空格切换通过。')
   await other.bringToFront()
   await setDraft(other, otherDraft)
   await page.bringToFront()
