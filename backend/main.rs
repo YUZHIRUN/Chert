@@ -2,7 +2,7 @@ mod definition;
 mod search;
 mod workspace_files;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -11,6 +11,8 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use tempfile::NamedTempFile;
+
+const EDITABLE_FILE_LIMIT: u64 = 32 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -28,6 +30,8 @@ struct Request {
     column: usize,
     #[serde(default)]
     documents: HashMap<PathBuf, String>,
+    #[serde(default)]
+    details: bool,
     #[serde(default)]
     files: Vec<PathBuf>,
     #[serde(default)]
@@ -63,7 +67,7 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     let info = fs::metadata(path).map_err(|e| e.to_string())?;
-    if !info.is_file() || info.len() > 32 * 1024 * 1024 {
+    if !info.is_file() || info.len() > EDITABLE_FILE_LIMIT {
         return Err("请选择不超过 32 MiB 的普通文本文件。".into());
     }
     fs::read(path).map_err(|e| format!("读取失败。{e}"))
@@ -251,8 +255,12 @@ fn reply(id: u64, result: Result<Value>) -> io::Result<()> {
         Ok(value) => json!({"id":id,"value":value}),
         Err(error) => json!({"id":id,"error":error}),
     };
+    write_message(&value)
+}
+
+fn write_message(message: &impl Serialize) -> io::Result<()> {
     let mut out = io::stdout().lock();
-    serde_json::to_writer(&mut out, &value)?;
+    serde_json::to_writer(&mut out, message)?;
     out.write_all(b"\n")?;
     out.flush()
 }
@@ -271,6 +279,28 @@ fn main() -> io::Result<()> {
     });
     let mut workspace = Workspace::default();
     let search_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (search_send, search_receive) = mpsc::channel::<(Vec<PathBuf>, Request)>();
+    let search_worker = std::thread::spawn({
+        let generation = search_generation.clone();
+        move || {
+            #[derive(Serialize)]
+            struct Response<T> {
+                id: u64,
+                value: T,
+            }
+            while let Ok((roots, request)) = search_receive.recv() {
+                let id = request.id;
+                let result = match search::find(roots, &request, &generation) {
+                    Ok(value) => write_message(&Response { id, value }),
+                    Err(error) => reply(id, Err(error)),
+                };
+                if let Err(error) = result {
+                    eprintln!("{error}");
+                    break;
+                }
+            }
+        }
+    });
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut request: Request = match serde_json::from_str(&line) {
@@ -291,14 +321,15 @@ fn main() -> io::Result<()> {
             reply(id, Ok(Value::Null))?;
         } else if matches!(request.method.as_str(), "findFile" | "findContent") {
             if !workspace.roots.is_empty() {
+                request.documents.retain(|path, _| {
+                    workspace.in_root(path)
+                        && (workspace.opened.contains_key(path) || path.is_file())
+                });
                 let roots = workspace.roots.clone();
                 search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
-                let generation = search_generation.clone();
-                std::thread::spawn(move || {
-                    if let Err(error) = reply(id, search::find(roots, &request, &generation)) {
-                        eprintln!("{error}");
-                    }
-                });
+                if search_send.send((roots, request)).is_err() {
+                    reply(id, Err("工程搜索线程已退出。".into()))?;
+                }
             } else {
                 reply(id, Err("请先打开工程。".into()))?;
             }
@@ -337,6 +368,10 @@ fn main() -> io::Result<()> {
             reply(id, workspace.execute(request))?;
         }
     }
+    drop(search_send);
+    search_worker
+        .join()
+        .map_err(|_| io::Error::other("工程搜索线程意外退出。"))?;
     drop(send);
     worker
         .join()

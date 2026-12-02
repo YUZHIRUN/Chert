@@ -25,7 +25,11 @@ function launch() {
   })
   const pending = new Map<
     number,
-    { resolve: (result: unknown) => void; reject: (error: Error) => void }
+    {
+      resolve: (result: unknown) => void
+      reject: (error: Error) => void
+      onSearchBatch?: (matches: unknown[]) => void
+    }
   >()
   const rejectAll = (error: Error) => {
     for (const request of pending.values()) request.reject(error)
@@ -42,6 +46,11 @@ function launch() {
       const response = JSON.parse(line)
       const request = pending.get(response.id)
       if (!request) return
+      if (response.event === 'searchBatch') {
+        if (!Array.isArray(response.matches)) throw new Error('搜索结果批次无效。')
+        request.onSearchBatch?.(response.matches)
+        return
+      }
       pending.delete(response.id)
       if (response.error) request.reject(new Error(response.error))
       else request.resolve(response.value)
@@ -56,13 +65,17 @@ export class Backend {
   private serial = 0
   private closed = false
 
-  request(method: string, data: Record<string, unknown> = {}): Promise<unknown> {
+  request(
+    method: string,
+    data: Record<string, unknown> = {},
+    onSearchBatch?: (matches: unknown[]) => void,
+  ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('窗口已关闭。'))
     if (!this.current) this.current = launch()
     const service = this.current
     const id = ++this.serial
     return new Promise((resolve, reject) => {
-      service.pending.set(id, { resolve, reject })
+      service.pending.set(id, { resolve, reject, onSearchBatch })
       service.child.stdin.write(JSON.stringify({ ...data, method, id }) + '\n', (error) => {
         if (error) {
           service.pending.delete(id)

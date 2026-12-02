@@ -160,10 +160,15 @@ handle('restoreFile', async (state, path: string) => {
   return state.workspace.open(path, true)
 })
 handle('cancelSearch', (state) => state.workspace.backend.request('cancelSearch'))
-handle('findContent', (state, text: string, documents: Record<string, string>) =>
-  state.workspace.backend.request('findContent', { text, documents }),
+handle('findContent', (state, text: string, documents: Record<string, string>, token?: number) =>
+  state.workspace.backend.request('findContent', { text, documents }, (matches) => {
+    if (token !== undefined && !state.win.isDestroyed())
+      state.win.webContents.send('chert:searchBatch', { token, matches })
+  }),
 )
-handle('findFile', (state, text: string) => state.workspace.backend.request('findFile', { text }))
+handle('findFile', (state, text: string, details = false) =>
+  state.workspace.backend.request('findFile', { text, details }),
+)
 handle('list', (state, path: string) => state.workspace.backend.request('list', { path }))
 handle('open', (state, path: string) => state.workspace.open(path))
 handle('closeFile', (state, path: string) => state.workspace.closeFile(path))

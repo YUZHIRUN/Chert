@@ -9,6 +9,8 @@ name = "chert-core"
 path = "backend/main.rs"
 
 [dependencies]
+ignore = "0.4.24"
+memchr = "2.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -16,3 +18,10 @@ url = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Keep search primitives optimized when running the desktop development build.
+[profile.dev.package.chert-core]
+opt-level = 2
+
+[profile.dev.package.memchr]
+opt-level = 2

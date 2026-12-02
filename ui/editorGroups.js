@@ -5,6 +5,7 @@ export function useEditorGroups(tabs) {
   function makeGroup() {
     return reactive({
       id: String(++sequence),
+      weight: 1,
       ids: [],
       activeId: '',
       pinned: [],
@@ -36,7 +37,11 @@ export function useEditorGroups(tabs) {
   }
   function dropEmptyGroups() {
     for (const group of [...groups]) {
-      if (!group.ids.length && groups.length > 1) groups.splice(groups.indexOf(group), 1)
+      if (group.ids.length || groups.length === 1) continue
+      const index = groups.indexOf(group)
+      const neighbor = groups[index - 1] || groups[index + 1]
+      neighbor.weight += group.weight
+      groups.splice(index, 1)
     }
     if (!groups.some((group) => group.id === focusedId.value)) focusedId.value = groups[0].id
   }
@@ -75,14 +80,24 @@ export function useEditorGroups(tabs) {
     if (!previous.activeId) return
     keep(previous.activeId)
     const group = makeGroup()
+    previous.weight /= 2
+    group.weight = previous.weight
     groups.splice(groups.indexOf(previous) + 1, 0, group)
     group.views[previous.activeId] = { ...previous.views[previous.activeId] }
     group.ids.push(previous.activeId)
     select(group, previous.activeId)
   }
+  function setWidths(widths) {
+    const total = widths.reduce((sum, width) => sum + width, 0)
+    if (!total) return
+    groups.forEach((group, index) => {
+      group.weight = widths[index] / total
+    })
+  }
   function exportGroups() {
-    return groups.map(({ id, ids, activeId, pinned, preview, views }) => ({
+    return groups.map(({ id, weight, ids, activeId, pinned, preview, views }) => ({
       id,
+      weight,
       ids: [...ids],
       activeId,
       pinned: [...pinned],
@@ -96,6 +111,8 @@ export function useEditorGroups(tabs) {
     for (const entry of Array.isArray(session.groups) ? session.groups : []) {
       if (!entry || !Array.isArray(entry.ids)) continue
       const group = makeGroup()
+      if (Number.isFinite(entry.weight) && entry.weight > 0 && entry.weight <= 1)
+        group.weight = entry.weight
       group.ids = [...new Set(entry.ids.map((id) => ids.get(id)).filter(Boolean))]
       if (!group.ids.length) continue
       group.activeId = ids.get(entry.activeId)
@@ -125,7 +142,10 @@ export function useEditorGroups(tabs) {
       if (entry.id === session.focusedGroup) selected = group.id
       restored.push(group)
     }
-    if (restored.length) groups.splice(0, groups.length, ...restored)
+    if (restored.length) {
+      groups.splice(0, groups.length, ...restored)
+      setWidths(restored.map((group) => group.weight))
+    }
     for (const id of ids.values()) {
       if (!groups.some((group) => group.ids.includes(id))) groups[0].ids.push(id)
     }
@@ -149,6 +169,7 @@ export function useEditorGroups(tabs) {
     keep,
     pin,
     split,
+    setWidths,
     exportGroups,
     restore,
   }

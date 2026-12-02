@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import executablePath from 'electron'
+
+const temporary = await mkdtemp(join(tmpdir(), 'chert-project-search-'))
+const project = join(temporary, '动力控制')
+const screenshots = resolve('artifacts/windows-preview')
+await mkdir(project)
+await mkdir(screenshots, { recursive: true })
+const small = join(project, 'signal.rs')
+const query = '传感器'
+const prefix = '// 🚙 '
+await writeFile(small, '\uFEFFfn read_signal() {\r\n' + prefix + query + '、' + query + '\r\n}\r\n')
+await mkdir(join(project, 'calibration'))
+await writeFile(join(project, 'calibration', 'sensor.xml'), '<label>传感器</label>\n')
+const filler = Buffer.from('// calibration channel\n'.repeat(48000))
+for (const [name, chunks] of [
+  ['标定记录.txt', 5],
+  ['采样记录.txt', 33],
+]) {
+  const prefixChunks = Array(chunks).fill(filler)
+  await writeFile(
+    join(project, name),
+    Buffer.concat([...prefixChunks, Buffer.from('通道：传感器\n')]),
+  )
+}
+await writeFile(
+  join(project, '错误编码.bin'),
+  Buffer.concat([Buffer.from(query), Buffer.from([0xff])]),
+)
+await writeFile(join(project, '二进制.bin'), Buffer.from(query + '\0'))
+await writeFile(join(project, '批量.txt'), 'channel_tick();\n'.repeat(10001))
+const env = { ...process.env }
+delete env.ELECTRON_RUN_AS_NODE
+const app = await electron.launch({
+  executablePath,
+  args: ['.', '--user-data-dir=' + join(temporary, 'profile'), project, small],
+  env,
+})
+try {
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(18000)
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  const editor = page.getByLabel('代码编辑区', { exact: true })
+  await editor.waitFor()
+  await page.keyboard.press('Control+Shift+f')
+  const field = page.getByLabel('搜索文件内容')
+  const summary = page.locator('.search-summary')
+  const group = (name) =>
+    page.locator('.match-list section').filter({ has: page.getByText(name, { exact: true }) })
+  async function complete() {
+    await page.locator('.search-results[aria-busy="false"]').waitFor()
+    return summary.innerText()
+  }
+  async function expand(name) {
+    const section = group(name)
+    const button = section.locator('.group-toggle')
+    if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click()
+    return section
+  }
+
+  await field.evaluate((input) => {
+    input.addEventListener(
+      'input',
+      () => {
+        const start = performance.now()
+        const container = document.querySelector('.search-results')
+        const timing = { firstMs: null, completeMs: null }
+        window.searchTiming = timing
+        const observer = new MutationObserver(() => {
+          if (container.querySelector('.match-hit') && timing.firstMs === null)
+            timing.firstMs = Math.round(performance.now() - start)
+          if (timing.firstMs !== null && container.getAttribute('aria-busy') === 'false') {
+            timing.completeMs = Math.round(performance.now() - start)
+            observer.disconnect()
+          }
+        })
+        observer.observe(container, { childList: true, subtree: true, attributes: true })
+      },
+      { once: true },
+    )
+  })
+  await field.fill(query)
+  assert.match(await complete(), /4 个文件，5 处匹配/)
+  console.log('输入到首批结果与搜索完成（毫秒）', await page.evaluate(() => window.searchTiming))
+  assert.match(await summary.innerText(), /2 项已跳过/)
+  await page.getByRole('button', { name: '折叠全部结果' }).click()
+  assert.equal(await page.locator('.match-hit').count(), 0)
+  const file = await expand('signal.rs')
+  assert.equal(await file.locator('small').innerText(), '2')
+  const second = file.locator('.match-hit').nth(1)
+  assert.equal(await second.getAttribute('data-column'), String(prefix.length + query.length + 1))
+  await second.click()
+  await page.locator('.shell > footer').filter({ hasText: '行 2，列 11' }).waitFor()
+  for (const name of ['sensor.xml', '标定记录.txt', '采样记录.txt']) await expand(name)
+  await page.screenshot({ path: join(screenshots, 'r03-project-search.png') })
+  const large = await expand('采样记录.txt')
+  await large.locator('.match-hit').click()
+  const dialog = page.getByRole('dialog', { name: '大文件匹配片段' })
+  await dialog.waitFor()
+  assert.match(await dialog.innerText(), /第 1584001 行，第 4 列/)
+  assert.equal(await dialog.locator('mark').innerText(), query)
+  await page.screenshot({ path: join(screenshots, 'r03-large-match.png') })
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+
+  await second.click()
+  await page.keyboard.insertText('压力')
+  await editor.locator('.cm-line').filter({ hasText: '// 🚙 传感器、压力' }).waitFor()
+  await editor.focus()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText('fn update() { /* 修改中的信号 */ }')
+  await page.locator('.tab-current .dirty').waitFor()
+  await field.fill('修改中的信号')
+  assert.match(await complete(), /1 个文件，1 处匹配/)
+  assert.equal(await group('signal.rs').count(), 1)
+  await field.fill(query)
+  assert.match(await complete(), /3 个文件，3 处匹配/)
+  assert.equal(await group('signal.rs').count(), 0)
+  await field.fill('channel_tick')
+  assert.match(await complete(), /前 10,?000 处匹配/)
+  const batch = await expand('批量.txt')
+  const displayed = await batch.locator('.match-hit').count()
+  assert.ok(displayed > 0 && displayed < 100)
+  await batch.getByRole('button', { name: '下一页匹配' }).click()
+  assert.equal(
+    await batch.locator('.match-hit').first().getAttribute('data-line'),
+    String(displayed),
+  )
+
+  await field.fill('calibration')
+  await page.getByRole('button', { name: '停止搜索' }).click()
+  await summary.filter({ hasText: '已停止' }).waitFor()
+  await field.fill('channel_tick')
+  await field.fill('修改中的信号')
+  assert.match(await complete(), /1 个文件，1 处匹配/)
+  await page.getByRole('button', { name: '重新搜索' }).click()
+  assert.match(await complete(), /1 个文件，1 处匹配/)
+  await page.getByRole('button', { name: '清除搜索' }).click()
+  assert.equal(await field.inputValue(), '')
+  assert.equal(await page.locator('.match-list section').count(), 0)
+  const named = join(project, '标定表')
+  await mkdir(named)
+  for (let n = 0; n < 100; n++)
+    await writeFile(join(named, '标定_' + String(n).padStart(3, '0') + '.csv'), '')
+  await page.getByRole('button', { name: '文件名', exact: true }).click()
+  const filename = page.getByLabel('搜索文件名')
+  await filename.fill('标定_')
+  const exactlyAtLimit = await complete()
+  assert.match(exactlyAtLimit, /100 个文件/)
+  assert.doesNotMatch(exactlyAtLimit, /前 100/)
+  await writeFile(join(named, '标定_100.csv'), '')
+  await page.getByRole('button', { name: '重新搜索' }).click()
+  assert.match(await complete(), /前 100 个文件/)
+  assert.equal(
+    await page
+      .locator('button.result')
+      .first()
+      .locator('span')
+      .innerText()
+      .then((text) => text.split('\n')[0]),
+    '标定_000.csv',
+  )
+  assert.deepEqual(errors, [])
+  console.log(
+    '工程搜索桌面验收通过，已核对逐处定位、分组、大文件片段、未保存内容、分页、停止和刷新。',
+  )
+} finally {
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().forEach((window) => window.destroy()),
+  )
+  await app.close()
+  await rm(temporary, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 })
+}

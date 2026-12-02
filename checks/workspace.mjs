@@ -115,8 +115,12 @@ async function waitCount(locator, count) {
 const divider = (page) => page.getByRole('separator', { name: '调整侧栏宽度' })
 const sidebarWidth = (page) =>
   page.locator('.side').evaluate((el) => el.getBoundingClientRect().width)
-async function dragSidebar(page, distance) {
-  const handle = await divider(page).boundingBox()
+const groupWidths = (groups) =>
+  groups.evaluateAll((items) => items.map((el) => el.getBoundingClientRect().width))
+const divideEditors = (page, index) =>
+  page.getByRole('separator', { name: '调整第 ' + index + ' 和第 ' + (index + 1) + ' 栏宽度' })
+async function dragDivider(page, locator, distance) {
+  const handle = await locator.boundingBox()
   assert.ok(handle)
   const x = handle.x + handle.width / 2
   const y = handle.y + handle.height / 2
@@ -230,10 +234,10 @@ try {
   const originalEditor = await editorWidth()
   await first.getByLabel('代码编辑区').focus()
   await goTo(page, 8, 3)
-  await dragSidebar(page, 112)
+  await dragDivider(page, divider(page), 112)
   near(await sidebarWidth(page), originalWidth + 112, '鼠标向右拖动应拓宽文件树')
   near(await editorWidth(), originalEditor - 112, '编辑区应随分隔线等量收窄')
-  await dragSidebar(page, -40)
+  await dragDivider(page, divider(page), -40)
   const savedWidth = await sidebarWidth(page)
   near(savedWidth, originalWidth + 72, '反向拖动应收窄文件树')
   await first.locator('.tab-current .document-name').filter({ hasText: 'signal.rs' }).waitFor()
@@ -295,6 +299,40 @@ try {
   await page.screenshot({ path: join(screenshots, 'r02-split-workspace.png') })
   console.log('分栏文字同步、独立光标和滚动位置通过')
 
+  const equalWidths = await groupWidths(groups)
+  const primaryDivider = divideEditors(page, 1)
+  await dragDivider(page, primaryDivider, 64)
+  const splitWidths = await groupWidths(groups)
+  near(splitWidths[0], equalWidths[0] + 64, '拖动应拓宽左编辑区')
+  near(splitWidths[1], equalWidths[1] - 64, '拖动应等量收窄右编辑区')
+  await page.locator('.shell > footer').filter({ hasText: '行 5，列 2' }).waitFor()
+  await primaryDivider.hover()
+  await page.screenshot({ path: join(screenshots, 'r03-editor-divider.png') })
+
+  await menu(page, '视图', /向右拆分/)
+  await waitCount(groups, 3)
+  const threeWidths = await groupWidths(groups)
+  near(threeWidths[0], splitWidths[0], '向右拆分应保留相邻组以外的宽度')
+  const secondaryDivider = divideEditors(page, 2)
+  await secondaryDivider.press('Home')
+  const minimumPane = Number(await secondaryDivider.getAttribute('aria-valuemin'))
+  near((await groupWidths(groups))[1], minimumPane, 'Home 应到达相邻组最小宽度')
+  await secondaryDivider.press('ArrowRight')
+  near((await groupWidths(groups))[1], minimumPane + 16, '方向键应微调相邻组')
+  await secondaryDivider.press('End')
+  near((await groupWidths(groups))[2], minimumPane, 'End 应保留右组最小宽度')
+  await secondaryDivider.dblclick()
+  const balanced = await groupWidths(groups)
+  near(balanced[1], balanced[2], '双击应等分相邻编辑组')
+  near(balanced[0], splitWidths[0], '调整相邻编辑组应保留第三组位置')
+  await groups.last().getByLabel('代码编辑区').focus()
+  await menu(page, '视图', /关闭编辑器组/)
+  await waitCount(groups, 2)
+  near((await groupWidths(groups))[1], splitWidths[1], '关闭分栏应将空间还给相邻编辑组')
+  await right.getByLabel('代码编辑区').focus()
+  await goTo(page, 5, 2)
+  console.log('编辑分栏指针拖动、三栏联动、键盘和双击通过', { equalWidths, splitWidths, balanced })
+
   const opened = app.waitForEvent('window')
   await menu(page, '文件', /新建窗口/)
   const other = await opened
@@ -330,6 +368,9 @@ try {
   near(await sidebarWidth(otherRestored), otherWidth, '重启后次窗口应恢复自己的宽度')
   const restoredGroups = mainRestored.locator(editorGroups)
   await waitCount(restoredGroups, 2)
+  const restoredWidths = await groupWidths(restoredGroups)
+  near(restoredWidths[0], splitWidths[0], '重启后应恢复左编辑区宽度')
+  near(restoredWidths[1], splitWidths[1], '重启后应恢复右编辑区宽度')
   await waitCount(mainRestored.locator('.tree-root'), 2)
   const restoreLeft = restoredGroups.first(),
     restoreRight = restoredGroups.nth(1)
@@ -368,6 +409,12 @@ try {
     await sidebarWidth(mainRestored),
     (savedWidth * afterResize) / beforeResize,
     '缩放窗口应保留侧栏比例',
+  )
+  const narrowWidths = await groupWidths(restoredGroups)
+  near(
+    narrowWidths[0],
+    ((narrowWidths[0] + narrowWidths[1]) * splitWidths[0]) / (splitWidths[0] + splitWidths[1]),
+    '窗口缩放应保留分栏比例',
   )
   const narrowDivider = divider(mainRestored)
   await narrowDivider.press('Home')

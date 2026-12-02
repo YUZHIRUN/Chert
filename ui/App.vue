@@ -33,7 +33,9 @@ import {
 import SettingsDialog from './SettingsDialog.vue'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
+import ProjectSearch from './ProjectSearch.vue'
 import DocumentTabs from './DocumentTabs.vue'
+import EditorGroupLayout from './EditorGroupLayout.vue'
 import ResizableSidebar from './ResizableSidebar.vue'
 import { useEditorGroups } from './editorGroups.js'
 import { workspacePathLabel, pathKey, within } from './workspacePaths.js'
@@ -58,10 +60,8 @@ const sidebarRatio = ref(null)
 const sidebar = ref('files'),
   menu = ref(''),
   message = ref('')
-const matches = ref([]),
-  searching = ref(false),
-  settings = ref(null),
-  searchBox = ref(null),
+const settings = ref(null),
+  searchPanel = ref(null),
   finding = ref(false)
 const searchMode = ref('content')
 const textQuery = ref(''),
@@ -73,15 +73,17 @@ const activeQuery = computed({
     else textQuery.value = value
   },
 })
-const searchInfo = ref('')
-const groups = computed(() => {
-  const grouped = new Map()
-  if (searchMode.value === 'content')
-    for (const hit of matches.value) {
-      if (!grouped.has(hit.path)) grouped.set(hit.path, [])
-      grouped.get(hit.path).push(hit)
-    }
-  return grouped
+const searchDocuments = computed((previous) => {
+  const documents = tabs
+    .filter((tab) => tab.dirty && roots.value.some((folder) => inProject(tab.path, folder)))
+    .map((tab) => ({ path: tab.path, doc: tab.state?.doc ?? tab.text }))
+  if (
+    previous?.length === documents.length &&
+    documents.every(
+      (item, index) => item.path === previous[index].path && item.doc === previous[index].doc,
+    )
+  ) return previous
+  return documents
 })
 const appearance = ref(localStorage.getItem('chert.theme') || 'system'),
   fontSize = ref(Math.max(10, Math.min(26, Number(localStorage.getItem('chert.font')) || 14)))
@@ -147,8 +149,6 @@ let stopWatching,
   saveTimer,
   nextTabId = 0
 let untitled = 0,
-  searchGeneration = 0,
-  timer,
   navGeneration = 0
 function fail(error) {
   message.value = String(error?.message || error).replace(
@@ -594,13 +594,9 @@ async function definition() {
 function openSearch(mode) {
   searchMode.value = mode
   sidebar.value = 'search'
-  nextTick(() => {
-    searchBox.value?.focus()
-    searchBox.value?.select()
-  })
+  nextTick(() => searchPanel.value?.focus())
 }
-async function jumpMatch(hit) {
-  const needle = textQuery.value
+async function jumpMatch(hit, needle) {
   const tab = await openPath(hit.path)
   if (tab) place(tab, hit.line, hit.column, needle)
 }
@@ -704,7 +700,7 @@ function hotkey(event) {
   if (
     event.isComposing ||
     settings.value?.opened ||
-    document.querySelector('.tree-name-dialog[open]')
+    document.querySelector('.tree-name-dialog[open], .match-preview[open]')
   )
     return
   if (switcher.value?.open) {
@@ -750,41 +746,6 @@ function hotkey(event) {
     safe(action)
   }
 }
-watch([activeQuery, roots, searchMode, sidebar], ([value, folders, mode, side]) => {
-  const generation = ++searchGeneration
-  clearTimeout(timer)
-  matches.value = []
-  searchInfo.value = ''
-  if (searching.value) api.cancelSearch().catch(fail)
-  searching.value = false
-  if (!value || !folders.length || side !== 'search') return
-  searching.value = true
-  timer = setTimeout(async () => {
-    try {
-      if (mode === 'file') {
-        const result = await api.findFile(value.trim())
-        if (generation === searchGeneration) matches.value = result
-      } else {
-        const documents = Object.fromEntries(
-          tabs
-            .filter((tab) => tab.dirty && folders.some((folder) => inProject(tab.path, folder)))
-            .map((tab) => [tab.path, textOf(tab)]),
-        )
-        const result = await api.findContent(value, documents)
-        if (generation !== searchGeneration) return
-        matches.value = result.matches
-        searchInfo.value = result.truncated
-          ? '已显示前 100 个匹配行'
-          : result.matches.length + ' 个匹配行'
-        if (result.skipped) searchInfo.value += ' · ' + result.skipped + ' 项无法读取'
-      }
-    } catch (e) {
-      if (generation === searchGeneration) fail(e)
-    } finally {
-      if (generation === searchGeneration) searching.value = false
-    }
-  }, 150)
-})
 watch(
   () => tabs.some((tab) => tab.dirty),
   (value) => api.setDirty(value).catch(fail),
@@ -868,6 +829,7 @@ watch(
     ...roots.value,
     ...editorGroups.flatMap((group) => [
       group.id,
+      group.weight,
       group.activeId,
       group.preview,
       ...group.ids,
@@ -970,7 +932,6 @@ onBeforeUnmount(() => {
   stopWatching?.()
   clearTimeout(saveTimer)
   window.removeEventListener('focus', syncOpenFiles)
-  clearTimeout(timer)
   window.removeEventListener('keydown', hotkey, true)
   window.removeEventListener('keyup', switchKeyUp, true)
   window.removeEventListener('pointerdown', outside)
@@ -1095,81 +1056,18 @@ onBeforeUnmount(() => {
           @open="(path, preview) => safe(() => openPath(path, preview))"
           @error="fail"
         />
-        <template v-else>
-          <div class="side-head">
-            <Search :size="17" />
-            <h2>工程搜索</h2>
-          </div>
-          <div class="search-modes" role="group" aria-label="搜索方式">
-            <button :aria-pressed="searchMode === 'content'" @click="openSearch('content')">
-              文件内容
-            </button>
-            <button :aria-pressed="searchMode === 'file'" @click="openSearch('file')">
-              文件名
-            </button>
-          </div>
-          <div class="filter">
-            <Search :size="15" /><input
-              ref="searchBox"
-              v-model="activeQuery"
-              :aria-label="searchMode === 'file' ? '搜索文件名' : '搜索文件内容'"
-              :placeholder="searchMode === 'file' ? '输入文件名' : '输入要查找的文本'"
-              :disabled="!root"
-            />
-          </div>
-          <button v-if="!root" class="outline within" @click="safe(() => changeRoot())">
-            打开工程…
-          </button>
-          <div v-else class="tree-scroll">
-            <div v-if="activeQuery" class="tree-note" aria-live="polite">
-              {{
-                searching
-                  ? '正在查找…'
-                  : searchMode === 'content'
-                    ? searchInfo
-                    : !matches.length
-                      ? '未找到匹配文件'
-                      : ''
-              }}
-            </div>
-            <div v-if="searchMode === 'content'" class="match-list" aria-label="匹配行">
-              <section v-for="[path, hits] in groups" :key="path">
-                <h3 :title="path">
-                  <FileText :size="14" /><span>{{ workspacePathLabel(path, roots) }}</span
-                  ><small>{{ hits.length }}</small>
-                </h3>
-                <button
-                  v-for="hit in hits"
-                  :key="hit.line"
-                  :title="hit.before + textQuery + hit.after"
-                  @click="safe(() => jumpMatch(hit))"
-                >
-                  <span class="match-line">{{ hit.line + 1 }}</span
-                  ><code
-                    >{{ hit.before }}<mark>{{ textQuery }}</mark
-                    >{{ hit.after }}</code
-                  >
-                </button>
-              </section>
-              <p v-if="!activeQuery" class="tree-note">
-                在工程文本中查找，区分大小写。单个磁盘文件上限为 4 MiB。
-              </p>
-            </div>
-            <template v-else
-              ><button
-                v-for="file in matches"
-                :key="file"
-                class="result"
-                :title="file"
-                @click="safe(() => openPath(file))"
-              >
-                <FileText :size="15" /><span
-                  >{{ fileName(file) }}<small>{{ workspacePathLabel(file, roots) }}</small></span
-                >
-              </button>
-            </template>
-          </div>
-        </template>
+        <ProjectSearch
+          v-else
+          ref="searchPanel"
+          v-model:mode="searchMode"
+          v-model:query="activeQuery"
+          :roots="roots"
+          :documents="searchDocuments"
+          @open-project="safe(() => changeRoot())"
+          @open-file="(path) => safe(() => openPath(path))"
+          @jump="(hit, needle) => safe(() => jumpMatch(hit, needle))"
+          @error="fail"
+        />
       </ResizableSidebar>
       <main>
         <div v-if="message" class="notice" role="alert">
@@ -1178,10 +1076,15 @@ onBeforeUnmount(() => {
             <X :size="14" />
           </button>
         </div>
-        <div v-if="tabs.length" class="editor-grid">
+        <EditorGroupLayout
+          v-if="tabs.length"
+          v-slot="{ group, index, width }"
+          :groups="editorGroups"
+          @resize="layout.setWidths"
+        >
           <section
-            v-for="(group, index) in editorGroups"
-            :key="group.id"
+            :id="'editor-group-' + group.id"
+            :style="width == null ? undefined : { flex: '0 0 ' + width + 'px' }"
             class="editor-group"
             :data-active="focusedId === group.id"
             :aria-label="'编辑器组 ' + (index + 1)"
@@ -1256,7 +1159,7 @@ onBeforeUnmount(() => {
               />
             </template>
           </section>
-        </div>
+        </EditorGroupLayout>
         <div v-else class="welcome">
           <section class="welcome-content">
             <div class="welcome-title">
@@ -1402,9 +1305,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-}
-.editor-group + .editor-group {
-  border-inline-start: 1px solid var(--line);
 }
 .editor-group .documents {
   flex: 1;

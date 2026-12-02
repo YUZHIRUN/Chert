@@ -56,6 +56,12 @@ contextBridge.exposeInMainWorld('chert', {
       ipcRenderer.send('chert:sessionListener', false)
     }
   },
+  onSearchBatch(listener: (batch: unknown) => void) {
+    if (typeof listener !== 'function') throw new TypeError('需要搜索结果处理函数。')
+    const onBatch = (_event: Electron.IpcRendererEvent, batch: unknown) => listener(batch)
+    ipcRenderer.on('chert:searchBatch', onBatch)
+    return () => ipcRenderer.removeListener('chert:searchBatch', onBatch)
+  },
   onFileChanges(listener: (change: unknown) => void) {
     if (typeof listener !== 'function') throw new TypeError('需要文件变化处理函数。')
     const onChange = (_event: Electron.IpcRendererEvent, change: unknown) => listener(change)
