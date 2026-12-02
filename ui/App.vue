@@ -344,6 +344,7 @@ const menuItems = computed(() => ({
     ['重做', 'Ctrl+Shift+Z', () => pane.value?.redo(), !active.value],
     ['在工程中搜索…', 'Ctrl+Shift+F', () => openSearch('content')],
     ['文件内查找', 'Ctrl+F', () => pane.value?.find(), !active.value],
+    ['文件内替换', 'Ctrl+H', () => pane.value?.replace(), !active.value || active.value.readOnly],
   ],
   视图: [
     ['工程文件树', '', () => switchPane('files')],
@@ -397,6 +398,9 @@ function hotkey(event) {
     if (key === ',') action = showSettings
     if (key === 'p') action = () => openSearch('file')
     if (key === 'f' && event.shiftKey) action = () => openSearch('content')
+    if (key === 'f' && !event.shiftKey && pane.value) action = () => pane.value?.find()
+    if (key === 'h' && !event.shiftKey && pane.value && !active.value?.readOnly)
+      action = () => pane.value?.replace()
   }
   if (key === 'f12') action = definition
   if (action) {

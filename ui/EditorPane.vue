@@ -27,6 +27,7 @@ import {
   foldGutter,
 } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
+import { fileSearch, openReplacePanel } from './FileFind'
 
 const props = defineProps({ tab: Object, dark: Boolean, lineNumbers: Boolean, wrap: Boolean })
 const emit = defineEmits(['position', 'error'])
@@ -116,6 +117,8 @@ function show(tab) {
         display.of(editorDisplay()),
         foldControls,
         history(),
+        fileSearch,
+        EditorState.allowMultipleSelections.of(true),
         drawSelection(),
         highlightSpecialChars(),
         highlightActiveLine(),
@@ -211,6 +214,7 @@ defineExpose({
   focus: () => view?.focus(),
   jump,
   find: () => view && openSearchPanel(view),
+  replace: () => view && openReplacePanel(view),
   undo: () => view && undo(view),
   redo: () => view && redo(view),
 })
