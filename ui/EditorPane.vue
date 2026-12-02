@@ -6,6 +6,7 @@ import {
   keymap,
   lineNumbers,
   highlightActiveLine,
+  highlightActiveLineGutter,
   drawSelection,
   highlightSpecialChars,
 } from '@codemirror/view'
@@ -118,6 +119,7 @@ function show(tab) {
         drawSelection(),
         highlightSpecialChars(),
         highlightActiveLine(),
+        highlightActiveLineGutter(),
         bracketMatching(),
         indentOnInput(),
         syntaxHighlighting(ink),

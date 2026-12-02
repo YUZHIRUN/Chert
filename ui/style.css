@@ -534,7 +534,7 @@ main {
 }
 .cm-editor .cm-scroller {
   font-family: 'JetBrains Mono', Consolas, 'Noto Sans Mono', monospace;
-  --code-line-height: 1.52em;
+  --code-line-height: calc(var(--code-size) * 1.52);
   line-height: var(--code-line-height);
 }
 .cm-editor.cm-focused {
@@ -546,9 +546,17 @@ main {
   border-right: 1px solid var(--fine);
 }
 .cm-editor .cm-lineNumbers .cm-gutterElement {
-  min-width: calc(3ch + 17px);
+  min-width: calc(var(--code-size) * 1.8 + 17px);
+  font-size: max(9px, calc(var(--code-size) * 0.82));
   padding: 0 7px 0 10px;
   font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted) 86%, var(--surface));
+}
+.cm-editor .cm-gutters .cm-activeLineGutter {
+  background-color: transparent;
+}
+.cm-editor .cm-lineNumbers .cm-activeLineGutter {
+  color: var(--text);
 }
 .cm-editor .cm-foldGutter {
   width: 23px;
@@ -564,14 +572,23 @@ main {
 }
 .fold-marker::before {
   content: '';
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
+  border-width: 0 1px 1px 0;
   transform: translateX(-1px) rotate(-45deg);
 }
 .fold-marker.is-expanded::before {
   transform: translateY(-1px) rotate(45deg);
+}
+@media (hover: hover) {
+  .cm-editor .cm-foldGutter .fold-marker.is-expanded::before {
+    opacity: 0;
+  }
+  .cm-editor .cm-gutters:hover .fold-marker.is-expanded::before,
+  .cm-editor .cm-activeLineGutter .fold-marker.is-expanded::before {
+    opacity: 1;
+  }
 }
 .fold-marker:hover {
   background: var(--hover);
