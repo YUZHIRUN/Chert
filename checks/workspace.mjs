@@ -77,6 +77,27 @@ function treeRow(page, path) {
 function tabFor(group, path) {
   return group.getByTitle(path, { exact: true }).and(group.locator('.tab > button:first-child'))
 }
+async function checkTabStyle(button, preview) {
+  const style = await button.evaluate((element) => {
+    const marker = getComputedStyle(element, '::after')
+    return {
+      font: getComputedStyle(element.querySelector('.document-name')).fontStyle,
+      hint: element.getAttribute('aria-description'),
+      underline: marker.borderBottomStyle,
+      thickness: marker.borderBottomWidth,
+    }
+  })
+  assert.equal(style.font, 'normal')
+  if (preview) {
+    assert.match(style.hint, /预览/)
+    assert.equal(style.underline, 'dashed')
+    const thickness = Number.parseFloat(style.thickness)
+    assert.ok(thickness > 0 && thickness <= 1.1, '预览虚线应为细线')
+  } else {
+    assert.equal(style.hint, null)
+    assert.notEqual(style.underline, 'dashed')
+  }
+}
 async function goTo(page, line, column) {
   await page.keyboard.press('Control+g')
   await page.getByLabel('跳转到行', { exact: true }).fill(line + ':' + column)
@@ -90,6 +111,25 @@ async function waitCount(locator, count) {
   if (count > 0) await locator.nth(count - 1).waitFor()
   await locator.nth(count).waitFor({ state: 'detached' })
   assert.equal(await locator.count(), count)
+}
+const divider = (page) => page.getByRole('separator', { name: '调整侧栏宽度' })
+const sidebarWidth = (page) =>
+  page.locator('.side').evaluate((el) => el.getBoundingClientRect().width)
+async function dragSidebar(page, distance) {
+  const handle = await divider(page).boundingBox()
+  assert.ok(handle)
+  const x = handle.x + handle.width / 2
+  const y = handle.y + handle.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + distance, y, { steps: 6 })
+  await page.mouse.up()
+}
+function near(actual, expected, label) {
+  assert.ok(
+    Math.abs(actual - expected) <= 2,
+    label + '（实际 ' + actual + '，预期 ' + expected + '）',
+  )
 }
 async function restoredWindow(root) {
   const until = Date.now() + 10000
@@ -159,9 +199,11 @@ try {
   await first.locator('.tab-current.tab-preview').filter({ hasText: 'signal.rs' }).waitFor()
   await treeRow(page, pinnedFile).click()
   await first.locator('.tab-current.tab-preview').filter({ hasText: 'matrix.toml' }).waitFor()
+  await checkTabStyle(tabFor(first, pinnedFile), true)
   assert.equal(await tabFor(first, primaryFile).count(), 0, '新的预览应复用上一个预览位')
   await menu(page, '视图', /^固定标签/)
   await first.locator('.tab-current.tab-pinned').waitFor()
+  await checkTabStyle(tabFor(first, pinnedFile), false)
   await treeRow(page, primaryFile).click()
   await first.locator('.tab-current.tab-preview').waitFor()
   await first.getByLabel('代码编辑区').focus()
@@ -169,6 +211,7 @@ try {
   await page.keyboard.insertText(extraLine + '\n')
   await first.locator('.tab-current .dirty').waitFor()
   assert.equal(await first.locator('.tab-current.tab-preview').count(), 0, '编辑后应保留预览文件')
+  await checkTabStyle(tabFor(first, primaryFile), false)
   await treeRow(page, keptFile).dblclick()
   await tabFor(first, keptFile).waitFor()
   assert.equal(await first.locator('.tab-current.tab-preview').count(), 0, '双击应保留文件')
@@ -181,6 +224,31 @@ try {
   await first.locator('.tab-current.tab-pinned').waitFor()
   await tabFor(first, primaryFile).click()
   console.log('预览复用、双击保留、编辑保留、固定与 Ctrl+Tab 通过')
+
+  const originalWidth = await sidebarWidth(page)
+  const editorWidth = () => page.locator('main').evaluate((el) => el.getBoundingClientRect().width)
+  const originalEditor = await editorWidth()
+  await first.getByLabel('代码编辑区').focus()
+  await goTo(page, 8, 3)
+  await dragSidebar(page, 112)
+  near(await sidebarWidth(page), originalWidth + 112, '鼠标向右拖动应拓宽文件树')
+  near(await editorWidth(), originalEditor - 112, '编辑区应随分隔线等量收窄')
+  await dragSidebar(page, -40)
+  const savedWidth = await sidebarWidth(page)
+  near(savedWidth, originalWidth + 72, '反向拖动应收窄文件树')
+  await first.locator('.tab-current .document-name').filter({ hasText: 'signal.rs' }).waitFor()
+  await page.locator('footer').filter({ hasText: '行 8，列 3' }).waitFor()
+  const searchButton = page.getByRole('button', { name: '在工程中搜索', exact: true })
+  const filesButton = page.getByRole('button', { name: '工程文件树', exact: true })
+  await searchButton.click()
+  await page.getByLabel('搜索文件内容').waitFor()
+  near(await sidebarWidth(page), savedWidth, '搜索和项目树共用侧栏宽度')
+  await searchButton.click()
+  await divider(page).waitFor({ state: 'hidden' })
+  await filesButton.click()
+  near(await sidebarWidth(page), savedWidth, '隐藏再展开应保留宽度')
+  await divider(page).hover()
+  await page.screenshot({ path: join(screenshots, 'workspace-sidebar-resized.png') })
 
   await menu(page, '视图', /向右拆分/)
   await waitCount(groups, 2)
@@ -236,6 +304,11 @@ try {
   await treeRow(other, join(isolatedRoot, 'cluster.txt')).waitFor()
   assert.equal(await treeRow(other, roots[0]).count(), 0)
   assert.equal(await treeRow(page, isolatedRoot).count(), 0)
+  near(await sidebarWidth(other), originalWidth, '新窗口应使用自己的默认宽度')
+  await divider(other).press('ArrowLeft')
+  const otherWidth = await sidebarWidth(other)
+  near(otherWidth, originalWidth - 16, '左方向键应微调宽度')
+  near(await sidebarWidth(page), savedWidth, '两个窗口的侧栏宽度应独立')
   await other.keyboard.press('Control+n')
   await other.getByLabel('代码编辑区').waitFor()
   await other.keyboard.insertText(draftText)
@@ -253,6 +326,8 @@ try {
   const mainRestored = await restoredWindow(roots[0])
   const otherRestored = await restoredWindow(isolatedRoot)
   assert.notEqual(mainRestored, otherRestored)
+  near(await sidebarWidth(mainRestored), savedWidth, '重启后主窗口应恢复拖动宽度')
+  near(await sidebarWidth(otherRestored), otherWidth, '重启后次窗口应恢复自己的宽度')
   const restoredGroups = mainRestored.locator(editorGroups)
   await waitCount(restoredGroups, 2)
   await waitCount(mainRestored.locator('.tree-root'), 2)
@@ -274,10 +349,48 @@ try {
   assert.equal(await readFile(primaryFile, 'utf8'), primarySource)
   console.log('正常退出重启后多窗口、多根、固定、分栏、光标及两类草稿恢复通过')
 
+  const availableWidth = () =>
+    mainRestored
+      .locator('.body')
+      .evaluate(
+        (body) =>
+          body.getBoundingClientRect().right -
+          body.querySelector('.side').getBoundingClientRect().left,
+      )
+  const beforeResize = await availableWidth()
   const nativeWindow = await app.browserWindow(mainRestored)
   await nativeWindow.evaluate((win) => win.setSize(860, 650))
   await nativeWindow.dispose()
   await mainRestored.bringToFront()
+  await mainRestored.waitForFunction(() => innerWidth <= 860)
+  const afterResize = await availableWidth()
+  near(
+    await sidebarWidth(mainRestored),
+    (savedWidth * afterResize) / beforeResize,
+    '缩放窗口应保留侧栏比例',
+  )
+  const narrowDivider = divider(mainRestored)
+  await narrowDivider.press('Home')
+  const minimum = Number(await narrowDivider.getAttribute('aria-valuemin'))
+  assert.ok(minimum > 0)
+  near(await sidebarWidth(mainRestored), minimum, 'Home 应调整到最小宽度')
+  await narrowDivider.press('ArrowRight')
+  near(await sidebarWidth(mainRestored), minimum + 16, '右方向键应微调宽度')
+  await narrowDivider.press('End')
+  const maximum = Number(await narrowDivider.getAttribute('aria-valuemax'))
+  near(await sidebarWidth(mainRestored), maximum, 'End 应调整到最大宽度')
+  assert.ok(maximum > minimum)
+  const narrowEditor = await mainRestored.locator('main').boundingBox()
+  assert.ok(narrowEditor.width >= 359, '窄窗口中编辑区应保留可用宽度')
+  await narrowDivider.dblclick()
+  const resetWidth = await sidebarWidth(mainRestored)
+  assert.ok(resetWidth > minimum && resetWidth < maximum, '双击应恢复默认宽度')
+  console.log('侧栏拖动、键盘微调、编辑区联动、窄窗口约束及双窗口独立恢复通过', {
+    originalWidth,
+    savedWidth,
+    otherWidth,
+    resetWidth,
+  })
   for (const name of longNames) {
     const path = join(roots[0], name)
     await treeRow(mainRestored, path).dblclick()

@@ -34,6 +34,7 @@ import SettingsDialog from './SettingsDialog.vue'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
 import DocumentTabs from './DocumentTabs.vue'
+import ResizableSidebar from './ResizableSidebar.vue'
 import { useEditorGroups } from './editorGroups.js'
 import { workspacePathLabel, pathKey, within } from './workspacePaths.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
@@ -53,6 +54,7 @@ const switcher = ref(null)
 const switchEntries = ref([])
 const switchIndex = ref(0)
 let releaseToSwitch = false
+const sidebarRatio = ref(null)
 const sidebar = ref('files'),
   menu = ref(''),
   message = ref('')
@@ -844,6 +846,7 @@ async function flushSession() {
     focusedGroup: focusedId.value,
     recentIds: [...layout.recentIds.value],
     sidebar: sidebar.value,
+    sidebarRatio: sidebarRatio.value,
     documents: tabs.map((tab) => ({
       id: tab.id,
       path: tab.path || null,
@@ -860,6 +863,7 @@ async function flushSession() {
 watch(
   () => [
     sidebar.value,
+    sidebarRatio.value,
     focusedId.value,
     ...roots.value,
     ...editorGroups.flatMap((group) => [
@@ -926,6 +930,8 @@ async function restoreSession(session, warnings) {
     }
   }
   layout.restore(session, ids)
+  if (Number.isFinite(session.sidebarRatio) && session.sidebarRatio > 0 && session.sidebarRatio < 1)
+    sidebarRatio.value = session.sidebarRatio
   if (['files', 'search', ''].includes(session.sidebar)) sidebar.value = session.sidebar
 }
 function systemChange(e) {
@@ -1074,7 +1080,10 @@ onBeforeUnmount(() => {
           <Settings />
         </button>
       </nav>
-      <aside v-if="(root && sidebar === 'files') || sidebar === 'search'" class="side">
+      <ResizableSidebar
+        v-if="(root && sidebar === 'files') || sidebar === 'search'"
+        v-model="sidebarRatio"
+      >
         <FileTree
           v-if="sidebar === 'files'"
           :roots="roots"
@@ -1161,7 +1170,7 @@ onBeforeUnmount(() => {
             </template>
           </div>
         </template>
-      </aside>
+      </ResizableSidebar>
       <main>
         <div v-if="message" class="notice" role="alert">
           <CircleAlert :size="16" /><span>{{ message }}</span
@@ -1406,9 +1415,6 @@ onBeforeUnmount(() => {
 .editor-group[data-active='false'] .tab-current {
   color: var(--muted);
   box-shadow: none;
-}
-.tab-preview .document-name {
-  font-style: italic;
 }
 .tab-pinned > button:first-child > svg {
   color: var(--accent-text);

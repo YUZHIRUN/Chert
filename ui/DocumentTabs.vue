@@ -16,6 +16,7 @@ const more = ref(null)
 const menu = ref(null)
 const overflowing = ref(false)
 const menuOpen = ref(false)
+const previewHint = '预览标签，双击保留，编辑后自动保留。'
 let observer
 
 function revealActive() {
@@ -138,11 +139,23 @@ onBeforeUnmount(() => observer?.disconnect())
         >
           <button
             :title="tab.path || tab.name"
+            :aria-description="group.preview === tab.id ? previewHint : undefined"
             :aria-current="group.activeId === tab.id ? 'page' : undefined"
             @click="emit('select', tab)"
           >
-            <Pin v-if="group.pinned.includes(tab.id)" :size="12" aria-label="已固定" />
-            <span class="document-name">{{ tabLabel(tab) }}</span>
+            <Pin
+              v-if="group.pinned.includes(tab.id)"
+              class="tab-pin"
+              :size="12"
+              aria-label="已固定"
+            />
+            <span
+              class="document-name"
+              :title="
+                group.preview === tab.id ? (tab.path || tab.name) + '\n' + previewHint : undefined
+              "
+              >{{ tabLabel(tab) }}</span
+            >
             <i v-if="tab.dirty" class="dirty" aria-label="已修改"></i>
           </button>
           <button
@@ -193,10 +206,16 @@ onBeforeUnmount(() => observer?.disconnect())
         :key="tab.id"
         role="menuitemradio"
         :aria-checked="tab.id === group.activeId"
+        :aria-description="group.preview === tab.id ? previewHint : undefined"
         :title="tab.path || tab.name"
         @click="pick(tab)"
       >
-        <component :is="group.pinned.includes(tab.id) ? Pin : FileText" :size="15" />
+        <component
+          :is="group.pinned.includes(tab.id) ? Pin : FileText"
+          class="tab-list-glyph"
+          :class="{ 'tab-pin': group.pinned.includes(tab.id) }"
+          :size="15"
+        />
         <span
           >{{ tab.name }}<small v-if="tab.path">{{ pathLabel(tab.path) }}</small></span
         >
@@ -208,6 +227,25 @@ onBeforeUnmount(() => observer?.disconnect())
 </template>
 
 <style>
+.tab-preview > button:first-child {
+  position: relative;
+}
+.tab-preview > button:first-child::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: 10px;
+  bottom: 2px;
+  width: min(18px, calc(100% - 15px));
+  border-bottom: 1px dashed var(--accent-text);
+  pointer-events: none;
+}
+.tab-pin {
+  transform: translateY(2px);
+}
+.tab-list-glyph {
+  align-self: start;
+  margin-top: calc((1.45em - 15px) / 2);
+}
 .documents {
   overflow-x: auto;
   overflow-y: hidden;
