@@ -70,7 +70,7 @@
 }
 .prefs-tabs button[aria-selected='true'] {
   background: var(--selected);
-  color: var(--primary-hover);
+  color: var(--accent-text);
   box-shadow:
     inset 3px 0 var(--primary),
     inset 0 0 0 1px var(--focus);
@@ -282,7 +282,10 @@
 [data-theme='dark'] .theme-options button[aria-pressed='true'] {
   background: var(--prefs-accent-fill);
   border-color: var(--prefs-accent-edge);
-  color: var(--title);
+  color: var(--accent-text);
+}
+[data-theme='dark'] .theme-options button[aria-pressed='true'] svg {
+  color: var(--accent-text);
 }
 [data-theme='dark'] .setting-row {
   border-color: var(--prefs-divider);
@@ -300,15 +303,6 @@
 }
 [data-theme='dark'] .switch[aria-checked='true'] i {
   background: #c2ebfd;
-}
-[data-theme='dark'] .prefs-foot .primary {
-  border: 1px solid #70d1ff38;
-  background: linear-gradient(180deg, #0876a6, #065580);
-  color: #f4faff;
-  box-shadow: 0 2px 6px #0005;
-}
-[data-theme='dark'] .prefs-foot .primary:hover {
-  background: linear-gradient(180deg, #097fb3, #086593);
 }
 @media (max-width: 680px) {
   .prefs-layout {
