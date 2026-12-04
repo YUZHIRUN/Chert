@@ -22,10 +22,6 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
-  FileText,
-  FileCode2,
-  Braces,
-  FileType2,
   FolderClosed,
   FolderOpen,
   ListTree,
@@ -39,16 +35,18 @@ import {
   X,
 } from '@lucide/vue'
 import ReplacePreview from './ReplacePreview.vue'
+import { fileIcon, fileKind } from './fileIcons.js'
 import { workspacePathLabel } from './workspacePaths.js'
 import { searchResultTree, visibleSearchLeaves, searchPageRows } from './searchResultTree.js'
 
 const props = defineProps({
   roots: { type: Array, required: true },
+  iconTheme: String,
   documents: { type: Array, required: true },
   prepareReplacement: { type: Function, required: true },
   applyReplacement: { type: Function, required: true },
 })
-const emit = defineEmits(['open-project', 'open-file', 'jump', 'error'])
+const emit = defineEmits(['open-project', 'open-file', 'jump', 'snippets', 'error'])
 const mode = defineModel('mode', { required: true })
 const query = defineModel('query', { required: true })
 const include = defineModel('include', { type: String, required: true })
@@ -136,6 +134,17 @@ async function prepare() {
     }
   }
 }
+function openSnippets() {
+  if (!canPreview.value) return
+  emit('snippets', {
+    query: query.value,
+    caseSensitive: caseSensitive.value,
+    wholeWord: wholeWord.value,
+    regex: regex.value,
+    limited: limited.value,
+    files: [...groups.value].map(([path, matches]) => ({ path, matches: [...matches] })),
+  })
+}
 const preview = shallowRef(null)
 const groups = shallowRef(new Map())
 const hitCount = ref(0)
@@ -222,15 +231,6 @@ function toggleView() {
 function clearFilters() {
   include.value = ''
   exclude.value = ''
-}
-const iconKinds = [
-  [/\.(?:ts|tsx|js|jsx|vue|html|css|rs|py|java|c|h|cpp|hpp|cs|go|sh)$/i, 'code'],
-  [/\.(?:json|toml|xml|ya?ml|ini|conf|lock)$/i, 'config'],
-  [/\.(?:md|txt|log|csv)$/i, 'text'],
-]
-const fileIcons = { code: FileCode2, config: Braces, text: FileType2, other: FileText }
-function fileKind(name) {
-  return iconKinds.find(([pattern]) => pattern.test(name))?.[1] || 'other'
 }
 const countText = computed(() => {
   if (mode.value === 'file') {
@@ -435,7 +435,7 @@ onBeforeUnmount(() => {
   cancel()
   releaseBatches?.()
 })
-defineExpose({ focus, openReplace })
+defineExpose({ focus, openReplace, activate, start })
 </script>
 
 <template>
@@ -627,10 +627,10 @@ defineExpose({ focus, openReplace })
     打开工程…
   </button>
   <template v-else>
-    <p v-if="summary" class="search-summary" role="status">
-      {{ summary }}
-      <span v-if="skipped"> · {{ skipped }} 项已跳过</span>
-    </p>
+    <div v-if="summary" class="search-summary">
+      <span role="status">{{ summary }}<span v-if="skipped"> · {{ skipped }} 项已跳过</span></span>
+      <button v-if="canPreview" class="snippet-entry" type="button" @click="openSnippets">在编辑区查看片段</button>
+    </div>
     <div ref="scroller" class="tree-scroll search-results" :aria-busy="phase === 'searching'">
       <div :class="mode === 'content' ? 'match-list' : 'filename-list'" aria-label="搜索结果">
         <template v-for="row in visibleRows" :key="row.key">
@@ -662,8 +662,8 @@ defineExpose({ focus, openReplace })
             @click="emit('open-file', row.path)"
           >
             <component
-              :is="fileIcons[fileKind(row.name)]"
-              class="file-glyph"
+              :is="fileIcon(row.name, iconTheme)"
+              class="file-glyph file-kind-icon"
               :data-kind="fileKind(row.name)"
               :size="15"
             /><span
@@ -685,8 +685,8 @@ defineExpose({ focus, openReplace })
               >
                 <component :is="isExpanded(row.path) ? ChevronDown : ChevronRight" :size="12" />
                 <component
-                  :is="fileIcons[fileKind(row.name)]"
-                  class="file-glyph"
+                  :is="fileIcon(row.name, iconTheme)"
+                  class="file-glyph file-kind-icon"
                   :data-kind="fileKind(row.name)"
                   :size="15"
                 />
@@ -1004,6 +1004,12 @@ defineExpose({ focus, openReplace })
   color: var(--muted);
   font-size: 11px;
 }
+.snippet-entry {
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: var(--accent-text);
+}
+.snippet-entry:hover { background: var(--hover); }
 .search-results {
   min-height: 0;
   padding: 1px 4px 6px;
@@ -1071,18 +1077,6 @@ defineExpose({ focus, openReplace })
 }
 .search-results .folder-glyph {
   color: var(--accent-text);
-}
-.search-results .file-glyph {
-  color: var(--muted);
-}
-.search-results .file-glyph[data-kind='code'] {
-  color: var(--syntax-fn);
-}
-.search-results .file-glyph[data-kind='config'] {
-  color: var(--syntax-type);
-}
-.search-results .file-glyph[data-kind='text'] {
-  color: var(--syntax-num);
 }
 .group-toggle .file-name {
   flex: 0 1 auto;

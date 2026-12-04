@@ -2,6 +2,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import PaneDivider from './PaneDivider.vue'
 
+defineProps({ reverse: Boolean })
 const ratio = defineModel({ type: Number, default: null })
 const sidebar = ref(null)
 const available = ref(0)
@@ -18,7 +19,7 @@ const width = computed(() =>
 function measure() {
   const panel = sidebar.value
   const frame = panel.parentElement.getBoundingClientRect()
-  available.value = frame.right - panel.getBoundingClientRect().left
+  available.value = frame.width - (panel.parentElement.querySelector('.rail')?.offsetWidth || 0)
   defaultWidth.value = Math.max(208, Math.min(248, frame.width * 0.21))
 }
 
@@ -47,6 +48,7 @@ onBeforeUnmount(() => observer?.disconnect())
     label="调整侧栏宽度"
     controls="workspace-sidebar"
     hint="拖动调整侧栏宽度，双击恢复默认"
+    :reverse="reverse"
     :minimum="minimum"
     :maximum="maximum"
     :value="width"

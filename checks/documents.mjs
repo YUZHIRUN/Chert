@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import executablePath from 'electron'
+
+const tempBase = resolve(tmpdir())
+const fixture = await mkdtemp(join(tempBase, 'chert-r07-'))
+const root = join(fixture, '验收工程')
+const assets = join(root, 'assets')
+const docs = join(root, '文档')
+const guide = join(docs, '指南.md')
+const target = join(docs, '细节.md')
+const alpha = join(root, '甲.txt')
+const beta = join(root, '乙.txt')
+const gamma = join(root, '丙.txt')
+const longFile = join(root, '长文件.js')
+const png =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB6kAAAAASUVORK5CYII='
+const article = [
+  '# 工作区指南',
+  '',
+  '[打开详细文档](细节.md#目标标题) · [越界链接](../../范围之外.txt)',
+  '',
+  '![工程图片](/assets/测试.png)',
+  '',
+  '<script>globalThis.markdownExecuted = true</script>',
+  '',
+  '## 交付清单',
+  '',
+  '- 编辑代码和 Markdown。',
+  '- 从搜索结果定位文件。',
+  '',
+  '| 项目 | 状态 |',
+  '| --- | --- |',
+  '| 文档 | 可编辑 |',
+  '',
+  ...Array.from({ length: 48 }, (_, index) => '第 ' + (index + 1) + ' 段说明\n'),
+  '## 页面末尾',
+  '',
+  '尾部正文。',
+].join('\n')
+const screenshots = resolve('artifacts/windows-preview')
+await mkdir(assets, { recursive: true })
+await mkdir(docs, { recursive: true })
+await mkdir(screenshots, { recursive: true })
+await Promise.all([
+  writeFile(join(assets, '测试.png'), Buffer.from(png, 'base64')),
+  writeFile(join(fixture, '范围之外.txt'), '工程外'),
+  writeFile(guide, article),
+  writeFile(target, '# 详细说明\n\n' + '具体说明\n\n'.repeat(50) + '## 目标标题\n\n跳转目标。'),
+  writeFile(alpha, 'alpha needle\n'),
+  writeFile(beta, 'beta needle\n'),
+  writeFile(gamma, 'gamma needle\n'),
+  writeFile(
+    longFile,
+    Array.from({ length: 4000 }, (_, index) => 'const signal' + index + ' = ' + index).join('\n'),
+  ),
+])
+const env = { ...process.env }
+delete env.ELECTRON_RUN_AS_NODE
+const errors = []
+let app, page
+async function launch(...paths) {
+  app = await electron.launch({
+    executablePath,
+    args: ['.', '--user-data-dir=' + join(fixture, 'profile'), ...paths],
+    env,
+  })
+  page = await app.firstWindow()
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.setDefaultTimeout(14000)
+}
+const editor = () => page.getByLabel('代码编辑区', { exact: true })
+const panel = () => page.getByRole('dialog', { name: '工作台设置' })
+const rendered = () => page.getByRole('region', { name: 'Markdown 预览' })
+const buttons = (name) => page.getByRole('button', { name, exact: true })
+const file = (name) =>
+  page
+    .getByRole('group', { name: '项目文件', exact: true })
+    .getByRole('button', { name, exact: true })
+const layoutSetting = (name) => panel().getByRole('switch', { name })
+const tab = (name) => panel().getByRole('tab', { name, exact: true })
+const choice = (group, label) =>
+  panel().getByRole('group', { name: group }).getByRole('button', { name: label, exact: true })
+const outline = () => page.getByRole('dialog', { name: '当前文件大纲' })
+async function openTree() {
+  const button = buttons('工程文件树')
+  if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click()
+}
+async function search() {
+  const button = buttons('在工程中搜索')
+  if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click()
+  await page.getByLabel('搜索文件内容').fill('needle')
+  await buttons('在编辑区查看片段').waitFor()
+}
+
+try {
+  await launch(root, guide)
+  const controls = page.getByRole('group', { name: 'Markdown 显示方式' })
+  const splitPreview = controls.getByRole('button', { name: 'Markdown 并排预览', exact: true })
+  const fullPreview = controls.getByRole('button', { name: 'Markdown 预览', exact: true })
+  const viewer = rendered()
+  await viewer.getByRole('heading', { name: '工作区指南' }).waitFor()
+  await editor().waitFor({ state: 'hidden' })
+  assert.equal(await fullPreview.getAttribute('aria-pressed'), 'true')
+  assert.equal(await splitPreview.getAttribute('aria-pressed'), 'false')
+  assert.equal(await controls.locator('button svg').count(), 2)
+  assert.equal((await controls.innerText()).trim(), '')
+  await page.keyboard.press('Control+f')
+  const findField = page.getByLabel('文件内查找', { exact: true })
+  await findField.waitFor()
+  await editor().waitFor()
+  assert.equal(await splitPreview.getAttribute('aria-pressed'), 'true')
+  await page.keyboard.press('Escape')
+  await findField.waitFor({ state: 'hidden' })
+  await viewer.getByRole('cell', { name: '可编辑' }).waitFor()
+  await viewer.getByRole('img', { name: '工程图片' }).waitFor()
+  await page.waitForFunction(
+    () => document.querySelector('.markdown-content img')?.naturalWidth > 0,
+  )
+  assert.equal(await viewer.locator('script').count(), 0)
+  assert.equal(await page.evaluate(() => globalThis.markdownExecuted), undefined)
+  await page.screenshot({ path: join(screenshots, 'r07-markdown.png'), animations: 'disabled' })
+  await page.locator('.editor-navigation').screenshot({
+    path: join(screenshots, 'r07-markdown-toolbar.png'),
+    animations: 'disabled',
+  })
+  await viewer.getByRole('link', { name: '越界链接' }).click()
+  await page.getByRole('alert').filter({ hasText: '工程之外' }).waitFor()
+  await buttons('关闭提示').click()
+  const divider = page.getByRole('separator', { name: '调整源码与 Markdown 预览宽度' })
+  await divider.focus()
+  const width = Number(await divider.getAttribute('aria-valuenow'))
+  await page.keyboard.press('ArrowRight')
+  assert.ok(Number(await divider.getAttribute('aria-valuenow')) > width)
+  await editor().focus()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.insertText('\n\n## 实时草稿\n\n保存之前也能看到。')
+  await viewer.getByRole('heading', { name: '实时草稿' }).waitFor()
+  assert.equal(await readFile(guide, 'utf8'), article)
+  await page.keyboard.press('Control+F12')
+  await outline().getByRole('option', { name: '页面末尾', exact: true }).click()
+  await page.waitForFunction(() => document.querySelector('.markdown-render').scrollTop > 100)
+  await fullPreview.click()
+  await editor().waitFor({ state: 'hidden' })
+  assert.equal(await fullPreview.getAttribute('aria-pressed'), 'true')
+  assert.equal(await splitPreview.getAttribute('aria-pressed'), 'false')
+  await fullPreview.click()
+  await editor().waitFor()
+  await viewer.waitFor({ state: 'hidden' })
+  assert.equal(await fullPreview.getAttribute('aria-pressed'), 'false')
+  await fullPreview.click()
+  await editor().waitFor({ state: 'hidden' })
+  await viewer.getByRole('link', { name: '打开详细文档' }).click()
+  await viewer.getByRole('heading', { name: '详细说明' }).waitFor()
+  await page.waitForFunction(() => document.querySelector('.markdown-render').scrollTop > 100)
+  await splitPreview.click()
+  await editor().waitFor()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(760, 540))
+  await page.waitForFunction(() => window.innerWidth <= 760)
+  const sourceBox = await editor().boundingBox()
+  const previewBox = await viewer.boundingBox()
+  assert.ok(sourceBox.x < previewBox.x && sourceBox.width > 130 && previewBox.width > 130)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1240, 800))
+  console.log('Markdown 实时并排、预览模式、目录跳转、工程图片和脚本隔离通过。')
+
+  await search()
+  await buttons('在编辑区查看片段').click()
+  const fragments = page.getByRole('region', { name: '多文件片段视图' })
+  await fragments.getByRole('heading', { name: '甲.txt' }).waitFor()
+  await fragments.getByRole('heading', { name: '乙.txt' }).waitFor()
+  await fragments
+    .locator('.snippet-file')
+    .filter({ hasText: '甲.txt' })
+    .getByRole('button', { name: '跳到第 1 行第 7 列' })
+    .click()
+  await editor().getByText('alpha needle').waitFor()
+  await editor().focus()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.insertText('未保存内容')
+  await search()
+  await buttons('在编辑区查看片段').click()
+  const editMatch = async (filename, value) => {
+    const group = fragments.locator('.snippet-file').filter({ hasText: filename })
+    await group.getByRole('button', { name: '编辑第 1 行的匹配' }).click()
+    await group.getByRole('textbox', { name: '编辑第 1 行的匹配' }).fill(value)
+  }
+  await editMatch('甲.txt', '甲修改')
+  await page.getByRole('button', { name: '关闭多文件片段' }).click()
+  const confirmation = page.getByRole('alertdialog', { name: '放弃未保存的修改？' })
+  await confirmation.getByRole('button', { name: '继续编辑' }).click()
+  await fragments.getByText('甲修改', { exact: true }).waitFor()
+  await editMatch('乙.txt', '乙修改')
+  await editMatch('丙.txt', '丙修改')
+  await writeFile(gamma, '外部更改\n')
+  await page.screenshot({ path: join(screenshots, 'r07-snippets.png'), animations: 'disabled' })
+  await fragments.getByRole('button', { name: '应用 3 处编辑' }).click()
+  await fragments.getByText('已更新未保存内容。重新搜索可查看新位置。').waitFor()
+  await fragments.getByText('已写入磁盘。重新搜索可查看新位置。').waitFor()
+  assert.equal(await readFile(alpha, 'utf8'), 'alpha needle\n')
+  assert.equal(await readFile(beta, 'utf8'), 'beta 乙修改\n')
+  assert.equal(await readFile(gamma, 'utf8'), '外部更改\n')
+  const conflict = fragments.locator('.snippet-report li').filter({ hasText: '丙.txt' })
+  assert.match(await conflict.innerText(), /变化|冲突|失效|匹配/)
+  await buttons('关闭多文件片段').click()
+  await confirmation.getByRole('button', { name: '放弃修改' }).click()
+  await editor().getByText('alpha 甲修改').waitFor()
+  await editor().getByText('未保存内容').waitFor()
+  await editor().focus()
+  await page.keyboard.press('Control+z')
+  await editor().getByText('alpha needle').waitFor()
+  console.log('多文件片段定位、草稿保护、按文件写入、已打开文件的撤销通过。')
+
+  await openTree()
+  await buttons('工作台设置').click()
+  await panel().getByRole('button', { name: '深色', exact: true }).click()
+  await choice('界面字体', '微软雅黑').click()
+  await choice('文件图标', '单色线框').click()
+  await tab('编辑器').click()
+  await choice('代码字体', 'Consolas').click()
+  await layoutSetting('显示小地图').click()
+  await tab('工作台布局').click()
+  await choice('侧栏位置', '右侧').click()
+  await layoutSetting('在标题栏显示工程名').click()
+  await layoutSetting('显示底部状态栏').click()
+  await page.screenshot({
+    path: join(screenshots, 'r07-layout-settings.png'),
+    animations: 'disabled',
+  })
+  await panel().getByRole('button', { name: '完成' }).click()
+  assert.equal(await page.locator('.project-chip').count(), 0)
+  assert.equal(await page.locator('.shell > footer').count(), 0)
+  assert.equal(await page.locator('.shell').getAttribute('data-file-icons'), 'mono')
+  assert.match(
+    await page.locator('html').evaluate((node) => getComputedStyle(node).fontFamily),
+    /Microsoft YaHei UI/,
+  )
+  await file('长文件.js').click()
+  await controls.waitFor({ state: 'hidden' })
+  assert.match(
+    await page.locator('.cm-scroller').evaluate((node) => getComputedStyle(node).fontFamily),
+    /Consolas/,
+  )
+  const minimap = page.getByRole('scrollbar', { name: '编辑器小地图' })
+  await minimap.waitFor()
+  assert.equal(await minimap.getAttribute('aria-valuemax'), '4000')
+  await minimap.focus()
+  await page.keyboard.press('End')
+  await page.waitForFunction(
+    () => Number(document.querySelector('.editor-minimap').getAttribute('aria-valuenow')) > 3900,
+  )
+  await page.screenshot({ path: join(screenshots, 'r07-minimap.png'), animations: 'disabled' })
+  const box = await minimap.boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 3)
+  await page.waitForFunction(() => {
+    const line = Number(document.querySelector('.editor-minimap').getAttribute('aria-valuenow'))
+    return line > 1000 && line < 1500
+  })
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(760, 540))
+  const side = await page.locator('#workspace-sidebar').boundingBox()
+  const main = await page.locator('main').boundingBox()
+  assert.ok(side.x >= main.x + main.width - 1)
+  const sideDivider = page.getByRole('separator', { name: '调整侧栏宽度' })
+  await sideDivider.focus()
+  const before = Number(await sideDivider.getAttribute('aria-valuenow'))
+  await page.keyboard.press('ArrowLeft')
+  assert.ok(Number(await sideDivider.getAttribute('aria-valuenow')) > before)
+  await app.close()
+  app = null
+  await launch()
+  await editor().waitFor()
+  await page.getByRole('scrollbar', { name: '编辑器小地图' }).waitFor()
+  assert.equal(await page.locator('.body.sidebar-right').count(), 1)
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
+  assert.equal(await page.locator('.shell').getAttribute('data-file-icons'), 'mono')
+  assert.equal(await page.locator('.project-chip').count(), 0)
+  assert.equal(await page.locator('.shell > footer').count(), 0)
+  assert.match(
+    await page.locator('.cm-scroller').evaluate((node) => getComputedStyle(node).fontFamily),
+    /Consolas/,
+  )
+  await page.locator('.tabs').getByTitle(target, { exact: true }).click()
+  await rendered().getByRole('heading', { name: '详细说明' }).waitFor()
+  await editor().waitFor()
+  assert.equal(await page.getByRole('button', { name: 'Markdown 并排预览', exact: true }).getAttribute('aria-pressed'), 'true')
+  await buttons('工作台设置').click()
+  assert.equal(await choice('界面字体', '微软雅黑').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(errors, [])
+  console.log('小地图键盘与鼠标导航、独立字体、窄窗口右侧布局及重启后的偏好恢复通过。')
+} catch (error) {
+  if (page && !page.isClosed()) {
+    console.error((await page.locator('body').innerText().catch(String)).slice(-5000))
+    await page.screenshot({ path: join(screenshots, 'r07-failed.png') }).catch(console.error)
+  }
+  throw error
+} finally {
+  if (app) await app.close()
+  const targetPath = resolve(fixture)
+  if (dirname(targetPath) === tempBase && basename(targetPath).startsWith('chert-r07-'))
+    await rm(targetPath, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 })
+}

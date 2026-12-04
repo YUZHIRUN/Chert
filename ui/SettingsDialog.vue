@@ -1,6 +1,18 @@
 <script setup>
 import { ref, nextTick } from 'vue'
-import { Monitor, Sun, Moon, Palette, TextCursorInput, Minus, Plus } from '@lucide/vue'
+import {
+  Monitor,
+  Sun,
+  Moon,
+  Palette,
+  TextCursorInput,
+  PanelsTopLeft,
+  Minus,
+  Plus,
+} from '@lucide/vue'
+
+import { editorFonts, interfaceFonts, iconThemes, panelSides } from './workbenchPreferences.js'
+import PreferenceChoices from './PreferenceChoices.vue'
 
 const appearance = defineModel('appearance', { required: true })
 const fontSize = defineModel('fontSize', { required: true })
@@ -11,11 +23,31 @@ const showWhitespace = defineModel('showWhitespace', { required: true })
 const showRuler = defineModel('showRuler', { required: true })
 const rulerColumn = defineModel('rulerColumn', { required: true })
 const vimMode = defineModel('vimMode', { required: true })
+const showMinimap = defineModel('showMinimap', { required: true })
+const editorFont = defineModel('editorFont', { required: true })
+const interfaceFont = defineModel('interfaceFont', { required: true })
+const iconTheme = defineModel('iconTheme', { required: true })
+const panelSide = defineModel('panelSide', { required: true })
+const showProjectTitle = defineModel('showProjectTitle', { required: true })
+const showStatusBar = defineModel('showStatusBar', { required: true })
+const choiceRows = {
+  appearance: [
+    { label: '界面字体', options: interfaceFonts, model: interfaceFont },
+    { label: '文件图标', options: iconThemes, model: iconTheme },
+  ],
+  editor: [{ label: '代码字体', options: editorFonts, model: editorFont }],
+  layout: [{ label: '侧栏位置', options: panelSides, model: panelSide }],
+}
+const layoutSwitches = [
+  { id: 'project-title', label: '在标题栏显示工程名', model: showProjectTitle },
+  { id: 'status-bar', label: '显示底部状态栏', model: showStatusBar },
+]
 const editorSwitches = [
   { id: 'line-numbers', label: '显示行号', model: lineNumbers },
   { id: 'auto-save', label: '自动保存', model: autoSave },
   { id: 'wrap-lines', label: '长行自动折行', model: wrap },
   { id: 'whitespace', label: '显示空白字符', model: showWhitespace },
+  { id: 'minimap', label: '显示小地图', model: showMinimap },
   { id: 'ruler', label: '显示列参考线', model: showRuler },
   {
     id: 'vim-mode',
@@ -34,8 +66,9 @@ const dialog = ref(null)
 const heading = ref(null)
 const opened = ref(false)
 const sections = [
-  ['appearance', '外观', Palette, '主题配色'],
+  ['appearance', '外观', Palette, '主题、字体与图标'],
   ['editor', '编辑器', TextCursorInput, '文字与排版'],
+  ['layout', '工作台布局', PanelsTopLeft, '标题栏与侧栏'],
 ]
 const modes = [
   ['system', '跟随系统', Monitor, '随系统外观切换'],
@@ -78,14 +111,14 @@ function containFocus(event) {
 async function navigate(event) {
   if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
-  panel.value =
-    event.key === 'Home'
-      ? 'appearance'
-      : event.key === 'End'
-        ? 'editor'
-        : panel.value === 'editor'
-          ? 'appearance'
-          : 'editor'
+  const current = sections.findIndex(([key]) => key === panel.value)
+  const index = {
+    Home: 0,
+    End: sections.length - 1,
+    ArrowUp: (current + sections.length - 1) % sections.length,
+    ArrowDown: (current + 1) % sections.length,
+  }[event.key]
+  panel.value = sections[index][0]
   await nextTick()
   document.getElementById('tab-' + panel.value)?.focus()
 }
@@ -159,6 +192,7 @@ defineExpose({ showModal, opened })
                 </button>
               </div>
             </div>
+            <PreferenceChoices :rows="choiceRows.appearance" />
           </section>
           <section
             v-show="panel === 'editor'"
@@ -249,6 +283,32 @@ defineExpose({ showModal, opened })
                 </div>
               </template>
             </div>
+            <PreferenceChoices :rows="choiceRows.editor" />
+          </section>
+          <section
+            v-show="panel === 'layout'"
+            id="prefs-layout"
+            class="prefs-page"
+            role="tabpanel"
+            aria-labelledby="tab-layout"
+          >
+            <h3>工作台布局</h3>
+            <div class="prefs-group">
+              <div v-for="setting in layoutSwitches" :key="setting.id" class="setting-row">
+                <label :for="'prefs-' + setting.id">{{ setting.label }}</label>
+                <button
+                  :id="'prefs-' + setting.id"
+                  class="switch"
+                  role="switch"
+                  :aria-label="setting.label"
+                  :aria-checked="setting.model.value"
+                  @click="setting.model.value = !setting.model.value"
+                >
+                  <i />
+                </button>
+              </div>
+            </div>
+            <PreferenceChoices :rows="choiceRows.layout" />
           </section>
         </div>
         <div class="prefs-foot"><button class="primary" @click="close">完成</button></div>

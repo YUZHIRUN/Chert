@@ -28,10 +28,21 @@ import {
   Moon,
   Monitor,
   PanelsTopLeft,
+  Columns2,
+  Eye,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
 import CommandPicker from './CommandPicker.vue'
+import WorkbenchDialog from './WorkbenchDialog.vue'
 import EditorNavigation from './EditorNavigation.vue'
+import MarkdownLayout from './MarkdownLayout.vue'
+import {
+  editorFonts,
+  interfaceFonts,
+  iconThemes,
+  panelSides,
+  useStoredChoice,
+} from './workbenchPreferences.js'
 import { editorCommands } from './editorCommandList.js'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
@@ -42,6 +53,8 @@ import ResizableSidebar from './ResizableSidebar.vue'
 import { useEditorGroups } from './editorGroups.js'
 import { workspacePathLabel, pathKey, within } from './workspacePaths.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
+const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
+const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
 const api = window.chert
 const roots = ref([])
 const root = computed(() => roots.value[0] || ''),
@@ -53,7 +66,14 @@ const activeId = computed(() => focusedGroup.value.activeId)
 const editors = shallowReactive(new Map())
 const pane = computed(() => editors.get(focusedId.value))
 const navigation = new Map()
+const fragmentRequest = shallowReactive({ current: null })
+const fragmentView = ref(null)
+const markdownActions = [
+  { mode: 'split', label: 'Markdown 并排预览', icon: Columns2 },
+  { mode: 'preview', label: 'Markdown 预览', icon: Eye },
+]
 const picker = ref(null)
+const workbenchDialog = ref(null)
 const pickerMode = ref('commands')
 const pos = computed(() => focusedGroup.value.position)
 const tabMenu = ref(null)
@@ -121,6 +141,13 @@ const rulerColumn = ref(
   Number.isInteger(storedColumn) && storedColumn >= 1 && storedColumn <= 1000 ? storedColumn : 80,
 )
 const vimMode = ref(localStorage.getItem('chert.vim') === 'true')
+const showMinimap = ref(localStorage.getItem('chert.minimap') === 'true')
+const showProjectTitle = ref(localStorage.getItem('chert.projectTitle') !== 'false')
+const showStatusBar = ref(localStorage.getItem('chert.statusBar') !== 'false')
+const editorFont = useStoredChoice('chert.editorFont', editorFonts)
+const interfaceFont = useStoredChoice('chert.interfaceFont', interfaceFonts)
+const iconTheme = useStoredChoice('chert.iconTheme', iconThemes)
+const panelSide = useStoredChoice('chert.panelSide', panelSides)
 const lineInput = ref(''),
   lineError = ref(''),
   lineBar = ref(false)
@@ -152,6 +179,8 @@ const codeLanguages = {
   tsx: 'typescript',
   json: 'json',
   md: 'markdown',
+  markdown: 'markdown',
+  mdown: 'markdown',
 }
 const names = {
   c: 'C',
@@ -171,6 +200,7 @@ const treeMutation = ref(false)
 const fileClipboard = ref(null)
 const checking = new Set()
 let stopWatching,
+  stopWorkbenchDialog,
   watchOutside,
   saveTimer,
   nextTabId = 0
@@ -207,12 +237,21 @@ function retire(tab) {
   if (tab.path) return api.closeFile(tab.path)
 }
 function activate(tab, group = focusedGroup.value, preview = false) {
+  if (tab.id !== group.activeId) group.markdownLocation = null
   ++navGeneration
   pendingJump = null
   lineBar.value = false
   const previous = layout.open(group, tab, preview)
   if (previous) Promise.resolve(retire(byId(previous))).catch(fail)
-  nextTick(() => editors.get(group.id)?.focus())
+  nextTick(() => {
+    if (group.activeId !== tab.id || focusedId.value !== group.id) return
+    if (markdownMode(group) === 'preview') {
+      document
+        .getElementById('editor-group-' + group.id)
+        ?.querySelector('.markdown-tools button[aria-pressed="true"]')
+        ?.focus()
+    } else editors.get(group.id)?.focus()
+  })
 }
 function splitEditor() {
   layout.split()
@@ -277,6 +316,7 @@ function switchKeyUp(event) {
 }
 function place(tab, line, column, match) {
   if (activeId.value !== tab.id) return
+  if (markdownMode(focusedGroup.value) === 'preview') setMarkdownMode(focusedGroup.value, 'split')
   pendingJump = { id: tab.id, line, column, match }
   nextTick(flushJump)
 }
@@ -366,6 +406,7 @@ function addFile(data, preview = false) {
   return tab
 }
 async function openPath(path, preview = false) {
+  if (!(await closeFragments())) return
   const turn = ++navGeneration
   const existing = tabs.find((t) => t.path && pathKey(t.path) === pathKey(path))
   if (existing) {
@@ -376,6 +417,7 @@ async function openPath(path, preview = false) {
   if (turn === navGeneration) return addFile(result, preview)
 }
 async function changeRoot(path) {
+  if (!(await closeFragments())) return
   if (treeMutation.value) throw Error('请等待当前文件操作完成。')
   const result = path ? await api.recent(path) : await api.chooseRoot()
   if (result) {
@@ -394,6 +436,7 @@ async function addRoot() {
   if (path) sidebar.value = 'files'
 }
 async function removeRoot(path) {
+  if (!(await closeFragments())) return
   if (treeMutation.value) throw Error('请等待当前文件操作完成。')
   roots.value = await api.removeRoot(path)
   fileClipboard.value = null
@@ -401,7 +444,10 @@ async function removeRoot(path) {
 async function closeTab(tab, group = focusedGroup.value, everywhere = false) {
   if (!tab || tab.saving) return
   const memberships = editorGroups.filter((candidate) => candidate.ids.includes(tab.id))
-  if ((everywhere || memberships.length === 1) && tab.dirty && !(await api.discard())) return
+  if ((everywhere || memberships.length === 1) && tab.dirty && !(await api.discard(tab.name)))
+    return
+  if (tab.saving || !editorGroups.includes(group) || (!everywhere && !group.ids.includes(tab.id)))
+    return
   ++navGeneration
   pendingJump = null
   lineBar.value = false
@@ -635,6 +681,59 @@ function openSearch(mode, replace = false) {
   sidebar.value = 'search'
   nextTick(() => (replace ? searchPanel.value?.openReplace() : searchPanel.value?.focus()))
 }
+async function closeFragments(force = false) {
+  if (!fragmentRequest.current) return true
+  if (!force && fragmentView.value && !(await fragmentView.value.canClose())) return false
+  fragmentRequest.current = null
+  nextTick(() => pane.value?.focus())
+  return true
+}
+async function openFragments(request) {
+  if (!(await closeFragments())) return
+  fragmentRequest.current = markRaw(request)
+}
+async function jumpFragment(hit) {
+  await closeFragments(true)
+  if (hit.large) searchPanel.value?.activate(hit)
+  else await jumpMatch(hit)
+}
+function markdownMode(group) {
+  return byId(group.activeId)?.language === 'markdown'
+    ? group.views[group.activeId]?.markdownMode || 'preview'
+    : 'source'
+}
+function setMarkdownMode(group, mode) {
+  const id = group.activeId
+  group.views[id] = { ...group.views[id], markdownMode: mode }
+  scheduleSession()
+}
+async function searchCurrentFile(replace = false) {
+  const group = focusedGroup.value
+  if (markdownMode(group) === 'preview') {
+    setMarkdownMode(group, 'split')
+    await nextTick()
+  }
+  if (focusedId.value !== group.id) return
+  if (replace) pane.value?.replace()
+  else pane.value?.find()
+}
+function jumpOutline(group, line, column) {
+  focusGroup(group)
+  if (markdownMode(group) !== 'source') group.markdownLocation = { line }
+  if (markdownMode(group) !== 'preview') place(byId(group.activeId), line, column)
+}
+async function followMarkdown(group, path, fragment) {
+  const source = byId(group.activeId)
+  const mode = markdownMode(group)
+  const result = await api.markdownLink(source.path, path)
+  if (!result || !editorGroups.includes(group) || group.activeId !== source.id) return
+  focusGroup(group)
+  const tab = addFile(result)
+  if (tab?.language === 'markdown') {
+    setMarkdownMode(group, mode)
+    group.markdownLocation = fragment ? { anchor: fragment } : null
+  }
+}
 async function jumpMatch(hit) {
   const tab = await openPath(hit.path)
   if (tab) place(tab, hit.line, hit.column, hit)
@@ -646,11 +745,11 @@ function switchPane(value) {
 function showSettings(event) {
   settings.value?.showModal(event?.currentTarget || document.activeElement)
 }
-function newFile() {
-  addFile({ text: '' })
+async function newFile() {
+  if (await closeFragments()) addFile({ text: '' })
 }
-function openFile() {
-  return api.chooseFile().then(addFile)
+async function openFile() {
+  if (await closeFragments()) addFile(await api.chooseFile())
 }
 async function openPicker(mode = 'commands') {
   pickerMode.value = mode
@@ -688,8 +787,8 @@ const menuItems = computed(() => ({
     ['重做', 'Ctrl+Shift+Z', () => pane.value?.redo(), !active.value],
     ['在工程中搜索…', 'Ctrl+Shift+F', () => openSearch('content')],
     ['在工程中替换…', 'Ctrl+Shift+H', () => openSearch('content', true)],
-    ['文件内查找', 'Ctrl+F', () => pane.value?.find(), !active.value],
-    ['文件内替换', 'Ctrl+H', () => pane.value?.replace(), !active.value || active.value.readOnly],
+    ['文件内查找', 'Ctrl+F', () => searchCurrentFile(), !active.value],
+    ['文件内替换', 'Ctrl+H', () => searchCurrentFile(true), !active.value || active.value.readOnly],
     ...editorMenuRows(true),
     [
       '插入代码片段…',
@@ -710,6 +809,24 @@ const menuItems = computed(() => ({
       !active.value,
     ],
     ['切换标签…', 'Ctrl+Tab', () => openSwitcher(), !tabs.length],
+    [
+      'Markdown 并排预览',
+      '',
+      () => setMarkdownMode(focusedGroup.value, 'split'),
+      active.value?.language !== 'markdown' || !!fragmentRequest.current,
+    ],
+    [
+      'Markdown 预览',
+      '',
+      () => setMarkdownMode(focusedGroup.value, 'preview'),
+      active.value?.language !== 'markdown' || !!fragmentRequest.current,
+    ],
+    [
+      'Markdown 源码',
+      '',
+      () => setMarkdownMode(focusedGroup.value, 'source'),
+      active.value?.language !== 'markdown' || !!fragmentRequest.current,
+    ],
     ['工程文件树', '', () => switchPane('files')],
     ['查找工程文件', 'Ctrl+P', () => openSearch('file')],
     [
@@ -813,6 +930,14 @@ function hotkey(event) {
   }
   const key = event.key.toLowerCase(),
     mod = event.ctrlKey || event.metaKey
+  if (fragmentRequest.current && mod && !event.altKey && ['s', 'w'].includes(key)) {
+    event.preventDefault()
+    if (key === 's') fragmentView.value?.applyEdits()
+    else safe(() => closeFragments())
+    return
+  }
+  if (fragmentRequest.current && mod && !event.shiftKey && (key === 'f' || key === 'h')) return
+  if (fragmentRequest.current && !['n', 'o', ',', 'p', 'f', 'h', 'f1'].includes(key)) return
   let action
   if (mod && !event.altKey) {
     if (key === 'tab') action = () => openSwitcher(event.shiftKey ? -1 : 1)
@@ -825,10 +950,10 @@ function hotkey(event) {
     if (key === ',') action = showSettings
     if (key === 'p') action = event.shiftKey ? openCommands : () => openSearch('file')
     if (key === 'f' && event.shiftKey) action = () => openSearch('content')
-    if (key === 'f' && !event.shiftKey && pane.value) action = () => pane.value?.find()
+    if (key === 'f' && !event.shiftKey && active.value) action = () => searchCurrentFile()
     if (key === 'h' && event.shiftKey) action = () => openSearch('content', true)
-    if (key === 'h' && !event.shiftKey && pane.value && !active.value?.readOnly)
-      action = () => pane.value?.replace()
+    if (key === 'h' && !event.shiftKey && active.value && !active.value.readOnly)
+      action = () => searchCurrentFile(true)
   }
   if (key === 'f1' && !mod && !event.altKey && !event.shiftKey) action = openCommands
   if (key === 'f12' && !event.altKey && !event.shiftKey && active.value)
@@ -884,6 +1009,28 @@ watch(showWhitespace, (value) => localStorage.setItem('chert.whitespace', String
 watch(showRuler, (value) => localStorage.setItem('chert.ruler', String(value)))
 watch(rulerColumn, (value) => localStorage.setItem('chert.rulerColumn', String(value)))
 watch(vimMode, (value) => localStorage.setItem('chert.vim', String(value)))
+watch(showMinimap, (value) => localStorage.setItem('chert.minimap', String(value)))
+watch(showProjectTitle, (value) => localStorage.setItem('chert.projectTitle', String(value)))
+watch(showStatusBar, (value) => localStorage.setItem('chert.statusBar', String(value)))
+watch(
+  interfaceFont,
+  (value) => {
+    const style = document.documentElement.style
+    if (interfaceFonts[value].family)
+      style.setProperty('--interface-font', interfaceFonts[value].family)
+    else style.removeProperty('--interface-font')
+  },
+  { immediate: true },
+)
+watch(
+  editorFont,
+  (value) => {
+    const style = document.documentElement.style
+    if (editorFonts[value].family) style.setProperty('--editor-font', editorFonts[value].family)
+    else style.removeProperty('--editor-font')
+  },
+  { immediate: true },
+)
 watch(dark, (value) => (document.documentElement.dataset.theme = value ? 'dark' : 'light'), {
   immediate: true,
 })
@@ -1000,6 +1147,7 @@ function outside(e) {
   if (!e.target.closest('.menus, .theme-control')) menu.value = ''
 }
 onMounted(async () => {
+  stopWorkbenchDialog = api.onWorkbenchDialog((request) => workbenchDialog.value.show(request))
   stopWatching = api.onFileChanges(filesChanged)
   window.addEventListener('focus', syncOpenFiles)
   window.addEventListener('keydown', hotkey, true)
@@ -1016,13 +1164,18 @@ onMounted(async () => {
     if (warnings.length) message.value = warnings.join(' ')
     await nextTick()
     sessionReady = true
-    stopSessionFlush = api.onSessionFlush(flushSession)
+    stopSessionFlush = api.onSessionFlush(async () => {
+      if (fragmentView.value?.hasPending())
+        throw Error('多文件片段中有待应用的编辑。请先应用编辑或关闭片段视图。')
+      await flushSession()
+    })
     scheduleSession()
   } catch (e) {
     fail(e)
   }
 })
 onBeforeUnmount(() => {
+  stopWorkbenchDialog?.()
   stopSessionFlush?.()
   clearTimeout(sessionTimer)
   stopWatching?.()
@@ -1036,7 +1189,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell" :style="{ '--code-size': fontSize + 'px' }">
+  <div
+    class="shell"
+    :class="{ 'without-status': !showStatusBar }"
+    :data-file-icons="iconTheme"
+    :style="{ '--code-size': fontSize + 'px' }"
+  >
     <header class="appbar">
       <div class="brand"><strong>CHERT</strong></div>
       <nav class="menus" aria-label="应用菜单">
@@ -1068,7 +1226,7 @@ onBeforeUnmount(() => {
         </div>
       </nav>
       <div class="drag" @dblclick="api.maximize()"></div>
-      <span v-if="root" class="project-chip" :title="roots.join('\n')"
+      <span v-if="root && showProjectTitle" class="project-chip" :title="roots.join('\n')"
         ><Folder :size="12" />{{
           roots.length > 1 ? roots.length + ' 个文件夹' : fileName(root)
         }}</span
@@ -1110,7 +1268,7 @@ onBeforeUnmount(() => {
         ><button aria-label="关闭窗口" title="关闭窗口" @click="api.closeWindow()"><X /></button>
       </div>
     </header>
-    <div class="body">
+    <div class="body" :class="{ 'sidebar-right': panelSide === 'right' }">
       <nav class="rail" aria-label="工作区导航">
         <button
           title="工程文件树"
@@ -1140,10 +1298,12 @@ onBeforeUnmount(() => {
       <ResizableSidebar
         v-if="(root && sidebar === 'files') || sidebar === 'search'"
         v-model="sidebarRatio"
+        :reverse="panelSide === 'right'"
       >
         <FileTree
           v-if="sidebar === 'files'"
           :roots="roots"
+          :icon-theme="iconTheme"
           @remove-root="(path) => safe(() => removeRoot(path))"
           :revision="treeRevision"
           :perform="fileOperation"
@@ -1155,6 +1315,7 @@ onBeforeUnmount(() => {
         <ProjectSearch
           v-else
           ref="searchPanel"
+          :icon-theme="iconTheme"
           v-model:mode="searchMode"
           v-model:query="activeQuery"
           v-model:include="searchOptions.include"
@@ -1172,6 +1333,7 @@ onBeforeUnmount(() => {
           @open-project="safe(() => changeRoot())"
           @open-file="(path) => safe(() => openPath(path))"
           @jump="(hit) => safe(() => jumpMatch(hit))"
+          @snippets="(request) => safe(() => openFragments(request))"
           @error="fail"
         />
       </ResizableSidebar>
@@ -1182,8 +1344,21 @@ onBeforeUnmount(() => {
             <X :size="14" />
           </button>
         </div>
+        <ProjectSnippets
+          v-if="fragmentRequest.current"
+          ref="fragmentView"
+          :request="fragmentRequest.current"
+          :roots="roots"
+          :prepare="prepareReplacement"
+          :apply="applyReplacement"
+          @close="closeFragments(true)"
+          @jump="(hit) => safe(() => jumpFragment(hit))"
+          @changed="searchPanel?.start()"
+          @error="fail"
+        />
         <EditorGroupLayout
           v-if="tabs.length"
+          v-show="!fragmentRequest.current"
           v-slot="{ group, index, width }"
           :groups="editorGroups"
           @resize="layout.setWidths"
@@ -1216,19 +1391,31 @@ onBeforeUnmount(() => {
                 :ref="(el) => (el ? navigation.set(group.id, el) : navigation.delete(group.id))"
                 :tab="byId(group.activeId)"
                 :roots="roots"
+                :icon-theme="iconTheme"
                 @open="
                   (path) => {
                     focusGroup(group)
                     safe(() => openPath(path))
                   }
                 "
-                @jump="
-                  ({ line, column }) => {
-                    focusGroup(group)
-                    place(byId(group.activeId), line, column)
-                  }
-                "
-              />
+                @jump="({ line, column }) => jumpOutline(group, line, column)"
+              >
+                <template v-if="byId(group.activeId).language === 'markdown'" #actions>
+                  <div class="markdown-tools" role="group" aria-label="Markdown 显示方式">
+                    <button
+                      v-for="{ mode, label, icon } in markdownActions"
+                      :key="mode"
+                      type="button"
+                      :aria-label="label"
+                      :aria-pressed="markdownMode(group) === mode"
+                      :title="markdownMode(group) === mode ? '返回 Markdown 源码' : label"
+                      @click="setMarkdownMode(group, markdownMode(group) === mode ? 'source' : mode)"
+                    >
+                      <component :is="icon" :size="15" aria-hidden="true" />
+                    </button>
+                  </div>
+                </template>
+              </EditorNavigation>
               <form
                 v-if="lineBar && group.id === focusedId"
                 class="goto-bar"
@@ -1255,38 +1442,52 @@ onBeforeUnmount(() => {
                   <X :size="15" />
                 </button>
               </form>
-              <CodePane
-                :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
-                :group="group"
-                :focused="focusedId === group.id"
-                :line-numbers="showLineNumbers"
-                :wrap="wrapLines"
-                :show-whitespace="showWhitespace"
-                :show-ruler="showRuler"
-                :ruler-column="rulerColumn"
-                :vim-mode="vimMode"
-                @vim-save="(tab) => safe(() => save(false, tab))"
-                @vim-status="
-                  (mode) => {
-                    group.vimStatus = mode
-                  }
-                "
-                :tab="byId(group.activeId)"
-                :dark="dark"
-                @position="group.position = $event"
-                @changed="
-                  (tab) => {
-                    layout.keep(tab.id)
-                    scheduleSession()
-                  }
-                "
-                @view-change="scheduleSession"
-                @error="fail"
-              />
+              <MarkdownLayout :mode="markdownMode(group)" :controls="'markdown-source-' + group.id">
+                <CodePane
+                  :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
+                  :group="group"
+                  :focused="focusedId === group.id"
+                  :line-numbers="showLineNumbers"
+                  :wrap="wrapLines"
+                  :show-whitespace="showWhitespace"
+                  :show-minimap="showMinimap"
+                  :font-family="editorFont"
+                  :show-ruler="showRuler"
+                  :ruler-column="rulerColumn"
+                  :vim-mode="vimMode"
+                  @vim-save="(tab) => safe(() => save(false, tab))"
+                  @vim-status="
+                    (mode) => {
+                      group.vimStatus = mode
+                    }
+                  "
+                  :tab="byId(group.activeId)"
+                  :dark="dark"
+                  @position="group.position = $event"
+                  @changed="
+                    (tab) => {
+                      layout.keep(tab.id)
+                      scheduleSession()
+                    }
+                  "
+                  @view-change="scheduleSession"
+                  @error="fail"
+                />
+                <template #preview>
+                  <MarkdownPreview
+                    :key="group.activeId"
+                    :path="byId(group.activeId).path"
+                    :document="textOf(byId(group.activeId))"
+                    :location="group.markdownLocation"
+                    @link="(path, anchor) => safe(() => followMarkdown(group, path, anchor))"
+                    @error="fail"
+                  />
+                </template>
+              </MarkdownLayout>
             </template>
           </section>
         </EditorGroupLayout>
-        <div v-else class="welcome">
+        <div v-else v-show="!fragmentRequest.current" class="welcome">
           <section class="welcome-content">
             <div class="welcome-title">
               <img class="mark" :src="flintMark" alt="" />
@@ -1328,7 +1529,7 @@ onBeforeUnmount(() => {
         </div>
       </main>
     </div>
-    <footer>
+    <footer v-if="showStatusBar">
       <span
         ><i class="status-dot"></i
         >{{
@@ -1409,6 +1610,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </dialog>
+    <WorkbenchDialog ref="workbenchDialog" />
     <CommandPicker
       ref="picker"
       :title="pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
@@ -1428,11 +1630,44 @@ onBeforeUnmount(() => {
       v-model:show-ruler="showRuler"
       v-model:ruler-column="rulerColumn"
       v-model:vim-mode="vimMode"
+      v-model:show-minimap="showMinimap"
+      v-model:editor-font="editorFont"
+      v-model:interface-font="interfaceFont"
+      v-model:icon-theme="iconTheme"
+      v-model:panel-side="panelSide"
+      v-model:show-project-title="showProjectTitle"
+      v-model:show-status-bar="showStatusBar"
     />
   </div>
 </template>
 
 <style>
+.markdown-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  margin-inline-start: auto;
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid var(--fine);
+}
+.markdown-tools button {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 23px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--muted);
+}
+.markdown-tools button:hover {
+  color: var(--accent-text);
+  background: var(--hover);
+}
+.markdown-tools button[aria-pressed='true'] {
+  color: var(--accent-text);
+  background: var(--selected);
+}
 .editor-grid {
   display: flex;
   flex: 1;

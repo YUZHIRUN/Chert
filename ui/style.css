@@ -40,12 +40,9 @@
   --syntax-fn: #004b87;
   --syntax-str: #316433;
   --syntax-num: #88500e;
-  font:
-    13px/1.45 Inter,
-    'Noto Sans SC',
-    'Microsoft YaHei UI',
-    system-ui,
-    sans-serif;
+  --interface-font: Inter, 'Noto Sans SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --editor-font: 'JetBrains Mono', Consolas, 'Noto Sans Mono', monospace;
+  font: 13px/1.45 var(--interface-font);
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
@@ -93,6 +90,19 @@ body {
   background: var(--panel);
   color: var(--text);
 }
+/* Keep large dialogs and their shadows static while the full-window shade fades in. */
+@media (prefers-reduced-motion: no-preference) {
+  dialog:modal:not(.navigation-popup)::backdrop,
+  dialog:modal:not(.preferences, .tab-switcher, .navigation-popup) {
+    animation: chert-modal-fade-in 150ms ease-out;
+  }
+}
+@keyframes chert-modal-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
 button,
 input {
   font: inherit;
@@ -130,6 +140,9 @@ svg {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 40px minmax(0, 1fr) 24px;
+}
+.shell.without-status {
+  grid-template-rows: 40px minmax(0, 1fr);
 }
 .appbar,
 footer,
@@ -335,6 +348,17 @@ kbd,
 .body {
   display: flex;
   min-height: 0;
+}
+.file-kind-icon { color: var(--muted); }
+[data-file-icons='color'] .file-kind-icon[data-kind='code'] { color: var(--syntax-fn); }
+[data-file-icons='color'] .file-kind-icon[data-kind='config'] { color: var(--syntax-type); }
+[data-file-icons='color'] .file-kind-icon[data-kind='text'] { color: var(--syntax-num); }
+.body.sidebar-right {
+  flex-direction: row-reverse;
+}
+.body.sidebar-right :is(.rail, .side) {
+  border-right: 0;
+  border-left: 1px solid var(--fine);
 }
 .rail {
   width: 46px;
@@ -605,7 +629,14 @@ main {
 .notice button {
   margin-left: auto;
 }
+.code-editor {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
 .code-host {
+  min-width: 0;
   min-height: 0;
   flex: 1;
 }
@@ -615,7 +646,7 @@ main {
   color: var(--text);
 }
 .cm-editor .cm-scroller {
-  font-family: 'JetBrains Mono', Consolas, 'Noto Sans Mono', monospace;
+  font-family: var(--editor-font);
   --code-line-height: calc(var(--code-size) * 1.52);
   line-height: var(--code-line-height);
 }
@@ -1142,7 +1173,6 @@ footer {
 }
 .tree-name-dialog::backdrop {
   background: #080f2855;
-  backdrop-filter: blur(6px);
 }
 .tree-name-dialog form {
   display: grid;

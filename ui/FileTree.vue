@@ -8,16 +8,16 @@ import {
   ChevronRight,
   Folder,
   FolderOpen,
-  FileCode2,
-  FileText,
 } from '@lucide/vue'
 
+import { fileIcon, fileKind } from './fileIcons.js'
 import { owningRoot, pathKey, within, workspaceRootLabels } from './workspacePaths.js'
 
 const props = defineProps({
   roots: { type: Array, required: true },
   active: String,
   revision: Number,
+  iconTheme: String,
   perform: Function,
 })
 const emit = defineEmits(['open', 'error', 'remove-root'])
@@ -510,11 +510,12 @@ onBeforeUnmount(() => {
               ? isOpen(entry)
                 ? FolderOpen
                 : Folder
-              : entry.name.includes('.')
-                ? FileCode2
-                : FileText
+              : fileIcon(entry.name, iconTheme)
           "
+          :class="entry.directory ? undefined : 'file-kind-icon'"
+          :data-kind="entry.directory ? undefined : fileKind(entry.name)"
           :size="15"
+          aria-hidden="true"
         />
         <span>{{ entry.name }}</span>
       </button>

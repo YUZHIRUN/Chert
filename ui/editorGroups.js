@@ -137,6 +137,8 @@ export function useEditorGroups(tabs) {
         ]) {
           if (Number.isFinite(position[field])) memo[field] = Math.max(0, position[field])
         }
+        if (['source', 'split', 'preview'].includes(position.markdownMode))
+          memo.markdownMode = position.markdownMode
         group.views[id] = memo
       }
       if (entry.id === session.focusedGroup) selected = group.id

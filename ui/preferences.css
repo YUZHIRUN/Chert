@@ -15,7 +15,33 @@
 }
 .preferences::backdrop {
   background: rgba(15, 23, 42, 0.14);
-  backdrop-filter: blur(10px);
+}
+.prefs-group + .prefs-group {
+  margin-top: 10px;
+}
+.preference-choice {
+  flex-wrap: wrap;
+}
+.preference-options {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+}
+.preference-options button {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 5px;
+}
+.preference-options button:hover {
+  background: var(--hover);
+}
+.preference-options button[aria-pressed='true'] {
+  color: var(--accent-text);
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1px var(--fine);
 }
 .prefs-frame {
   height: 100%;
@@ -247,7 +273,6 @@
 }
 [data-theme='dark'] .preferences::backdrop {
   background: #040b1566;
-  backdrop-filter: blur(8px);
 }
 [data-theme='dark'] .prefs-frame {
   box-shadow: inset 0 1px #e5f5ff15;

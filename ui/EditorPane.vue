@@ -37,6 +37,7 @@ import {
 import { tags } from '@lezer/highlight'
 import { fileSearch, openReplacePanel } from './FileFind'
 import { javascriptDialect } from './javascriptDialect.js'
+import EditorMinimap from './EditorMinimap.vue'
 import {
   canRun,
   runEditingCommand,
@@ -56,11 +57,15 @@ const props = defineProps({
   wrap: Boolean,
   vimMode: Boolean,
   showWhitespace: Boolean,
+  showMinimap: Boolean,
+  fontFamily: String,
   showRuler: Boolean,
   rulerColumn: { type: Number, default: 80 },
 })
 const emit = defineEmits(['position', 'changed', 'view-change', 'error', 'vim-status', 'vim-save'])
 const host = ref(null)
+const minimapDoc = shallowRef(null)
+const minimapRange = ref([1, 1])
 const language = new Compartment(),
   appearance = new Compartment(),
   display = new Compartment(),
@@ -280,7 +285,23 @@ function editorDisplay() {
     editingGuides(props.showWhitespace, props.showRuler, props.rulerColumn),
   ]
 }
+function updateMinimap() {
+  if (!view || !props.showMinimap) return
+  const { doc } = view.state
+  minimapDoc.value = doc
+  const top = view.scrollDOM.scrollTop
+  const from = doc.lineAt(view.lineBlockAtHeight(top).from).number
+  const to = doc.lineAt(view.lineBlockAtHeight(top + view.scrollDOM.clientHeight).from).number
+  if (minimapRange.value[0] !== from || minimapRange.value[1] !== to)
+    minimapRange.value = [from, to]
+}
+function revealFromMinimap(line) {
+  if (!view) return
+  const { doc } = view.state
+  view.dispatch({ effects: EditorView.scrollIntoView(doc.line(Math.min(doc.lines, line)).from, { y: 'center' }) })
+}
 function rememberScroll() {
+  updateMinimap()
   if (!current || !view || restoringScroll || !props.group.ids.includes(current.id)) return
   const previous = props.group.views[current.id] || {}
   const { scrollTop, scrollLeft } = view.scrollDOM
@@ -354,6 +375,9 @@ function show(tab) {
       selection: EditorSelection.single(bound(memo.anchor), bound(memo.head)),
       extensions: [
         display.of(editorDisplay()),
+        EditorView.updateListener.of((update) => {
+          if (update.viewportChanged || update.geometryChanged || update.docChanged) updateMinimap()
+        }),
         foldControls,
         fileSearch,
         historyEvents,
@@ -406,6 +430,7 @@ function show(tab) {
   const memo = props.group.views[tab.id] || {}
   restoringScroll = true
   view.setState(slot.state)
+  updateMinimap()
   view.dispatch({
     effects: [appearance.reconfigure(theme()), display.reconfigure(editorDisplay())],
   })
@@ -533,6 +558,8 @@ watch(
   },
 )
 watch(() => props.vimMode, syncVim)
+watch(() => props.showMinimap, updateMinimap, { flush: 'post' })
+watch(() => props.fontFamily, () => view?.requestMeasure(), { flush: 'post' })
 onBeforeUnmount(() => {
   rememberScroll()
   if (slot) slot.apply = null
@@ -558,7 +585,19 @@ defineExpose({
   redo: () => runHistory(redo),
 })
 </script>
-<template><div ref="host" class="code-host" :data-vim-mode="vimState || undefined" /></template>
+<template>
+  <div class="code-editor">
+    <div :id="'code-host-' + group.id" ref="host" class="code-host" :data-vim-mode="vimState || undefined" />
+    <EditorMinimap
+      v-if="showMinimap"
+      :controls="'code-host-' + group.id"
+      :doc="minimapDoc"
+      :range="minimapRange"
+      :dark="dark"
+      @reveal="revealFromMinimap"
+    />
+  </div>
+</template>
 
 <style scoped>
 .code-host :deep(.cm-content.cm-chert-ruler) {

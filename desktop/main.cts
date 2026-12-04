@@ -10,8 +10,8 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 import { readFileSync, statSync } from 'node:fs'
-import { writeFile, rename, mkdir, realpath } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { writeFile, rename, mkdir, realpath, open as openHandle } from 'node:fs/promises'
+import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
@@ -29,6 +29,8 @@ class WindowState {
   closing = false
   flushTask?: Promise<void>
   initialized = false
+  dialogReady = false
+  confirmation?: { token: number; resolve: (confirmed: boolean) => void }
   flush?: { token: number; resolve: () => void; reject: (error: Error) => void }
   constructor(
     readonly win: BrowserWindow,
@@ -50,6 +52,7 @@ let recent: string[] = []
 let pendingRecent = Promise.resolve()
 const profile = () => join(app.getPath('userData'), 'recent.json')
 let nextFlush = 0
+let nextConfirmation = 0
 let quitting = false
 let quitReady = false
 
@@ -155,6 +158,68 @@ handle('chooseFile', async (state) => {
   })
   return choice.canceled ? null : state.workspace.open(choice.filePaths[0], true)
 })
+async function markdownTarget(state: WindowState, source: string, link: string) {
+  if (!state.workspace.opened.has(source)) throw Error('请先打开 Markdown 文件。')
+  const relativePath = decodeURIComponent(link).replaceAll('\\', '/')
+  if (!relativePath || /^\/\/|:|\u0000/.test(relativePath)) throw Error('无法打开此链接。')
+  const owning = state.workspace.roots
+    .filter((root) => within(root, source))
+    .sort((left, right) => right.length - left.length)[0]
+  const base = owning || dirname(source)
+  const path = relativePath.startsWith('/')
+    ? resolve(base, '.' + relativePath)
+    : resolve(dirname(source), relativePath)
+  if (!within(base, path)) throw Error('链接指向当前工程之外。')
+  const canonical = await realpath(path)
+  if (!within(base, canonical)) throw Error('链接指向当前工程之外。')
+  return canonical
+}
+
+handle('markdownLink', async (state, source: string, link: string) => {
+  if (/^https?:\/\//i.test(link)) {
+    const url = new URL(link)
+    if (url.protocol === 'http:' || url.protocol === 'https:') await shell.openExternal(url.href)
+    return null
+  }
+  const path = await markdownTarget(state, source, link)
+  return state.workspace.open(
+    path,
+    !state.workspace.roots.some((root) => within(root, path)),
+  )
+})
+
+const markdownImageTypes = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+  ['.avif', 'image/avif'],
+  ['.svg', 'image/svg+xml'],
+  ['.bmp', 'image/bmp'],
+])
+const markdownImageLimit = 8 * 1024 * 1024
+handle('markdownImage', async (state, source: string, link: string) => {
+  const path = await markdownTarget(state, source, link)
+  const type = markdownImageTypes.get(extname(path).toLowerCase())
+  if (!type) throw Error('无法预览此图片格式。')
+  const handle = await openHandle(path, 'r')
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile() || stat.size > markdownImageLimit) throw Error('图片不可用或超过 8 MiB。')
+    const contents = Buffer.allocUnsafe(stat.size)
+    let offset = 0
+    while (offset < contents.length) {
+      const { bytesRead } = await handle.read(contents, offset, contents.length - offset, offset)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    return 'data:' + type + ';base64,' + contents.subarray(0, offset).toString('base64')
+  } finally {
+    await handle.close()
+  }
+})
+
 handle('restoreFile', async (state, path: string) => {
   if (state.workspace.roots.some((root) => within(root, path))) return state.workspace.open(path)
   if (
@@ -332,14 +397,14 @@ handle('treeTrash', async (state, paths: string[]) => {
   const targets = await Promise.all(
     paths.map((path) => workspace.backend.request('treeTarget', { path }) as Promise<string>),
   )
-  const choice = await dialog.showMessageBox(win, {
-    type: 'warning',
-    message: '将选中的 ' + targets.length + ' 个项目移至回收站？',
-    buttons: ['取消', '移至回收站'],
-    defaultId: 0,
-    cancelId: 0,
+  const confirmed = await confirmAction(state, {
+    title: '移至回收站？',
+    icon: 'trash',
+    detail: targets.length === 1 ? basename(targets[0]) : '已选中 ' + targets.length + ' 个项目。',
+    confirmLabel: '移至回收站',
+    cancelLabel: '取消',
   })
-  if (choice.response !== 1 || roots !== workspace.roots || win.isDestroyed())
+  if (!confirmed || roots !== workspace.roots || win.isDestroyed())
     return { removed: [], failures: [] }
   const removed = [],
     failures = []
@@ -381,20 +446,57 @@ handle(
     files: string[],
   ) => state.workspace.backend.request('definition', { path, line, column, documents, files }),
 )
-function confirmDiscard(win: BrowserWindow) {
-  return (
-    dialog.showMessageBoxSync(win, {
-      type: 'warning',
-      message: '有尚未保存的修改。',
-      detail: '放弃后将无法恢复这些修改。',
-      buttons: ['继续编辑', '放弃修改'],
-      defaultId: 0,
-      cancelId: 0,
-    }) === 1
-  )
+type Confirmation = {
+  title: string
+  detail: string
+  confirmLabel: string
+  cancelLabel: string
+  icon?: 'trash'
 }
 
-handle('discard', (state) => confirmDiscard(state.win))
+function confirmAction(state: WindowState, confirmation: Confirmation): Promise<boolean> {
+  const { win } = state
+  if (!state.dialogReady || win.isDestroyed() || state.confirmation) return Promise.resolve(false)
+  return new Promise((resolve, reject) => {
+    const token = ++nextConfirmation
+    state.confirmation = { token, resolve }
+    try {
+      win.webContents.send('chert:workbenchDialog', { ...confirmation, token })
+    } catch (error) {
+      state.confirmation = undefined
+      reject(error)
+    }
+  })
+}
+
+function finishConfirmation(state: WindowState, confirmed: boolean) {
+  const pending = state.confirmation
+  state.confirmation = undefined
+  pending?.resolve(confirmed)
+}
+
+function confirmDiscard(state: WindowState, name?: string) {
+  return confirmAction(state, {
+    title: '放弃未保存的修改？',
+    detail: name ? '「' + name + '」的修改将丢失。' : '尚未保存的修改将丢失。',
+    confirmLabel: '放弃修改',
+    cancelLabel: '继续编辑',
+  })
+}
+
+handle('discard', (state, name: unknown) =>
+  confirmDiscard(state, typeof name === 'string' ? name : undefined),
+)
+
+ipcMain.on('chert:dialogListener', (event, listening: boolean) => {
+  const state = authorized(event)
+  state.dialogReady = listening === true
+  if (!state.dialogReady) finishConfirmation(state, false)
+})
+ipcMain.on('chert:dialogAnswered', (event, token: number, confirmed: boolean) => {
+  const state = authorized(event)
+  if (state.confirmation?.token === token) finishConfirmation(state, confirmed === true)
+})
 handle('setDirty', (state, value: boolean, paths: string[] = []) => {
   state.dirty = Boolean(value)
   state.dirtyPaths = new Set(paths.map(fileKey))
@@ -425,7 +527,7 @@ class StayInWindow extends Error {}
 
 async function requestSessionFlush(state: WindowState) {
   if (!state.listening) {
-    if (state.dirty && !state.session.record.snapshot && !confirmDiscard(state.win)) {
+    if (state.dirty && !state.session.record.snapshot && !(await confirmDiscard(state))) {
       throw new StayInWindow()
     }
     return
@@ -451,9 +553,16 @@ function flushSession(state: WindowState): Promise<void> {
   }
   return state.flushTask
 }
-function reportFailure(error: unknown) {
+function reportFailure(error: unknown, state?: WindowState) {
   if (error instanceof StayInWindow) return
-  dialog.showErrorBox('无法保存窗口会话', '窗口将保留，以便继续编辑或另存文件。\n' + String(error))
+  console.error(error)
+  const target = state ?? [...windows.values()].find((candidate) => candidate.dialogReady)
+  if (!target?.dialogReady || target.win.isDestroyed()) return
+  target.win.webContents.send('chert:workbenchDialog', {
+    title: state ? '无法保存窗口会话' : '无法恢复工作台',
+    detail: state ? '窗口仍然打开。你可以继续编辑或另存文件。' : '打开工程或恢复窗口时出现错误。',
+    technicalDetail: error instanceof Error ? error.message : String(error),
+  })
 }
 async function closeWindow(state: WindowState) {
   if (state.closing) return
@@ -472,7 +581,7 @@ async function closeWindow(state: WindowState) {
     state.win.close()
   } catch (error) {
     state.closing = false
-    reportFailure(error)
+    reportFailure(error, state)
   }
 }
 function makeWindow(record: SavedWindow, paths: string[]) {
@@ -497,7 +606,19 @@ function makeWindow(record: SavedWindow, paths: string[]) {
   windows.set(win.webContents.id, state)
   const id = win.webContents.id
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  win.webContents.on('will-navigate', (event) => event.preventDefault())
+  const startupError = join(__dirname, '../dist/startup-error.html')
+  const startupErrorUrl = pathToFileURL(startupError).href
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault()
+    if (win.webContents.getURL() === startupErrorUrl && event.url === startupErrorUrl + '?close')
+      win.close()
+  })
+  win.webContents.on('render-process-gone', () => {
+    state.dialogReady = false
+    state.listening = false
+    finishConfirmation(state, false)
+    state.flush?.reject(Error('编辑区已停止响应。'))
+  })
   win.on('focus', () => {
     state.session.record.lastFocused = Date.now()
   })
@@ -508,12 +629,24 @@ function makeWindow(record: SavedWindow, paths: string[]) {
     }
   })
   win.on('closed', () => {
+    finishConfirmation(state, false)
     state.flush?.reject(Error('窗口已关闭。'))
     windows.delete(id)
     state.workspace.shutdown()
   })
   win.once('ready-to-show', () => win.show())
-  win.loadFile(resource).catch((error) => dialog.showErrorBox('工作台启动失败', String(error)))
+  win.loadFile(resource).catch(async (error) => {
+    console.error('工作台启动失败', error)
+    if (win.isDestroyed()) return
+    state.allowClose = true
+    try {
+      await win.loadFile(startupError)
+      if (!win.isDestroyed()) win.show()
+    } catch (fallbackError) {
+      console.error('无法显示启动失败页面', fallbackError)
+      if (!win.isDestroyed()) win.close()
+    }
+  })
 }
 
 async function openWindows(paths: string[]) {
@@ -592,7 +725,15 @@ else {
     const remaining = [...windows.values()]
     Promise.allSettled(remaining.map(flushSession))
       .then((results) => {
-        for (const result of results) if (result.status === 'rejected') throw result.reason
+        for (const [index, result] of results.entries()) {
+          if (result.status !== 'rejected') continue
+          reportFailure(result.reason, remaining[index])
+        }
+        if (results.some((result) => result.status === 'rejected')) {
+          quitting = false
+          for (const state of windows.values()) state.closing = false
+          return
+        }
         for (const state of windows.values()) state.allowClose = true
         quitReady = true
         app.quit()

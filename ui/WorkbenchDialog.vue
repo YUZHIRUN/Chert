@@ -1,0 +1,206 @@
+<script setup>
+import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { CircleAlert, Trash2, TriangleAlert, X } from '@lucide/vue'
+
+const dialog = ref(null)
+const safeAction = ref(null)
+const active = shallowRef(null)
+const queue = []
+let opener
+
+function present() {
+  if (active.value || !queue.length) return
+  active.value = queue.shift()
+  opener = document.activeElement
+  nextTick(() => {
+    if (!dialog.value || !active.value) return
+    dialog.value.showModal()
+    safeAction.value.focus()
+  })
+}
+
+function show(request) {
+  return new Promise((resolve) => {
+    queue.push({ request, resolve })
+    present()
+  })
+}
+
+function finish(confirmed = false) {
+  if (!active.value) return
+  const { resolve } = active.value
+  dialog.value.close()
+  if (opener?.isConnected) opener.focus()
+  active.value = null
+  resolve(confirmed)
+  nextTick(present)
+}
+
+onBeforeUnmount(() => {
+  active.value?.resolve(false)
+  for (const { resolve } of queue) resolve(false)
+})
+defineExpose({ show })
+</script>
+
+<template>
+  <Teleport to="body">
+    <dialog
+      ref="dialog"
+      class="workbench-dialog"
+      role="alertdialog"
+      aria-labelledby="workbench-dialog-title"
+      aria-describedby="workbench-dialog-detail"
+      @cancel.prevent="finish()"
+    >
+      <template v-if="active">
+        <div class="dialog-body">
+          <span class="dialog-symbol" aria-hidden="true">
+            <Trash2 v-if="active.request.icon === 'trash'" :size="20" />
+            <TriangleAlert v-else-if="active.request.confirmLabel" :size="20" />
+            <CircleAlert v-else :size="20" />
+          </span>
+          <div class="dialog-text">
+            <h2 id="workbench-dialog-title">{{ active.request.title }}</h2>
+            <p id="workbench-dialog-detail">{{ active.request.detail }}</p>
+            <p v-if="active.request.technicalDetail" class="technical-detail">
+              {{ active.request.technicalDetail }}
+            </p>
+          </div>
+          <button class="dialog-close" type="button" aria-label="关闭提示" @click="finish()">
+            <X :size="16" aria-hidden="true" />
+          </button>
+        </div>
+        <div class="dialog-actions">
+          <button
+            ref="safeAction"
+            type="button"
+            :class="active.request.confirmLabel ? 'outline' : 'primary'"
+            autofocus
+            @click="finish()"
+          >
+            {{ active.request.cancelLabel || '关闭' }}
+          </button>
+          <button
+            v-if="active.request.confirmLabel"
+            class="danger-action"
+            type="button"
+            @click="finish(true)"
+          >
+            {{ active.request.confirmLabel }}
+          </button>
+        </div>
+      </template>
+    </dialog>
+  </Teleport>
+</template>
+
+<style scoped>
+.workbench-dialog {
+  --warning-text: #8e4d08;
+  --warning-surface: #f9edda;
+  --danger-text: #a5292c;
+  --danger-surface: #fae9ea;
+  --danger-hover: #f7d7d9;
+  --danger-rim: #a5292c36;
+  width: min(440px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  padding: 0;
+  color: var(--text);
+  background: var(--popup-bg);
+  border: 1px solid var(--popup-border);
+  border-radius: 14px;
+  box-shadow: var(--popup-shadow);
+}
+:root[data-theme='dark'] .workbench-dialog {
+  --warning-text: #f4c17b;
+  --warning-surface: #c7852926;
+  --danger-text: #ffc0c0;
+  --danger-surface: #ab3e4426;
+  --danger-hover: #ab3e4442;
+  --danger-rim: #ff8e8e52;
+}
+.workbench-dialog::backdrop {
+  background: rgb(6 18 31 / 30%);
+}
+.dialog-body {
+  position: relative;
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  padding: 24px 44px 23px 22px;
+}
+.dialog-symbol {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  color: var(--warning-text);
+  background: var(--warning-surface);
+}
+.dialog-text {
+  min-width: 0;
+  padding-block: 1px;
+  overflow-wrap: anywhere;
+}
+.dialog-text h2 {
+  margin: 0;
+  color: var(--title);
+  font-size: 16px;
+  font-weight: 650;
+}
+.dialog-text p {
+  margin: 5px 0 0;
+  color: var(--muted);
+}
+.dialog-text .technical-detail {
+  max-height: 26vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.dialog-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.dialog-close:hover {
+  color: var(--accent-text);
+  background: var(--hover);
+}
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--fine);
+  background: var(--panel);
+}
+.dialog-actions button {
+  min-width: 84px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 7px;
+}
+.dialog-actions .outline:hover {
+  color: var(--accent-text);
+  background: var(--hover);
+}
+.danger-action {
+  color: var(--danger-text);
+  background: var(--danger-surface);
+  border: 1px solid var(--danger-rim);
+  font-weight: 600;
+}
+.danger-action:hover {
+  background: var(--danger-hover);
+}
+</style>

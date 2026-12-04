@@ -272,6 +272,7 @@ async function checkNavigation() {
   await browser.getByLabel('筛选目录内容').fill(basename(markdown))
   await browser.getByRole('option', { name: basename(markdown), exact: true }).click()
   await group().locator('.tab-current').getByTitle(markdown, { exact: true }).waitFor()
+  await group().getByRole('button', { name: 'Markdown 预览', exact: true }).click()
   await setText(initialDoc + '\n### 新增步骤')
   await page.keyboard.press('Control+F12')
   await outline.getByRole('option', { name: '校准流程', exact: true }).waitFor()

@@ -1,11 +1,11 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { fileIcon, fileKind } from './fileIcons.js'
 import {
   Braces,
   ChevronLeft,
   ChevronRight,
   Code2,
-  FileCode2,
   FileText,
   Folder,
   FolderOpen,
@@ -19,6 +19,7 @@ import { owningRoot, pathKey, workspacePathLabel, workspaceRootLabels } from './
 const props = defineProps({
   tab: { type: Object, required: true },
   roots: { type: Array, required: true },
+  iconTheme: String,
 })
 const emit = defineEmits(['open', 'jump'])
 const dialog = ref(null)
@@ -294,9 +295,10 @@ defineExpose({ showOutline })
       aria-haspopup="dialog"
       @click="showOutline"
     >
-      <FileCode2 :size="13" aria-hidden="true" /><span>{{ tab.name }}</span
+      <component :is="fileIcon(tab.name, iconTheme)" class="file-kind-icon" :data-kind="fileKind(tab.name)" :size="13" aria-hidden="true" /><span>{{ tab.name }}</span
       ><ListTree :size="13" aria-hidden="true" />
     </button>
+    <slot name="actions" />
   </nav>
   <Teleport to="body">
     <dialog
@@ -465,8 +467,11 @@ defineExpose({ showOutline })
 .editor-navigation .crumb-file {
   min-width: 44px;
   max-width: 60%;
-  flex: none;
+  flex: 0 1 auto;
   color: var(--text);
+}
+.crumb-file svg {
+  flex-shrink: 0;
 }
 .crumb-file svg:last-child {
   color: var(--muted);

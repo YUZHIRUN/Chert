@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -75,7 +75,24 @@ const welcome = await launch('welcome')
 try {
   await welcome.page.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
   await welcome.page.screenshot({ path: join(screenshots, 'welcome.png') })
-  await welcome.page.getByRole('button', { name: '工作台设置', exact: true }).click()
+  const openSettings = welcome.page.getByRole('button', { name: '工作台设置', exact: true })
+  const settingsBackdrop = () =>
+    welcome.page
+      .getByRole('dialog', { name: '工作台设置' })
+      .evaluate((element) => getComputedStyle(element, '::backdrop').animationName)
+  await welcome.page.emulateMedia({ reducedMotion: 'reduce' })
+  await openSettings.click()
+  assert.equal(await settingsBackdrop(), 'none')
+  await welcome.page.keyboard.press('Escape')
+  await welcome.page.emulateMedia({ reducedMotion: 'no-preference' })
+  await openSettings.click()
+  assert.equal(await settingsBackdrop(), 'chert-modal-fade-in')
+  assert.equal(
+    await welcome.page.getByRole('dialog', { name: '工作台设置' }).evaluate(
+      (element) => getComputedStyle(element).animationName,
+    ),
+    'none',
+  )
   await welcome.page.getByRole('button', { name: '深色', exact: true }).click()
   assert.equal(await welcome.page.locator('html').getAttribute('data-theme'), 'dark')
   await welcome.page.screenshot({ path: join(screenshots, 'appearance.png') })
@@ -116,6 +133,50 @@ try {
   await welcome.page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
   await welcome.page.locator('.tab-current').filter({ hasText: 'draft.c' }).waitFor()
   assert.equal(await readFile(created, 'utf8'), '开发验证')
+
+  await welcome.page.keyboard.insertText('未保存修改')
+  const discard = welcome.page.getByRole('alertdialog', { name: '放弃未保存的修改？' })
+  const closeTab = welcome.page.getByRole('button', { name: '关闭 draft.c', exact: true })
+  const continueEditing = discard.getByRole('button', { name: '继续编辑' })
+  await closeTab.click()
+  await discard.getByText('「draft.c」的修改将丢失。').waitFor()
+  assert.equal(
+    await discard.evaluate((element) => getComputedStyle(element, '::backdrop').animationName),
+    'chert-modal-fade-in',
+  )
+  await continueEditing.evaluate((button) => {
+    if (button !== document.activeElement) throw Error('确认框必须聚焦安全操作')
+  })
+  await welcome.page.screenshot({ path: join(screenshots, 'discard-dark.png') })
+  await welcome.page.keyboard.press('Enter')
+  await discard.waitFor({ state: 'hidden' })
+  assert.equal(await closeTab.evaluate((button) => button === document.activeElement), true)
+  await welcome.page.getByText('开发验证未保存修改', { exact: true }).waitFor()
+  await closeTab.click()
+  await discard.getByRole('button', { name: '关闭提示' }).click()
+  await discard.waitFor({ state: 'hidden' })
+  await welcome.page.getByText('开发验证未保存修改', { exact: true }).waitFor()
+  await closeTab.click()
+  await discard.getByRole('button', { name: '放弃修改' }).click()
+  await closeTab.waitFor({ state: 'hidden' })
+  assert.equal(await readFile(created, 'utf8'), '开发验证')
+
+  const sessionFolder = join(runDir, 'welcome', 'sessions')
+  const [session] = (await readdir(sessionFolder)).filter((name) => name.endsWith('.json'))
+  assert.ok(session)
+  const blockedWrite = join(sessionFolder, session + '.tmp')
+  await mkdir(blockedWrite)
+  try {
+    await welcome.page.getByRole('button', { name: '关闭窗口', exact: true }).click()
+    const failure = welcome.page.getByRole('alertdialog', { name: '无法保存窗口会话' })
+    await failure.getByText('窗口仍然打开。你可以继续编辑或另存文件。').waitFor()
+    await failure.getByRole('button', { name: '关闭', exact: true }).click()
+    await failure.waitFor({ state: 'hidden' })
+    assert.equal(welcome.page.isClosed(), false)
+  } finally {
+    await rmdir(blockedWrite)
+  }
+  console.log('Chert 放弃修改和会话保存失败弹窗通过。')
 } catch (error) {
   console.error(await welcome.page.locator('body').innerText().catch(String), errors)
   throw error
@@ -447,12 +508,22 @@ try {
   assert.equal(await readFile(original, 'utf8'), '外部冲突\n')
   await editor.getByText('自动保存内容继续修改', { exact: true }).waitFor()
 
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
-  })
   const discarded = tree.getByTitle(join(filesProject, 'trash-me.txt'), { exact: true })
+  const trash = page.getByRole('alertdialog', { name: '移至回收站？' })
+  await page.getByRole('button', { name: '切换主题' }).click()
+  await page.getByRole('menuitemradio', { name: '浅色' }).click()
   await discarded.click({ button: 'right' })
   await action('移至回收站…').click()
+  await trash.getByText('trash-me.txt', { exact: true }).waitFor()
+  await page.screenshot({ path: join(screenshots, 'trash-light.png') })
+  await page.mouse.click(5, 90)
+  assert.equal(await trash.isVisible(), true)
+  await page.keyboard.press('Escape')
+  await trash.waitFor({ state: 'hidden' })
+  assert.equal(await readFile(join(filesProject, 'trash-me.txt'), 'utf8'), '临时测试文件\n')
+  await discarded.click({ button: 'right' })
+  await action('移至回收站…').click()
+  await trash.getByRole('button', { name: '移至回收站', exact: true }).click()
   await discarded.waitFor({ state: 'hidden' })
   await tree.getByTitle(join(targetFolder, 'trash-me.txt'), { exact: true }).waitFor()
   await assert.rejects(readFile(join(filesProject, 'trash-me.txt')), { code: 'ENOENT' })

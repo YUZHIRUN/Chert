@@ -9,6 +9,8 @@ const methods = [
   'restoreFile',
   'recent',
   'chooseFile',
+  'markdownLink',
+  'markdownImage',
   'list',
   'findFile',
   'findContent',
@@ -56,6 +58,25 @@ contextBridge.exposeInMainWorld('chert', {
     return () => {
       ipcRenderer.removeListener('chert:flushSession', onFlush)
       ipcRenderer.send('chert:sessionListener', false)
+    }
+  },
+  onWorkbenchDialog(listener: (request: unknown) => Promise<boolean>) {
+    if (typeof listener !== 'function') throw new TypeError('需要弹窗处理函数。')
+    const onDialog = async (_event: Electron.IpcRendererEvent, request: { token?: number }) => {
+      let confirmed = false
+      try {
+        confirmed = (await listener(request)) === true
+      } catch (error) {
+        console.error('显示工作台弹窗失败', error)
+      }
+      if (typeof request.token === 'number')
+        ipcRenderer.send('chert:dialogAnswered', request.token, confirmed)
+    }
+    ipcRenderer.on('chert:workbenchDialog', onDialog)
+    ipcRenderer.send('chert:dialogListener', true)
+    return () => {
+      ipcRenderer.removeListener('chert:workbenchDialog', onDialog)
+      ipcRenderer.send('chert:dialogListener', false)
     }
   },
   onSearchBatch(listener: (batch: unknown) => void) {

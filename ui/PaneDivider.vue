@@ -8,6 +8,7 @@ const props = defineProps({
   value: Number,
   minimum: Number,
   maximum: Number,
+  reverse: Boolean,
 })
 const emit = defineEmits(['resize', 'reset'])
 const dragging = ref(false)
@@ -23,7 +24,7 @@ function start(event) {
 function move(event) {
   if (event.pointerId !== drag?.id || (event.clientX === drag.x && props.value === drag.width))
     return
-  emit('resize', drag.width + event.clientX - drag.x)
+  emit('resize', drag.width + (event.clientX - drag.x) * (props.reverse ? -1 : 1))
 }
 
 function finish(event) {
@@ -37,8 +38,8 @@ function finish(event) {
 
 function keydown(event) {
   const targets = {
-    ArrowLeft: props.value - 16,
-    ArrowRight: props.value + 16,
+    ArrowLeft: props.value + (props.reverse ? 16 : -16),
+    ArrowRight: props.value + (props.reverse ? -16 : 16),
     Home: props.minimum,
     End: props.maximum,
   }
