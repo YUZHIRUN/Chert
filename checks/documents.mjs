@@ -560,11 +560,14 @@ try {
     })),
   )
   const darkScopes = await scopes()
+  const symbolWeight = (node) => getComputedStyle(node).fontWeight
+  assert.equal(await functionName.evaluate(symbolWeight), '400')
   assert.ok(darkScopes.some(({ classes }) => classes.includes('cpp-ink-bracket-')))
   await panel().getByRole('button', { name: '浅色', exact: true }).click()
   await panel().getByRole('button', { name: '完成' }).click()
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
   assert.deepEqual(await scopes(), darkScopes)
+  assert.equal(await functionName.evaluate(symbolWeight), '600')
   assert.equal(await cppGlyph.evaluate(fileTone), '#195daf')
   await file('着色.c').locator('.chert-file-glyph[data-type="c"]').waitFor()
   const contrast = await page.locator('.code-editor').evaluate((element) => {
@@ -589,11 +592,13 @@ try {
       )),
       syntaxColors: syntaxColors.length,
       editor: styles.backgroundColor,
+      gutter: getComputedStyle(element.querySelector('.cm-gutters')).backgroundColor,
       minimap: getComputedStyle(element.querySelector('.editor-minimap')).backgroundColor,
     }
   })
   assert.equal(contrast.syntaxColors, 19)
   assert.equal(contrast.editor, contrast.minimap)
+  assert.notEqual(contrast.editor, contrast.gutter)
   assert.ok(Number.isFinite(contrast.minimum) && contrast.minimum >= 4.5, String(contrast.minimum))
   console.log('浅深色标记与图标类型一致，浅色正文、当前行、选区对比度最低 ' + contrast.minimum.toFixed(2) + ':1。')
   assert.deepEqual(errors, [])

@@ -254,6 +254,7 @@ const ink = HighlightStyle.define([
   {
     tag: [tags.typeName, tags.className, tags.namespace, tags.tagName],
     color: 'var(--syntax-type)',
+    fontWeight: 'var(--code-symbol-weight)',
   },
   { tag: [tags.propertyName, tags.attributeName, tags.labelName], color: 'var(--syntax-member)' },
   { tag: tags.processingInstruction, color: 'var(--syntax-directive)' },
@@ -265,6 +266,7 @@ const ink = HighlightStyle.define([
       tags.macroName,
     ],
     color: 'var(--syntax-fn)',
+    fontWeight: 'var(--code-symbol-weight)',
   },
   {
     tag: [tags.string, tags.character, tags.regexp, tags.attributeValue, tags.escape],
@@ -770,27 +772,29 @@ defineExpose({
 
 <style scoped>
 .code-editor {
-  --code-canvas: #fcfcfb;
-  --code-ink: #25272b;
-  --code-gutter: #5c6572;
-  --code-line: #eef2f8;
-  --code-edge: #e1e5eb;
-  --code-selection: #dce8f5;
-  --code-selection-edge: #a6c3df;
-  --syntax-key: #9b135d;
-  --syntax-directive: #7c3380;
-  --syntax-type: #164eac;
-  --syntax-macro: #963801;
-  --syntax-fn: #006343;
-  --syntax-str: #4f6213;
-  --syntax-num: #6532ad;
-  --syntax-comment: #575e68;
-  --syntax-doc-tag: #20643c;
-  --syntax-member: #405265;
-  --syntax-parameter: #783879;
-  --syntax-operator: #94334c;
-  --syntax-punctuation: #485260;
-  --indent-guide: #d3dce7;
+  --code-canvas: #ffffff;
+  --code-ink: #171e2a;
+  --code-gutter: #57647a;
+  --code-gutter-surface: #f5f8fc;
+  --code-symbol-weight: 600;
+  --code-line: #eef4fc;
+  --code-edge: #dce4ee;
+  --code-selection: #dceaff;
+  --code-selection-edge: #9fbce0;
+  --syntax-key: #a40043;
+  --syntax-directive: #773296;
+  --syntax-type: #0046a6;
+  --syntax-macro: #92400c;
+  --syntax-fn: #005b36;
+  --syntax-str: #52620b;
+  --syntax-num: #6123b5;
+  --syntax-comment: #556171;
+  --syntax-doc-tag: #146353;
+  --syntax-member: #37475f;
+  --syntax-parameter: #7b336c;
+  --syntax-operator: #81364d;
+  --syntax-punctuation: #4b5667;
+  --indent-guide: #cad5e4;
   --syntax-bracket-1: #a32b6a;
   --syntax-bracket-2: #0f687c;
   --syntax-bracket-3: #7b5812;
@@ -803,6 +807,8 @@ defineExpose({
   --code-canvas: #1c2127;
   --code-ink: #dce4ec;
   --code-gutter: #8492a0;
+  --code-gutter-surface: var(--code-canvas);
+  --code-symbol-weight: 400;
   --code-line: #272f38;
   --code-edge: #303a46;
   --code-selection: #354856;
@@ -830,6 +836,9 @@ defineExpose({
 }
 .code-editor :deep(.cm-editor) {
   color: var(--code-ink);
+}
+.code-editor :deep(.cm-gutters) {
+  background: var(--code-gutter-surface);
 }
 .code-editor :deep(.cm-editor .cm-lineNumbers .cm-gutterElement) {
   color: var(--code-gutter);
@@ -871,6 +880,10 @@ defineExpose({
 }
 .code-editor :deep(.cpp-ink-call) {
   color: var(--syntax-fn);
+}
+.code-editor :deep(.cpp-ink-type),
+.code-editor :deep(.cpp-ink-call) {
+  font-weight: var(--code-symbol-weight);
 }
 .code-editor :deep(.cpp-ink-directive) {
   color: var(--syntax-directive);
