@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 
-const executable = join(
+export const coreExecutable = join(
   __dirname,
   '..',
   'target',
@@ -18,7 +18,7 @@ function launch() {
     process.platform === 'win32' ? 'clangd.exe' : 'clangd',
   )
   if (!env.CHERT_CLANGD && existsSync(localClangd)) env.CHERT_CLANGD = localClangd
-  const child = spawn(executable, [], {
+  const child = spawn(coreExecutable, [], {
     stdio: ['pipe', 'pipe', 'inherit'],
     windowsHide: true,
     env,

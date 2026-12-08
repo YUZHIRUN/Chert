@@ -8,8 +8,10 @@ for /f "delims=" %%N in ('where node.exe') do (
     goto :ready
   )
 )
-if exist "node_modules\electron\dist\electron.exe" if exist "target\debug\chert-core.exe" if exist "dist-shell\main.cjs" if exist "dist\index.html" (
-  start "" /D "%~dp0." "%~dp0node_modules\electron\dist\electron.exe" "%~dp0." %*
+if exist "node_modules\electron\dist\electron.exe" (
+  set "ELECTRON_RUN_AS_NODE=1"
+  "node_modules\electron\dist\electron.exe" scripts\start.mjs %*
+  if errorlevel 1 goto :failed
   exit /b 0
 )
 echo Node.js 22.12+ is required to build Chert.

@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
 const methods = [
+  'openTerminal',
+  'writeTerminal',
+  'resizeTerminal',
+  'closeTerminal',
+  'acknowledgeTerminal',
+  'copyTerminalText',
+  'readTerminalClipboard',
   'initial',
   'chooseRoot',
   'addRoot',
@@ -46,6 +53,12 @@ const bridge = Object.fromEntries(
 )
 contextBridge.exposeInMainWorld('chert', {
   ...bridge,
+  onTerminalEvent(listener: (data: unknown) => void) {
+    if (typeof listener !== 'function') throw new TypeError('需要终端事件处理函数。')
+    const receive = (_event: Electron.IpcRendererEvent, data: unknown) => listener(data)
+    ipcRenderer.on('chert:terminalEvent', receive)
+    return () => ipcRenderer.removeListener('chert:terminalEvent', receive)
+  },
   onSessionFlush(listener: () => Promise<void>) {
     if (typeof listener !== 'function') throw new TypeError('需要会话保存函数。')
     const onFlush = async (_event: Electron.IpcRendererEvent, token: number) => {

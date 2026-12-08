@@ -5,6 +5,7 @@ mod replace;
 mod search;
 mod search_ignore;
 mod syntax;
+mod terminal;
 mod workspace_files;
 
 use serde::{Deserialize, Serialize};
@@ -321,6 +322,16 @@ fn write_message(message: &impl Serialize) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--terminal") {
+        let mut dimension = || {
+            args.next()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| io::Error::other("终端尺寸无效。"))
+        };
+        let code = terminal::run(dimension()?, dimension()?)?;
+        std::process::exit(i32::try_from(code).unwrap_or(1));
+    }
     enum LanguageTask {
         Request(PathBuf, Request),
         Close(PathBuf),

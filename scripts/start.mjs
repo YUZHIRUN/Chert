@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { createRequire } from 'node:module'
 
 function newest(path) {
@@ -17,8 +17,15 @@ const outputs = [
   'dist/chert-window.png',
   'dist-shell/main.cjs',
   'dist-shell/preload.cjs',
+  'dist-shell/terminal.cjs',
   'target/debug/chert-core' + (process.platform === 'win32' ? '.exe' : ''),
 ]
+if (process.platform === 'win32') {
+  const completion = 'public/terminal/posh-git'
+  for (const file of readdirSync(completion, { recursive: true, withFileTypes: true })) {
+    if (file.isFile()) outputs.push(join('dist', relative('public', join(file.parentPath, file.name))))
+  }
+}
 const inputs = [
   'backend',
   'desktop',

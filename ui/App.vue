@@ -31,6 +31,7 @@ import {
   PanelsTopLeft,
   Columns2,
   Eye,
+  Terminal as TerminalIcon,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
 import CommandPicker from './CommandPicker.vue'
@@ -59,6 +60,21 @@ import { fileGlyphAppearance } from './fileIcons.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
 const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
+const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'))
+const terminalVisible = ref(false)
+const terminalOpened = ref(false)
+const terminalTrigger = ref(null)
+
+function toggleTerminal() {
+  if (terminalVisible.value) {
+    terminalVisible.value = false
+    nextTick(() => pane.value ? pane.value.focus() : terminalTrigger.value?.focus())
+  } else {
+    terminalOpened.value = true
+    terminalVisible.value = true
+  }
+}
+
 const api = window.chert
 const roots = ref([])
 const root = computed(() => roots.value[0] || ''),
@@ -1001,6 +1017,7 @@ const menuItems = computed(() => ({
       active.value?.language !== 'markdown' || !!fragmentRequest.current,
     ],
     ['工程文件树', '', () => switchPane('files')],
+    [terminalVisible.value ? '隐藏终端' : '显示终端', 'Ctrl+`', toggleTerminal],
     ['查找工程文件', 'Ctrl+P', () => openSearch('file')],
     [
       '工作台设置',
@@ -1105,6 +1122,12 @@ function hotkey(event) {
   }
   const key = event.key.toLowerCase(),
     mod = event.ctrlKey || event.metaKey
+  if (mod && !event.altKey && !event.shiftKey && event.code === 'Backquote') {
+    event.preventDefault()
+    if (!event.repeat) toggleTerminal()
+    return
+  }
+  if (event.target?.closest?.('.terminal-host')) return
   if (fragmentRequest.current && mod && !event.altKey && ['s', 'w'].includes(key)) {
     event.preventDefault()
     if (key === 's') fragmentView.value?.applyEdits()
@@ -1463,6 +1486,15 @@ onBeforeUnmount(() => {
           <Search />
         </button>
         <button
+          ref="terminalTrigger"
+          title="集成终端（Ctrl+`）"
+          aria-label="集成终端"
+          :aria-pressed="terminalVisible"
+          @click="toggleTerminal"
+        >
+          <TerminalIcon />
+        </button>
+        <button
           class="rail-bottom"
           title="工作台设置"
           aria-label="工作台设置"
@@ -1702,6 +1734,13 @@ onBeforeUnmount(() => {
             </div>
           </section>
         </div>
+        <TerminalPanel
+          v-if="terminalOpened"
+          :visible="terminalVisible"
+          :directory="owningRoot(active?.path, roots) || root"
+          :dark="dark"
+          @hide="toggleTerminal"
+        />
       </main>
     </div>
     <footer v-if="showStatusBar">

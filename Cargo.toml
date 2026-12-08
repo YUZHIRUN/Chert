@@ -25,6 +25,7 @@ tree-sitter-c = "=0.24.1"
 tree-sitter-cpp = { git = "https://github.com/tree-sitter/tree-sitter-cpp", rev = "5cb9b693cfd7bfacab1d9ff4acac1a4150700609" }
 
 tree-sitter-language = "0.1"
+portable-pty = "0.9"
 
 [build-dependencies]
 cc = "1.2"

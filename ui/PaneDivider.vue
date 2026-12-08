@@ -9,22 +9,24 @@ const props = defineProps({
   minimum: Number,
   maximum: Number,
   reverse: Boolean,
+  horizontal: Boolean,
 })
 const emit = defineEmits(['resize', 'reset'])
 const dragging = ref(false)
 let drag
+const position = (event) => props.horizontal ? event.clientY : event.clientX
 function start(event) {
   if (event.button !== 0 || !event.isPrimary) return
   event.preventDefault()
   event.currentTarget.setPointerCapture(event.pointerId)
-  drag = { id: event.pointerId, x: event.clientX, width: props.value }
+  drag = { id: event.pointerId, position: position(event), size: props.value }
   dragging.value = true
 }
 
 function move(event) {
-  if (event.pointerId !== drag?.id || (event.clientX === drag.x && props.value === drag.width))
+  if (event.pointerId !== drag?.id || (position(event) === drag.position && props.value === drag.size))
     return
-  emit('resize', drag.width + (event.clientX - drag.x) * (props.reverse ? -1 : 1))
+  emit('resize', drag.size + (position(event) - drag.position) * (props.reverse ? -1 : 1))
 }
 
 function finish(event) {
@@ -38,8 +40,8 @@ function finish(event) {
 
 function keydown(event) {
   const targets = {
-    ArrowLeft: props.value + (props.reverse ? 16 : -16),
-    ArrowRight: props.value + (props.reverse ? -16 : 16),
+    [props.horizontal ? 'ArrowUp' : 'ArrowLeft']: props.value + (props.reverse ? 16 : -16),
+    [props.horizontal ? 'ArrowDown' : 'ArrowRight']: props.value + (props.reverse ? -16 : 16),
     Home: props.minimum,
     End: props.maximum,
   }
@@ -52,11 +54,11 @@ function keydown(event) {
 <template>
   <div
     class="pane-divider"
-    :class="{ dragging }"
+    :class="{ dragging, horizontal }"
     role="separator"
     tabindex="0"
     :aria-label="label"
-    aria-orientation="vertical"
+    :aria-orientation="horizontal ? 'horizontal' : 'vertical'"
     :aria-controls="controls"
     :aria-valuemin="Math.round(minimum)"
     :aria-valuemax="Math.round(maximum)"
@@ -98,5 +100,20 @@ function keydown(event) {
 .body:has(.pane-divider.dragging) * {
   cursor: col-resize;
   user-select: none;
+}
+.pane-divider.horizontal {
+  margin-inline: 0;
+  margin-block: -4px;
+  cursor: row-resize;
+}
+.pane-divider.horizontal::before {
+  inset-inline: 0;
+  inset-block: 3px auto;
+  width: auto;
+  height: 2px;
+}
+.body:has(.pane-divider.horizontal.dragging),
+.body:has(.pane-divider.horizontal.dragging) * {
+  cursor: row-resize;
 }
 </style>

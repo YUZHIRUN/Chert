@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
-    "test:desktop": "node checks/cpp-highlighting.mjs && node checks/workbench.mjs && node checks/workspace.mjs && node checks/semantic-tabs.mjs && node checks/compile-databases.mjs && node checks/search.mjs && node checks/replace.mjs && node checks/outline.mjs && node checks/editing.mjs && node checks/documents.mjs"
+    "test:desktop": "node checks/cpp-highlighting.mjs && node checks/workbench.mjs && node checks/workspace.mjs && node checks/semantic-tabs.mjs && node checks/compile-databases.mjs && node checks/search.mjs && node checks/replace.mjs && node checks/outline.mjs && node checks/editing.mjs && node checks/documents.mjs && node checks/terminal.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -27,6 +27,8 @@
     "@lezer/highlight": "^1.2.1",
     "@lucide/vue": "1.85.0",
     "@replit/codemirror-vim": "^6.4.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "markdown-it": "^15.0.3",
     "vue": "^3.5.13"
   },

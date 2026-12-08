@@ -13,6 +13,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { writeFile, rename, mkdir, realpath, stat, open as openHandle } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
@@ -21,6 +22,7 @@ const resource = join(__dirname, '../dist/index.html')
 
 class WindowState {
   workspace: WindowWorkspace
+  terminals: WindowTerminals
   session: WindowSession
   dirty: boolean
   dirtyPaths = new Set<string>()
@@ -38,6 +40,7 @@ class WindowState {
     readonly paths: string[],
   ) {
     this.workspace = new WindowWorkspace(win)
+    this.terminals = new WindowTerminals(win)
     this.session = new WindowSession(record)
     this.dirty = record.dirty
     const saved = record.snapshot as { documents?: { path?: string; dirty?: boolean }[] } | null
@@ -104,6 +107,26 @@ function authorized(event: IpcMainInvokeEvent | IpcMainEvent) {
 function handle(name: string, action: (state: WindowState, ...args: any[]) => unknown) {
   ipcMain.handle('chert:' + name, (event, ...args) => action(authorized(event), ...args))
 }
+
+handle('openTerminal', async (state, id: number, directory: string, columns: number, rows: number) => {
+  if (!state.workspace.roots.includes(directory)) throw Error('请先打开终端所在的工程。')
+  if (!(await stat(directory)).isDirectory()) throw Error('终端的工程目录已移除。')
+  if (!state.workspace.roots.includes(directory)) throw Error('终端的工程已关闭。')
+  return state.terminals.open(id, directory, columns, rows)
+})
+handle('writeTerminal', (state, id: number, text: string) => state.terminals.write(id, text))
+handle('resizeTerminal', (state, id: number, columns: number, rows: number) =>
+  state.terminals.resize(id, columns, rows),
+)
+handle('closeTerminal', (state, id: number) => state.terminals.close(id))
+handle('acknowledgeTerminal', (state, id: number, sequence: number) =>
+  state.terminals.acknowledge(id, sequence),
+)
+handle('copyTerminalText', (_state, text: string) => {
+  if (typeof text !== 'string') throw Error('无法复制终端文本。')
+  clipboard.writeText(text)
+})
+handle('readTerminalClipboard', () => clipboard.readText())
 
 handle('syntaxTokens', (state, syntax: unknown) =>
   state.workspace.backend.request('syntaxTokens', { syntax }),
@@ -607,6 +630,7 @@ async function closeWindow(state: WindowState) {
     ) {
       await state.session.remove()
     }
+    await state.terminals.shutdown()
     state.allowClose = true
     state.win.close()
   } catch (error) {
@@ -644,6 +668,7 @@ function makeWindow(record: SavedWindow, paths: string[]) {
       win.close()
   })
   win.webContents.on('render-process-gone', () => {
+    void state.terminals.shutdown()
     state.dialogReady = false
     state.listening = false
     finishConfirmation(state, false)
@@ -662,6 +687,7 @@ function makeWindow(record: SavedWindow, paths: string[]) {
     finishConfirmation(state, false)
     state.flush?.reject(Error('窗口已关闭。'))
     windows.delete(id)
+    void state.terminals.shutdown()
     state.workspace.shutdown()
   })
   win.once('ready-to-show', () => win.show())
@@ -754,7 +780,7 @@ else {
     quitting = true
     const remaining = [...windows.values()]
     Promise.allSettled(remaining.map(flushSession))
-      .then((results) => {
+      .then(async (results) => {
         for (const [index, result] of results.entries()) {
           if (result.status !== 'rejected') continue
           reportFailure(result.reason, remaining[index])
@@ -764,6 +790,7 @@ else {
           for (const state of windows.values()) state.closing = false
           return
         }
+        await Promise.all(remaining.map((state) => state.terminals.shutdown()))
         for (const state of windows.values()) state.allowClose = true
         quitReady = true
         app.quit()

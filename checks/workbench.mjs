@@ -97,6 +97,43 @@ try {
   assert.equal(await welcome.page.locator('html').getAttribute('data-theme'), 'dark')
   await welcome.page.screenshot({ path: join(screenshots, 'appearance.png') })
   const prefs = welcome.page.getByRole('dialog')
+  const measureSettings = () => prefs.evaluate((dialog) => {
+    const appearance = dialog.querySelector('#prefs-appearance')
+    const footer = dialog.querySelector('.prefs-foot').getBoundingClientRect()
+    const frame = dialog.getBoundingClientRect()
+    return {
+      width: frame.width,
+      height: frame.height,
+      availableWidth: window.innerWidth - 48,
+      availableHeight: window.innerHeight - 48,
+      appearanceOverflow: appearance.scrollHeight - appearance.clientHeight,
+      footerInside: footer.bottom <= frame.bottom,
+    }
+  })
+  for (const size of [[1240, 800], [952, 528]]) {
+    const [width, height] = size
+    await welcome.app.evaluate(
+      ({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setSize(width, height),
+      size,
+    )
+    await welcome.page.waitForFunction(
+      ([width, height]) => Math.abs(window.innerWidth - width) <= 4 && Math.abs(window.innerHeight - height) <= 4,
+      [width, height],
+    )
+    const settings = await measureSettings()
+    assert.ok(Math.abs(settings.width - Math.min(960, settings.availableWidth)) < 1)
+    assert.ok(Math.abs(settings.height - Math.min(620, settings.availableHeight)) < 1)
+    assert.equal(settings.appearanceOverflow, 0)
+    assert.ok(settings.footerInside)
+  }
+  await welcome.page.getByRole('tab', { name: '编辑器' }).click()
+  const editorSettings = prefs.getByRole('tabpanel', { name: '编辑器' })
+  await editorSettings.getByRole('group', { name: '代码字体' }).scrollIntoViewIfNeeded()
+  assert.ok(await editorSettings.evaluate((element) => element.scrollTop > 0))
+  assert.ok((await measureSettings()).footerInside)
+  await welcome.page.getByRole('tab', { name: '外观' }).click()
+  await welcome.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1240, 800))
+  console.log('工作台设置的默认尺寸、矮窗口外观完整显示及编辑设置滚动通过。')
   await welcome.page.mouse.click(5, 90)
   assert.ok(await prefs.isVisible())
   await welcome.page.getByRole('button', { name: '完成', exact: true }).focus()
