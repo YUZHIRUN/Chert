@@ -161,7 +161,7 @@ const media = matchMedia('(prefers-color-scheme: dark)'),
 const dark = computed(() =>
   appearance.value === 'system' ? systemDark.value : appearance.value === 'dark',
 )
-provide(fileGlyphAppearance, { dark, palette: iconTheme })
+provide(fileGlyphAppearance, iconTheme)
 const active = computed(() => tabs.find((tab) => tab.id === activeId.value))
 const fileName = (path) => (path || '').split(/[\\/]/).pop() || path || ''
 const textOf = (tab) => (tab.state ? tab.state.doc.toString() : tab.text)

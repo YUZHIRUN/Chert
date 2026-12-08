@@ -1,6 +1,6 @@
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, ChevronDown, Columns2, FileText, Pin, X } from '@lucide/vue'
+import { Check, ChevronDown, Columns2, Pin, X } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
 
 const props = defineProps({
@@ -214,7 +214,7 @@ onBeforeUnmount(() => observer?.disconnect())
         @click="pick(tab)"
       >
         <Pin v-if="group.pinned.includes(tab.id)" class="tab-list-glyph tab-pin" :size="15" />
-        <FileGlyph v-else :name="tab.name" :fallback="FileText" class="tab-list-glyph" :size="15" />
+        <FileGlyph v-else :name="tab.name" class="tab-list-glyph" :size="15" />
         <span
           >{{ tab.name }}<small v-if="tab.path">{{ pathLabel(tab.path) }}</small></span
         >

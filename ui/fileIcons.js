@@ -1,22 +1,6 @@
-import { Braces, FileCode2, FileText, FileType2 } from '@lucide/vue'
-
 export const fileGlyphAppearance = Symbol('fileGlyphAppearance')
 
-const groups = [
-  [/\.(?:ts|tsx|js|jsx|vue|html|css|rs|py|java|c|h|cpp|hpp|cs|go|sh)$/i, 'code'],
-  [/\.(?:json|toml|xml|ya?ml|ini|conf|lock)$/i, 'config'],
-  [/\.(?:md|markdown|txt|log|csv)$/i, 'text'],
-]
-const icons = { code: FileCode2, config: Braces, text: FileType2, other: FileText }
-
-export function fileKind(name) {
-  return groups.find(([pattern]) => pattern.test(name))?.[1] || 'other'
-}
-export function fileIcon(name, palette) {
-  return palette === 'mono' ? FileText : icons[fileKind(name)]
-}
-
-const darkTypes = [
+const fileTypes = [
   ['javascript', 'amber', 'JS', 'js mjs cjs'],
   ['typescript', 'blue', 'TS', 'ts mts cts'],
   ['jsx', 'aqua', 'jsx', 'jsx'],
@@ -50,7 +34,7 @@ const darkTypes = [
 ]
 
 const badges = new Map(
-  darkTypes.flatMap(([kind, tone, mark, extensions]) => {
+  fileTypes.flatMap(([kind, tone, mark, extensions]) => {
     const badge = { kind, tone, mark }
     return extensions.split(' ').map((extension) => [extension, badge])
   }),

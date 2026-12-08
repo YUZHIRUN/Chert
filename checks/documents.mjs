@@ -545,6 +545,57 @@ try {
   await panel().getByRole('button', { name: '完成' }).click()
   await functionName.waitFor()
   console.log('C/C++ 默认 Tree-sitter、条件编译 case、声明类型、单色回退、缩进线和小地图配色通过。')
+  await buttons('工作台设置').click()
+  await tab('外观').click()
+  await choice('文件图标', '类型彩色').click()
+  const cppGlyph = file('着色.cpp').locator('.chert-file-glyph[data-type="cpp"]')
+  const fileTone = (glyph) => getComputedStyle(glyph).getPropertyValue('--file-tone').trim()
+  assert.equal(await cppGlyph.evaluate(fileTone), '#7db5ff')
+  const condition = editor().locator('.cm-line').filter({ hasText: 'if (Reason == 0u)' })
+  const scopes = () => condition.locator('.cpp-syntax-token').evaluateAll((nodes) =>
+    nodes.map((node) => ({
+      text: node.textContent,
+      scope: node.dataset.syntaxScope,
+      classes: node.className,
+    })),
+  )
+  const darkScopes = await scopes()
+  assert.ok(darkScopes.some(({ classes }) => classes.includes('cpp-ink-bracket-')))
+  await panel().getByRole('button', { name: '浅色', exact: true }).click()
+  await panel().getByRole('button', { name: '完成' }).click()
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
+  assert.deepEqual(await scopes(), darkScopes)
+  assert.equal(await cppGlyph.evaluate(fileTone), '#195daf')
+  await file('着色.c').locator('.chert-file-glyph[data-type="c"]').waitFor()
+  const contrast = await page.locator('.code-editor').evaluate((element) => {
+    const styles = getComputedStyle(element)
+    const luminance = (hex) => {
+      const coefficients = [0.2126, 0.7152, 0.0722]
+      return coefficients.reduce((sum, coefficient, index) => {
+        const offset = 1 + index * 2
+        const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255
+        const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+        return sum + coefficient * linear
+      }, 0)
+    }
+    const backgrounds = ['--code-canvas', '--code-line', '--code-selection']
+      .map((name) => luminance(styles.getPropertyValue(name).trim()))
+    const syntaxColors = Array.from(styles).filter((name) => name.startsWith('--syntax-'))
+    const foregrounds = [...syntaxColors, '--code-ink']
+      .map((name) => luminance(styles.getPropertyValue(name).trim()))
+    return {
+      minimum: Math.min(...foregrounds.flatMap((value) =>
+        backgrounds.map((background) => (background + 0.05) / (value + 0.05)),
+      )),
+      syntaxColors: syntaxColors.length,
+      editor: styles.backgroundColor,
+      minimap: getComputedStyle(element.querySelector('.editor-minimap')).backgroundColor,
+    }
+  })
+  assert.equal(contrast.syntaxColors, 19)
+  assert.equal(contrast.editor, contrast.minimap)
+  assert.ok(Number.isFinite(contrast.minimum) && contrast.minimum >= 4.5, String(contrast.minimum))
+  console.log('浅深色标记与图标类型一致，浅色正文、当前行、选区对比度最低 ' + contrast.minimum.toFixed(2) + ':1。')
   assert.deepEqual(errors, [])
 } catch (error) {
   if (page && !page.isClosed()) {

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
-import { ChevronLeft, ChevronRight, ExternalLink, FileCode2, Pencil, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, ExternalLink, Pencil, X } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
 import { workspacePathLabel } from './workspacePaths.js'
 
@@ -144,7 +144,7 @@ onMounted(() => surface.value.focus())
         </li>
       </ul>
       <section v-for="[path, matches] in page" :key="path" class="snippet-file">
-        <h3><FileGlyph :name="path" :size="15" :fallback="FileCode2" />{{ workspacePathLabel(path, roots) }}</h3>
+        <h3><FileGlyph :name="path" :size="15" />{{ workspacePathLabel(path, roots) }}</h3>
         <div
           v-for="row in matches"
           :key="row.match.line + ':' + row.match.column"

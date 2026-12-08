@@ -246,22 +246,6 @@ const langs = {
 }
 const ink = HighlightStyle.define([
   {
-    tag: [tags.keyword, tags.modifier, tags.controlKeyword],
-    color: 'var(--syntax-key)',
-    fontWeight: '600',
-  },
-  { tag: [tags.typeName, tags.className], color: 'var(--syntax-type)' },
-  {
-    tag: [tags.function(tags.variableName), tags.function(tags.propertyName)],
-    color: 'var(--syntax-fn)',
-  },
-  { tag: [tags.string, tags.character, tags.special(tags.string)], color: 'var(--syntax-str)' },
-  { tag: [tags.number, tags.bool, tags.atom], color: 'var(--syntax-num)' },
-  { tag: [tags.comment, tags.meta], color: 'var(--muted)' },
-  { tag: tags.heading, color: 'var(--primary)', fontWeight: 'bold' },
-])
-const darkInk = HighlightStyle.define([
-  {
     tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword],
     color: 'var(--syntax-key)',
     fontWeight: '600',
@@ -331,7 +315,7 @@ const foldControls = foldGutter({ markerDOM: foldMarker })
 function theme() {
   return [
     EditorView.theme({}, { dark: props.dark }),
-    isCpp(current?.language) ? [] : syntaxHighlighting(props.dark ? darkInk : ink),
+    isCpp(current?.language) ? [] : syntaxHighlighting(ink),
   ]
 }
 function editorDisplay() {
@@ -776,7 +760,7 @@ defineExpose({
       :syntax="minimapSyntax"
       :cpp-syntax="cppHighlighting ? minimapCppSyntax : undefined"
       :semantic="cppHighlighting ? semantic : undefined"
-      :highlighter="dark ? darkInk : ink"
+      :highlighter="ink"
       :range="minimapRange"
       :dark="dark"
       @reveal="revealFromMinimap"
@@ -786,21 +770,43 @@ defineExpose({
 
 <style scoped>
 .code-editor {
-  --syntax-directive: var(--syntax-key);
-  --syntax-macro: var(--syntax-type);
-  --syntax-parameter: #92530e;
-  --syntax-comment: var(--muted);
-  --syntax-doc-tag: var(--syntax-type);
-  --syntax-member: var(--text);
-  --syntax-operator: var(--syntax-key);
-  --indent-guide: #d4dbe4;
+  --code-canvas: #f9fbfd;
+  --code-ink: #243347;
+  --code-gutter: #5d6d80;
+  --code-line: #edf3f9;
+  --code-edge: #dbe4ee;
+  --code-selection: #dceaf7;
+  --code-selection-edge: #a6c3df;
+  --syntax-key: #a11953;
+  --syntax-directive: #972d53;
+  --syntax-type: #00636e;
+  --syntax-macro: #125a8c;
+  --syntax-fn: #286337;
+  --syntax-str: #765018;
+  --syntax-num: #6036a9;
+  --syntax-comment: #536473;
+  --syntax-doc-tag: #20643c;
+  --syntax-member: #365370;
+  --syntax-parameter: #8a451c;
+  --syntax-operator: #98274e;
+  --syntax-punctuation: #4b5b69;
+  --indent-guide: #d3dce7;
+  --syntax-bracket-1: #aa3263;
+  --syntax-bracket-2: #146b78;
+  --syntax-bracket-3: #78560a;
+  --syntax-bracket-4: #316740;
+  --syntax-bracket-5: #315d9a;
+  --syntax-bracket-6: #6945a3;
+  background: var(--code-canvas);
 }
 .dark-code {
   --code-canvas: #1c2127;
   --code-ink: #dce4ec;
+  --code-gutter: #8492a0;
   --code-line: #272f38;
   --code-edge: #303a46;
   --code-selection: #354856;
+  --code-selection-edge: #526777;
   --syntax-key: #ff6e97;
   --syntax-directive: #ff759b;
   --syntax-type: #63e2eb;
@@ -821,23 +827,22 @@ defineExpose({
   --syntax-bracket-4: #8fc6a0;
   --syntax-bracket-5: #99b8e5;
   --syntax-bracket-6: #b9a6e0;
-  background: var(--code-canvas);
 }
-.dark-code :deep(.cm-editor) {
+.code-editor :deep(.cm-editor) {
   color: var(--code-ink);
 }
-.dark-code :deep(.cm-editor .cm-lineNumbers .cm-gutterElement) {
-  color: #8492a0;
+.code-editor :deep(.cm-editor .cm-lineNumbers .cm-gutterElement) {
+  color: var(--code-gutter);
 }
-.dark-code :deep(.cm-editor .cm-lineNumbers .cm-activeLineGutter) {
+.code-editor :deep(.cm-editor .cm-lineNumbers .cm-activeLineGutter) {
   color: var(--code-ink);
 }
-.dark-code :deep(.cm-editor .cm-activeLine) {
+.code-editor :deep(.cm-editor .cm-activeLine) {
   background: var(--code-line);
 }
-.dark-code :deep(.cm-editor .cm-selectionBackground) {
+.code-editor :deep(.cm-editor .cm-selectionBackground) {
   background: var(--code-selection) !important;
-  box-shadow: inset 0 -1px #526777;
+  box-shadow: inset 0 -1px var(--code-selection-edge);
 }
 .code-editor :deep(.cpp-ink-key),
 .code-editor :deep(.cpp-ink-modifier) {
@@ -875,22 +880,22 @@ defineExpose({
 .code-editor :deep(.cpp-ink-punctuation) {
   color: var(--syntax-punctuation, var(--text));
 }
-.dark-code :deep(.cpp-ink-bracket-1) {
+.code-editor :deep(.cpp-ink-bracket-1) {
   color: var(--syntax-bracket-1);
 }
-.dark-code :deep(.cpp-ink-bracket-2) {
+.code-editor :deep(.cpp-ink-bracket-2) {
   color: var(--syntax-bracket-2);
 }
-.dark-code :deep(.cpp-ink-bracket-3) {
+.code-editor :deep(.cpp-ink-bracket-3) {
   color: var(--syntax-bracket-3);
 }
-.dark-code :deep(.cpp-ink-bracket-4) {
+.code-editor :deep(.cpp-ink-bracket-4) {
   color: var(--syntax-bracket-4);
 }
-.dark-code :deep(.cpp-ink-bracket-5) {
+.code-editor :deep(.cpp-ink-bracket-5) {
   color: var(--syntax-bracket-5);
 }
-.dark-code :deep(.cpp-ink-bracket-6) {
+.code-editor :deep(.cpp-ink-bracket-6) {
   color: var(--syntax-bracket-6);
 }
 .code-editor :deep(.cpp-ink-string) {
@@ -912,7 +917,7 @@ defineExpose({
   font-style: inherit;
   font-weight: inherit;
 }
-.dark-code :deep(.editor-minimap) {
+.code-editor :deep(.editor-minimap) {
   background: var(--code-canvas);
   border-inline-start-color: var(--code-edge);
 }

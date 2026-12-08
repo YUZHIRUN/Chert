@@ -1,7 +1,7 @@
 <script setup>
 import { computed, inject } from 'vue'
-import { Folder, FolderOpen } from '@lucide/vue'
-import { fileBadge, fileGlyphAppearance, fileIcon, fileKind } from './fileIcons.js'
+import { FileText, Folder, FolderOpen } from '@lucide/vue'
+import { fileBadge, fileGlyphAppearance } from './fileIcons.js'
 
 const props = defineProps({
   name: { type: String, default: '' },
@@ -11,14 +11,11 @@ const props = defineProps({
   project: Boolean,
   fallback: [Object, Function],
 })
-const appearance = inject(fileGlyphAppearance, null)
-const palette = computed(() => appearance?.palette.value ?? 'color')
-const useBadge = computed(() => appearance?.dark.value && palette.value === 'color')
+const palette = inject(fileGlyphAppearance, null)
+const useBadge = computed(() => (palette?.value ?? 'color') === 'color')
 const fallbackIcon = computed(() => {
-  if (props.fallback && !(appearance?.dark.value && !props.folder && palette.value === 'mono'))
-    return props.fallback
-  if (props.folder) return props.open ? FolderOpen : Folder
-  return fileIcon(props.name, palette.value)
+  if (!props.folder) return FileText
+  return props.fallback ?? (props.open ? FolderOpen : Folder)
 })
 const badge = computed(() => fileBadge(props.name))
 const marks = {
@@ -95,8 +92,7 @@ const marks = {
   <component
     v-else
     :is="fallbackIcon"
-    :class="{ 'file-kind-icon': !folder && !fallback }"
-    :data-kind="folder ? undefined : fileKind(name)"
+    :class="{ 'file-kind-icon': !folder }"
     :size="size"
     aria-hidden="true"
   />
@@ -104,35 +100,55 @@ const marks = {
 
 <style scoped>
 .chert-file-glyph {
-  --file-tone: #c1cedf;
+  --file-icon-neutral: #50647a;
+  --file-icon-folder: #486782;
+  --file-icon-aqua: #007187;
+  --file-icon-blue: #195daf;
+  --file-icon-mint: #207445;
+  --file-icon-amber: #855810;
+  --file-icon-copper: #9d461b;
+  --file-icon-rose: #a92361;
+  --file-icon-lilac: #6944a7;
+  --file-tone: var(--file-icon-neutral);
   display: block;
   flex: none;
   fill: none;
   overflow: visible;
 }
+:global(html[data-theme='dark'] .chert-file-glyph) {
+  --file-icon-neutral: #c1cedf;
+  --file-icon-folder: #b6c9e2;
+  --file-icon-aqua: #5ce6fa;
+  --file-icon-blue: #7db5ff;
+  --file-icon-mint: #77e6a4;
+  --file-icon-amber: #ffd763;
+  --file-icon-copper: #ffa176;
+  --file-icon-rose: #ff89b5;
+  --file-icon-lilac: #cba5ff;
+}
 .chert-file-glyph[data-tone='folder'] {
-  --file-tone: #b6c9e2;
+  --file-tone: var(--file-icon-folder);
 }
 .chert-file-glyph[data-tone='aqua'] {
-  --file-tone: #5ce6fa;
+  --file-tone: var(--file-icon-aqua);
 }
 .chert-file-glyph[data-tone='blue'] {
-  --file-tone: #7db5ff;
+  --file-tone: var(--file-icon-blue);
 }
 .chert-file-glyph[data-tone='mint'] {
-  --file-tone: #77e6a4;
+  --file-tone: var(--file-icon-mint);
 }
 .chert-file-glyph[data-tone='amber'] {
-  --file-tone: #ffd763;
+  --file-tone: var(--file-icon-amber);
 }
 .chert-file-glyph[data-tone='copper'] {
-  --file-tone: #ffa176;
+  --file-tone: var(--file-icon-copper);
 }
 .chert-file-glyph[data-tone='rose'] {
-  --file-tone: #ff89b5;
+  --file-tone: var(--file-icon-rose);
 }
 .chert-file-glyph[data-tone='lilac'] {
-  --file-tone: #cba5ff;
+  --file-tone: var(--file-icon-lilac);
 }
 .badge-base {
   fill: var(--file-tone);

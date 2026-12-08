@@ -63,11 +63,6 @@
   --popup-bg: var(--surface);
   --popup-border: var(--fine);
   --popup-shadow: var(--shadow);
-  --syntax-key: #67418a;
-  --syntax-type: #006576;
-  --syntax-fn: #004b87;
-  --syntax-str: #316433;
-  --syntax-num: #88500e;
   --interface-font: Inter, 'Noto Sans SC', 'Microsoft YaHei UI', system-ui, sans-serif;
   --editor-font: 'JetBrains Mono', Consolas, 'Noto Sans Mono', 'Microsoft YaHei UI', monospace;
   font: 13px/1.45 var(--interface-font);
@@ -98,11 +93,6 @@
   --popup-bg: #101923;
   --popup-border: #72c5ef38;
   --popup-shadow: 0 12px 34px #0008, inset 0 1px #d8efff0c;
-  --syntax-key: #d4acf3;
-  --syntax-type: #8bd4dc;
-  --syntax-fn: #9bcaf1;
-  --syntax-str: #a9cfa6;
-  --syntax-num: #edbd87;
 }
 
 html,
@@ -378,9 +368,6 @@ kbd,
   min-height: 0;
 }
 .file-kind-icon { color: var(--muted); }
-[data-file-icons='color'] .file-kind-icon[data-kind='code'] { color: var(--syntax-fn); }
-[data-file-icons='color'] .file-kind-icon[data-kind='config'] { color: var(--syntax-type); }
-[data-file-icons='color'] .file-kind-icon[data-kind='text'] { color: var(--syntax-num); }
 .body.sidebar-right {
   flex-direction: row-reverse;
 }
