@@ -56,6 +56,9 @@ import {
 const props = defineProps({
   tab: Object,
   group: Object,
+  viewId: String,
+  mountMerge: Function,
+  contentLabel: { type: String, default: '代码编辑区' },
   focused: Boolean,
   dark: Boolean,
   lineNumbers: Boolean,
@@ -132,6 +135,9 @@ function commandAvailable(id) {
   return id === 'lineComment' || id === 'blockComment' ? context[id] : canRun(view, id)
 }
 const owner = Symbol('editor')
+const slotKey = props.viewId ? props.group.id + '/' + props.viewId : props.group.id
+const viewId = (tab) => props.viewId || tab.id
+let destroyMerge
 let restoringScroll = false
 let restoreTarget
 const restoreViewport = EditorView.scrollHandler.of((editor, range) => {
@@ -162,9 +168,9 @@ function rememberTransaction(transaction) {
     const value = transaction.annotation(type)
     if (value !== undefined) annotations.push(type.of(value))
   }
-  if (transaction.docChanged && current.historyGroup !== props.group.id) {
+  if (transaction.docChanged && current.historyGroup !== slotKey) {
     annotations.push(isolateHistory.of('before'))
-    current.historyGroup = props.group.id
+    current.historyGroup = slotKey
   }
   current.documentHistory = markRaw(
     state.update({
@@ -388,11 +394,11 @@ function revealFromMinimap(line) {
 function rememberScroll() {
   updateMinimap()
   if (!current || !view || restoringScroll || !props.group.ids.includes(current.id)) return
-  const previous = props.group.views[current.id] || {}
+  const previous = props.group.views[viewId(current)] || {}
   const { scrollTop, scrollLeft } = view.scrollDOM
   if (scrollTop === previous.scrollTop && scrollLeft === previous.scrollLeft) return
   const block = view.lineBlockAtHeight(scrollTop)
-  props.group.views[current.id] = {
+  props.group.views[viewId(current)] = {
     ...previous,
     scrollTop,
     scrollLeft,
@@ -404,9 +410,9 @@ function rememberScroll() {
 function report() {
   if (!view || !current) return
   const { anchor, head } = view.state.selection.main
-  const previous = props.group.views[current.id] || {}
+  const previous = props.group.views[viewId(current)] || {}
   if (previous.anchor !== anchor || previous.head !== head) {
-    props.group.views[current.id] = { ...previous, anchor, head }
+    props.group.views[viewId(current)] = { ...previous, anchor, head }
     emit('view-change')
   }
   const line = view.state.doc.lineAt(head)
@@ -414,13 +420,18 @@ function report() {
 }
 function dispatchTransactions(transactions, editor) {
   editor.update(transactions)
+  recordTransactions(transactions, editor)
+}
+function recordTransactions(transactions, editor) {
   if (!current || !slot) return
+  transactions = transactions.filter((transaction) => !transaction.annotation(Transaction.remote))
+  slot.state = editor.state
+  if (!transactions.length) return
   for (const transaction of transactions) rememberTransaction(transaction)
   if (transactions.some((transaction) => transaction.scrollIntoView || transaction.selection)) {
     restoringScroll = false
     restoreTarget = null
   }
-  slot.state = editor.state
   const changes = transactions.filter((transaction) => transaction.docChanged)
   if (changes.length) {
     current.state = markRaw(editor.state)
@@ -446,30 +457,41 @@ function dispatchTransactions(transactions, editor) {
   if (changes.length || transactions.some((transaction) => transaction.selection)) report()
 }
 function show(tab) {
-  if (!view || !tab) return
+  if (!tab) return
   if (current && current !== tab) rememberScroll()
   if (slot) slot.apply = null
+  if (destroyMerge) {
+    view.scrollDOM.removeEventListener('scroll', rememberScroll)
+    destroyMerge()
+    destroyMerge = null
+    view = null
+  }
   current = tab
   minimapCppSyntax.value = null
-  let cached = tab.editors.get(props.group.id)
-  if (!cached || cached.owner !== owner || cached.revision !== tab.fileRevision) {
+  let cached = tab.editors.get(slotKey)
+  if (props.mountMerge || !cached || cached.owner !== owner || cached.revision !== tab.fileRevision) {
     const doc = tab.state?.doc ?? Text.of(tab.text.split('\n'))
-    const memo = props.group.views[tab.id] || {}
+    const memo = props.group.views[viewId(tab)] || {}
     const bound = (value) => Math.max(0, Math.min(doc.length, Number(value) || 0))
-    const state = EditorState.create({
+    const config = {
       doc,
       selection: EditorSelection.single(bound(memo.anchor), bound(memo.head)),
       extensions: [
         display.of(editorDisplay()),
         EditorView.updateListener.of((update) => {
+          if (props.mountMerge && update.view === view && update.transactions.length)
+            recordTransactions(update.transactions, view)
           if (update.viewportChanged || update.geometryChanged || update.docChanged) updateMinimap()
           if (
             update.docChanged ||
             syntaxTree(update.startState) !== syntaxTree(update.state) ||
             update.startState.facet(editorLanguage) !== update.state.facet(editorLanguage)
           )
-            applySemanticMarks()
-  updateMinimapSyntax()
+            queueMicrotask(() => {
+              if (update.view !== view) return
+              applySemanticMarks()
+              updateMinimapSyntax()
+            })
         }),
         foldControls,
         semanticMarks,
@@ -491,12 +513,23 @@ function show(tab) {
         tab.readOnly ? EditorState.changeFilter.of(() => false) : [],
         EditorView.editable.of(!tab.readOnly),
         EditorState.phrases.of(phrases),
-        EditorView.contentAttributes.of({ 'aria-label': '代码编辑区', spellcheck: 'false' }),
+        EditorView.contentAttributes.of({
+          'aria-label': props.contentLabel,
+          spellcheck: 'false',
+        }),
         keymap.of([indentWithTab, ...defaultKeymap, ...documentHistoryKeys, ...searchKeymap]),
       ],
-    })
+    }
+    let state
+    if (props.mountMerge) {
+      const mounted = props.mountMerge(config, host.value)
+      view = mounted.view
+      destroyMerge = mounted.destroy
+      view.scrollDOM.addEventListener('scroll', rememberScroll, { passive: true })
+      state = view.state
+    } else state = EditorState.create(config)
     cached = { owner, revision: tab.fileRevision, state, language: null, apply: null }
-    tab.editors.set(props.group.id, cached)
+    tab.editors.set(slotKey, cached)
     if (!tab.state) {
       tab.documentHistory =
         tab.pendingHistory ??
@@ -517,12 +550,13 @@ function show(tab) {
   }
   slot = cached
   slot.apply = (transaction) => {
-    view.update([transaction])
+    if (props.mountMerge) view.dispatch(transaction)
+    else view.update([transaction])
     report()
   }
-  const memo = props.group.views[tab.id] || {}
+  const memo = props.group.views[viewId(tab)] || {}
   restoringScroll = true
-  view.setState(slot.state)
+  if (!props.mountMerge) view.setState(slot.state)
   updateMinimapSyntax()
   updateMinimap()
   view.dispatch({
@@ -664,8 +698,10 @@ watch(
   },
 )
 onMounted(() => {
-  view = new EditorView({ parent: host.value, dispatchTransactions })
-  view.scrollDOM.addEventListener('scroll', rememberScroll, { passive: true })
+  if (!props.mountMerge) {
+    view = new EditorView({ parent: host.value, dispatchTransactions })
+    view.scrollDOM.addEventListener('scroll', rememberScroll, { passive: true })
+  }
   show(props.tab)
 })
 watch(
@@ -676,10 +712,8 @@ watch(
 function applySemanticMarks() {
   if (!view || !current) return
   const packet = props.semantic
-  const marks =
-    props.cppHighlighting && packet?.doc === view.state.doc
-      ? packet.ranges ?? Decoration.none
-      : Decoration.none
+  if (props.cppHighlighting && packet && packet.doc !== view.state.doc) return
+  const marks = props.cppHighlighting ? packet?.ranges ?? Decoration.none : Decoration.none
   if (view.state.field(semanticMarks) !== marks)
     view.dispatch({ effects: showSemanticMarks.of(marks) })
 }
@@ -726,9 +760,11 @@ onBeforeUnmount(() => {
   cancelMinimapParse()
   rememberScroll()
   if (slot) slot.apply = null
+  if (props.mountMerge) current?.editors.delete(slotKey)
   current = null
   view?.scrollDOM.removeEventListener('scroll', rememberScroll)
-  view?.destroy()
+  if (destroyMerge) destroyMerge()
+  else view?.destroy()
   view = null
 })
 defineExpose({
@@ -860,14 +896,9 @@ defineExpose({
 .code-editor :deep(.cpp-ink-key),
 .code-editor :deep(.cpp-ink-modifier) {
   color: var(--syntax-key);
-  font-weight: 600;
-}
-.code-editor :deep(.cpp-ink-modifier) {
-  font-style: italic;
 }
 .code-editor :deep(.cpp-ink-parameter) {
   color: var(--syntax-parameter);
-  font-style: italic;
 }
 .code-editor :deep(.cpp-ink-member) {
   color: var(--syntax-member);
@@ -880,10 +911,6 @@ defineExpose({
 }
 .code-editor :deep(.cpp-ink-call) {
   color: var(--syntax-fn);
-}
-.code-editor :deep(.cpp-ink-type),
-.code-editor :deep(.cpp-ink-call) {
-  font-weight: var(--code-symbol-weight);
 }
 .code-editor :deep(.cpp-ink-directive) {
   color: var(--syntax-directive);
@@ -921,7 +948,6 @@ defineExpose({
 .code-editor :deep(.cpp-ink-comment),
 .code-editor :deep(.cpp-ink-doc-tag) {
   color: var(--syntax-comment);
-  font-style: italic;
 }
 .code-editor :deep(.cpp-ink-doc-tag) {
   color: var(--syntax-doc-tag);
@@ -931,8 +957,6 @@ defineExpose({
 }
 .code-editor :deep(.cpp-semantic-token .cpp-syntax-token) {
   color: inherit;
-  font-style: inherit;
-  font-weight: inherit;
 }
 .code-editor :deep(.editor-minimap) {
   background: var(--code-canvas);

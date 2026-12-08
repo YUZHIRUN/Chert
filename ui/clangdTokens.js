@@ -81,6 +81,21 @@ export function clangdDecorations(tokens) {
   return Decoration.set(ranges, true)
 }
 
+export function mapUnchangedTokenMarks(marks, changes) {
+  if (changes.empty || !marks.size) return marks
+  let first = changes.length
+  let last = 0
+  changes.iterChangedRanges((from, to) => {
+    first = Math.min(first, from)
+    last = Math.max(last, to)
+  })
+  return marks.update({
+    filterFrom: first,
+    filterTo: last,
+    filter: (from, to) => !changes.touchesRange(from, to),
+  }).map(changes)
+}
+
 export const showSemanticMarks = StateEffect.define()
 export const semanticMarks = StateField.define({
   create: () => Decoration.none,
@@ -88,7 +103,7 @@ export const semanticMarks = StateField.define({
     for (const effect of transaction.effects) {
       if (effect.is(showSemanticMarks)) return effect.value
     }
-    return transaction.docChanged ? Decoration.none : marks
+    return transaction.docChanged ? mapUnchangedTokenMarks(marks, transaction.changes) : marks
   },
   provide: (field) => Prec.highest(EditorView.decorations.from(field)),
 })

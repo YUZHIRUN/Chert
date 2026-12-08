@@ -1,5 +1,6 @@
 import { StateEffect } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin } from '@codemirror/view'
+import { mapUnchangedTokenMarks } from './clangdTokens.js'
 
 const tokensChanged = StateEffect.define()
 const marks = new Map()
@@ -70,7 +71,8 @@ export function cppTreeSitter(language, overviewEnd, publish, reportError) {
         }
 
         update(update) {
-          if (update.docChanged) this.decorations = Decoration.none
+          if (update.docChanged)
+            this.decorations = mapUnchangedTokenMarks(this.decorations, update.changes)
           if (
             update.viewportChanged ||
             update.transactions.some((transaction) =>

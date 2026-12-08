@@ -18,6 +18,7 @@ const outputs = [
   'dist-shell/main.cjs',
   'dist-shell/preload.cjs',
   'dist-shell/terminal.cjs',
+  'dist-shell/git.cjs',
   'target/debug/chert-core' + (process.platform === 'win32' ? '.exe' : ''),
 ]
 if (process.platform === 'win32') {

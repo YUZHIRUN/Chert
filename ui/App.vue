@@ -23,7 +23,7 @@ import {
   X,
   Minus,
   Square,
-  CircleAlert,
+  Bell,
   Check,
   Sun,
   Moon,
@@ -32,10 +32,13 @@ import {
   Columns2,
   Eye,
   Terminal as TerminalIcon,
+  GitBranch,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
 import CommandPicker from './CommandPicker.vue'
 import WorkbenchDialog from './WorkbenchDialog.vue'
+import WorkbenchNotifications from './WorkbenchNotifications.vue'
+import { errorText, operationFailure } from './noticeMessage.js'
 import EditorNavigation from './EditorNavigation.vue'
 import MarkdownLayout from './MarkdownLayout.vue'
 import {
@@ -47,6 +50,7 @@ import {
   useProjectCompileDatabases,
 } from './workbenchPreferences.js'
 import { editorCommands } from './editorCommandList.js'
+import { gitProblem, useGitWorkspace } from './gitWorkspace.js'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
 import ProjectSearch from './ProjectSearch.vue'
@@ -102,9 +106,15 @@ const switchEntries = ref([])
 const switchIndex = ref(0)
 let releaseToSwitch = false
 const sidebarRatio = ref(null)
-const sidebar = ref('files'),
-  menu = ref(''),
-  message = ref('')
+const sidebar = ref('files'), menu = ref('')
+const notifications = ref([])
+const notificationsOpen = ref(false)
+const notificationButton = ref(null)
+const previewId = ref(null)
+const lastReadNotice = ref(0)
+const notificationPreview = computed(() => notifications.value.find((item) => item.id === previewId.value))
+const unreadNotice = computed(() => notifications.value.some((item) => item.id > lastReadNotice.value))
+let nextNoticeId = 0
 const settings = ref(null),
   searchPanel = ref(null),
   finding = ref(false)
@@ -180,6 +190,23 @@ const dark = computed(() =>
 )
 provide(fileGlyphAppearance, iconTheme)
 const active = computed(() => tabs.find((tab) => tab.id === activeId.value))
+const documentFor = (tab) => tab?.gitDiff ? tab.sourceDocument : tab
+const activeDocument = computed(() => documentFor(active.value))
+const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
+const GitDiffView = defineAsyncComponent(() => import('./GitDiffView.vue'))
+const GitStatus = defineAsyncComponent(() => import('./GitStatus.vue'))
+const requestGit = (...args) => api.git(...args)
+const {
+  selected: gitProject, directory: gitDirectory, result: gitResult, repository: gitRepository,
+  marks: gitMarks, ignored: gitIgnored, entriesFor: gitEntries, refresh: refreshGit, schedule: scheduleGit, run: executeGit,
+  busy: gitBusy, error: gitFailure, feedback: gitFeedback,
+} = useGitWorkspace(roots, computed(() => active.value?.gitDiff?.directory || owningRoot(active.value?.path, roots.value)), requestGit, () => {
+  treeRevision.value++
+  for (const tab of tabs) syncFile(tab)
+}, notify)
+watch(gitFeedback, (feedback) => {
+  if (feedback && !showStatusBar.value) notify({ tone: 'info', title: feedback })
+})
 const fileName = (path) => (path || '').split(/[\\/]/).pop() || path || ''
 const textOf = (tab) => (tab.state ? tab.state.doc.toString() : tab.text)
 const { projects: compileDatabases, select: saveCompileDatabase } = useProjectCompileDatabases()
@@ -195,11 +222,24 @@ function compilationOptions(path) {
   }
 }
 const clangdTokens = useClangdTokens(
-  cppHighlighting, roots, tabs, () => editorGroups.map((group) => byId(group.activeId)),
+  cppHighlighting, roots, tabs, () => editorGroups.map((group) => documentFor(byId(group.activeId))),
   compilationChange,
   (path, documents, files) => api.semanticTokens(path, documents, files, compilationOptions(path)),
 )
-const activeSemantic = computed(() => clangdTokens.value.get(active.value?.id))
+const activeSemantic = computed(() => clangdTokens.value.get(activeDocument.value?.id))
+function editorOptions(group, tab, comparing = false) {
+  return {
+    group, tab, dark: dark.value, focused: focusedId.value === group.id,
+    lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
+    showMinimap: !comparing && showMinimap.value, cppHighlighting: cppHighlighting.value,
+    semantic: clangdTokens.value.get(tab.id), fontFamily: editorFont.value,
+    showRuler: showRuler.value, rulerColumn: rulerColumn.value, vimMode: vimMode.value,
+  }
+}
+function editorChanged(tab) {
+  layout.keep(tab.id)
+  scheduleSession()
+}
 const compileProjects = computed(() => roots.value.map((project) => {
   const saved = compileDatabases.value[pathKey(project)]
   const belongs = (entry) => owningRoot(entry?.path, roots.value) === project
@@ -311,11 +351,49 @@ let stopWatching,
   nextTabId = 0
 let untitled = 0,
   navGeneration = 0
+let previewTimeout
+function notify(notice) {
+  const latest = notifications.value[0]
+  if (latest && previewId.value === latest.id &&
+    latest.title === notice.title && latest.description === notice.description && latest.detail === notice.detail) return
+  const id = ++nextNoticeId
+  notifications.value = [{ ...notice, id }, ...notifications.value].slice(0, 30)
+  if (notificationsOpen.value) lastReadNotice.value = id
+  else {
+    previewId.value = id
+    clearTimeout(previewTimeout)
+    previewTimeout = setTimeout(() => {
+      if (previewId.value === id) previewId.value = null
+    }, 3000)
+  }
+}
+
+function removeNotification(id) {
+  notifications.value = notifications.value.filter((notice) => notice.id !== id)
+  if (previewId.value === id) hideNotification()
+}
+
+function clearNotifications() {
+  notifications.value = []
+  hideNotification()
+}
+
+function hideNotification() {
+  lastReadNotice.value = Math.max(lastReadNotice.value, previewId.value ?? 0)
+  previewId.value = null
+}
+
+function toggleNotifications() {
+  notificationsOpen.value = !notificationsOpen.value
+  if (notificationsOpen.value) {
+    lastReadNotice.value = nextNoticeId
+    hideNotification()
+    nextTick(() => document.getElementById('workbench-notifications')?.focus())
+  } else notificationButton.value?.focus()
+}
+
 function fail(error) {
-  message.value = String(error?.message || error).replace(
-    /^Error invoking remote method '[^']+': (Error: )?/,
-    '',
-  )
+  notify(operationFailure(error))
 }
 function safe(action) {
   menu.value = ''
@@ -335,10 +413,12 @@ function tabLabel(tab) {
     : tab.name
 }
 function retire(tab) {
-  if (!tab || editorGroups.some((group) => group.ids.includes(tab.id))) return
+  if (!tab || editorGroups.some((group) => group.ids.includes(tab.id)) ||
+    tabs.some((candidate) => candidate.sourceDocument === tab)) return
   const index = tabs.indexOf(tab)
   if (index >= 0) tabs.splice(index, 1)
   layout.recentIds.value = layout.recentIds.value.filter((id) => id !== tab.id)
+  if (tab.sourceDocument) return retire(tab.sourceDocument)
   if (tab.path) return api.closeFile(tab.path)
 }
 function activate(tab, group = focusedGroup.value, preview = false) {
@@ -350,7 +430,11 @@ function activate(tab, group = focusedGroup.value, preview = false) {
   if (previous) Promise.resolve(retire(byId(previous))).catch(fail)
   nextTick(() => {
     if (group.activeId !== tab.id || focusedId.value !== group.id) return
-    if (markdownMode(group) === 'preview') {
+    if (tab.gitDiff) {
+      const editor = editors.get(group.id)
+      if (editor) editor.focus()
+      else document.getElementById('editor-group-' + group.id)?.querySelector('.git-diff')?.focus()
+    } else if (markdownMode(group) === 'preview') {
       document
         .getElementById('editor-group-' + group.id)
         ?.querySelector('.markdown-tools button[aria-pressed="true"]')
@@ -581,6 +665,84 @@ async function openPath(path, preview = false) {
   const result = await api.open(path)
   if (turn === navGeneration) return addFile(result, preview)
 }
+async function openGitDiff({ directory, entry, staged, revision, shortId, base }, background = false) {
+  if (!background && !(await closeFragments())) return
+  const key = JSON.stringify([directory, entry.path, staged, revision, base])
+  let tab = tabs.find((document) => document.gitDiff?.key === key)
+  const comparison = { key, directory, entry, staged, revision, shortId, base, versions: tab?.gitDiff.versions }
+  if (!tab) {
+    tab = shallowReactive({
+      id: String(++nextTabId),
+      path: '',
+      name: fileName(entry.path) + (shortId ? '（' + shortId + '）' : staged ? '（暂存）' : '（工作区）'),
+      text: '',
+      get readOnly() { return !this.sourceDocument || this.sourceDocument.readOnly },
+      get dirty() { return !!this.sourceDocument?.dirty },
+      editors: new Map(),
+      sourceDocument: undefined,
+      gitDiff: comparison,
+    })
+    tabs.push(tab)
+  } else tab.gitDiff = comparison
+  if (!background) activate(tab)
+  try {
+    const versions = await requestGit(directory, 'diff', {
+      path: entry.path,
+      staged,
+      revision, base,
+      original: revision || staged || entry.worktree === 'R' ? entry.original ?? undefined : undefined,
+    })
+    if (!tabs.includes(tab) || tab.gitDiff !== comparison) return
+    let sourceDocument = tab.sourceDocument
+    let editError
+    const path = versions.workingPath
+    if (!sourceDocument && path && (!versions.left.exists || versions.left.text !== null)) {
+      try {
+        sourceDocument = tabs.find((candidate) => candidate.path && pathKey(candidate.path) === pathKey(path))
+        if (!sourceDocument && owningRoot(path, roots.value)) {
+          const data = await api.open(path)
+          if (tabs.includes(tab) && tab.gitDiff === comparison) sourceDocument = documentFrom(data)
+          else if (data?.path && !tabs.some((candidate) => candidate.path && pathKey(candidate.path) === pathKey(data.path))) {
+            await api.closeFile(data.path)
+          }
+        }
+      } catch (error) {
+        if (tabs.includes(tab) && tab.gitDiff === comparison) {
+          editError = '无法编辑当前版本，可继续查看差异。'
+          notify(operationFailure(error, '打开工作文件失败'))
+        }
+      }
+    }
+    if (!tabs.includes(tab) || tab.gitDiff !== comparison) return
+    tab.sourceDocument = sourceDocument
+    tab.gitDiff = { ...comparison, versions, editError }
+  } catch (error) {
+    if (tabs.includes(tab) && tab.gitDiff === comparison) {
+      tab.gitDiff = { ...comparison, error: '无法加载文件差异。' }
+      notify(gitProblem(error, 'diff'))
+    }
+  }
+}
+function canStageComparison(comparison) {
+  return !gitBusy.value && gitEntries(comparison.directory).some((entry) =>
+    entry.path === comparison.entry.path && entry.worktree !== '.' && !entry.conflict)
+}
+
+async function runGit(action, options = {}, inline = false, folder = gitDirectory.value) {
+  const completed = await executeGit(action, options, inline, folder)
+  if (completed && ['stage', 'unstage', 'stageAll', 'stageTracked', 'unstageAll', 'discard',
+    'commit', 'commitSelected', 'switch', 'pull', 'stashTracked', 'stashAll', 'applyStash'].includes(action)) {
+    const entries = gitEntries(folder)
+    await Promise.all(tabs.filter((tab) => tab.gitDiff?.directory === folder && !tab.gitDiff.revision).map((tab) => {
+      const comparison = tab.gitDiff
+      const entry = entries.find((candidate) => candidate.path === comparison.entry.path &&
+        (comparison.staged ? candidate.index !== '.' : candidate.worktree !== '.'))
+      return openGitDiff({ ...comparison, entry: entry ?? { path: comparison.entry.path } }, true)
+    }))
+  }
+  return completed
+}
+
 async function changeRoot(path) {
   if (!(await closeFragments())) return
   if (treeMutation.value) throw Error('请等待当前文件操作完成。')
@@ -623,21 +785,24 @@ async function closeTabs(selections) {
     documents.get(tab).add(group)
   }
   if (!documents.size || [...documents.keys()].some((tab) => tab.saving)) return
-  const lastView = (tab, removing) =>
-    !editorGroups.some((group) => !removing.has(group) && group.ids.includes(tab.id))
+  const edited = new Set([...documents.keys()].map(documentFor).filter(Boolean))
+  const lastView = (source) => !editorGroups.some((group) => group.ids.some((id) => {
+    const tab = byId(id)
+    return documentFor(tab) === source && !documents.get(tab)?.has(group)
+  }))
   const snapshot = (tab) => tab.state?.doc ?? tab.text
   const dirty = new Map()
-  for (const [tab, removing] of documents) {
-    if (tab.dirty && lastView(tab, removing)) dirty.set(tab, snapshot(tab))
+  for (const source of edited) {
+    if (source.dirty && lastView(source)) dirty.set(source, snapshot(source))
   }
   if (dirty.size && !(await api.discard(dirty.size === 1 ? dirty.keys().next().value.name : undefined)))
     return
   for (const [tab, removing] of documents) {
-    if (
-      tab.saving ||
-      [...removing].some((group) => !editorGroups.includes(group) || !group.ids.includes(tab.id)) ||
-      (tab.dirty && lastView(tab, removing) && dirty.get(tab) !== snapshot(tab))
-    )
+    if ([...removing].some((group) => !editorGroups.includes(group) || !group.ids.includes(tab.id)))
+      return
+  }
+  for (const source of edited) {
+    if (source.saving || (source.dirty && lastView(source) && dirty.get(source) !== snapshot(source)))
       return
   }
 
@@ -651,7 +816,7 @@ async function closeTabs(selections) {
   await Promise.all([...documents.keys()].map(retire))
   nextTick(() => pane.value?.focus())
 }
-async function save(asNew = false, tab = active.value) {
+async function save(asNew = false, tab = activeDocument.value) {
   if (!tab || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
   if (!asNew && (tab.missing || tab.conflict)) {
     throw Error('文件已被其他程序修改或移除。请保留当前编辑并另存为。')
@@ -677,7 +842,6 @@ async function save(asNew = false, tab = active.value) {
     tab.failedAutoSave = null
     if (snapshot) tab.baseline = markRaw(snapshot)
     tab.dirty = tab.state && snapshot ? !tab.state.doc.eq(snapshot) : false
-    message.value = ''
   } finally {
     tab.saving = false
   }
@@ -713,15 +877,20 @@ async function syncFile(tab) {
     )
       return
     if (data?.missing) {
-      if (!tab.missing) message.value = tab.name + ' 已从磁盘移除或移动。可将当前内容另存为。'
+      if (!tab.missing) notify({
+        tone: 'warning', title: '磁盘文件已移除或移动',
+        description: tab.name + ' 的当前内容可另存为。',
+      })
       tab.missing = true
       return
     }
     tab.missing = false
     if (!data) return
     if (tab.dirty) {
-      if (!tab.conflict)
-        message.value = tab.name + ' 已被其他程序修改。当前编辑已保留，可另存为新文件。'
+      if (!tab.conflict) notify({
+        tone: 'warning', title: '文件在外部发生变化',
+        description: tab.name + ' 已被其他程序修改。当前编辑已保留，可另存为新文件。',
+      })
       tab.conflict = true
       return
     }
@@ -746,6 +915,8 @@ function filesChanged(change) {
     fail(change.error)
     return
   }
+  scheduleGit([...(change.paths ?? []), ...(change.gitPaths ?? [])])
+  if (change.git) return
   if (change.structure) treeRevision.value++
   for (const tab of tabs) {
     if (tab.path && (!change.paths.length || change.paths.some((path) => related(tab.path, path))))
@@ -753,6 +924,7 @@ function filesChanged(change) {
   }
 }
 function syncOpenFiles() {
+  scheduleGit()
   for (const tab of tabs) syncFile(tab)
 }
 async function fileOperation(operation, ...args) {
@@ -771,7 +943,9 @@ async function fileOperation(operation, ...args) {
         if (tab.dirty) tab.missing = true
         else await closeTab(tab, focusedGroup.value, true)
       }
-      if (result.failures.length) message.value = result.failures.join('；')
+      if (result.failures.length) notify({
+        title: '部分文件处理失败', detail: result.failures.map(errorText).join('\n'),
+      })
       return result
     }
     if (operation === 'treeTransfer') {
@@ -785,17 +959,14 @@ async function fileOperation(operation, ...args) {
           completed.push(result)
         } catch (error) {
           failures.push(
-            fileName(path) +
-              '：' +
-              String(error.message || error).replace(
-                /^Error invoking remote method '[^']+': (Error: )?/,
-                '',
-              ),
+            fileName(path) + '：' + errorText(error),
           )
         }
       }
-      if (failures.length)
-        message.value = '已处理 ' + completed.length + ' 个项目。' + failures.join('；')
+      if (failures.length) notify({
+        title: '部分文件处理失败', description: '已处理 ' + completed.length + ' 个项目。',
+        detail: failures.join('\n'),
+      })
       return completed
     }
     const result = await api[operation](...args)
@@ -812,7 +983,7 @@ async function definition() {
   const tab = active.value
   if (!tab || !root.value || finding.value) return
   if (!['c', 'cpp'].includes(tab.language)) {
-    message.value = '本轮支持 C/C++ 的定义跳转。'
+    notify({ tone: 'info', title: '定义跳转', description: '当前支持 C/C++。' })
     return
   }
   finding.value = true
@@ -842,14 +1013,11 @@ async function definition() {
       current.generation !== compilation.generation
     ) return
     if (!result) {
-      message.value = '此位置没有可跳转的定义。'
+      notify({ tone: 'info', title: '此位置没有可跳转的定义' })
       return
     }
     const target = await openPath(result.path)
-    if (target) {
-      place(target, result.line, result.column)
-      message.value = ''
-    }
+    if (target) place(target, result.line, result.column)
   } finally {
     finding.value = false
   }
@@ -930,6 +1098,7 @@ async function jumpMatch(hit) {
 function switchPane(value) {
   sidebar.value = sidebar.value === value ? '' : value
   if (sidebar.value === 'search') openSearch('content')
+  if (sidebar.value === 'git' && !gitResult.value) void refreshGit([gitDirectory.value])
 }
 function showSettings(event) {
   settings.value?.showModal(event?.currentTarget || document.activeElement)
@@ -967,8 +1136,8 @@ const menuItems = computed(() => ({
     ['打开文件…', 'Ctrl+O', openFile],
     ['打开工程…', 'Ctrl+Shift+O', () => changeRoot()],
     ['将文件夹添加到工作区…', '', addRoot],
-    ['保存', 'Ctrl+S', () => save(), !active.value || active.value.readOnly],
-    ['另存为新文件…', 'Ctrl+Shift+S', () => save(true), !active.value],
+    ['保存', 'Ctrl+S', () => save(), !activeDocument.value || activeDocument.value.readOnly],
+    ['另存为新文件…', 'Ctrl+Shift+S', () => save(true), !activeDocument.value],
     ['关闭标签', 'Ctrl+W', () => closeTab(active.value), !active.value],
   ],
   编辑: [
@@ -1017,6 +1186,8 @@ const menuItems = computed(() => ({
       active.value?.language !== 'markdown' || !!fragmentRequest.current,
     ],
     ['工程文件树', '', () => switchPane('files')],
+    ['源代码管理', '', () => switchPane('git')],
+    ['通知', '', toggleNotifications],
     [terminalVisible.value ? '隐藏终端' : '显示终端', 'Ctrl+`', toggleTerminal],
     ['查找工程文件', 'Ctrl+P', () => openSearch('file')],
     [
@@ -1162,7 +1333,7 @@ function hotkey(event) {
   }
 }
 watch(
-  () => tabs.filter((tab) => tab.dirty).map((tab) => tab.path),
+  () => tabs.filter((tab) => !tab.gitDiff && tab.dirty).map((tab) => tab.path),
   (paths) => api.setDirty(paths.length > 0, paths.filter(Boolean)).catch(fail),
   { flush: 'sync' },
 )
@@ -1250,7 +1421,7 @@ async function flushSession() {
     recentIds: [...layout.recentIds.value],
     sidebar: sidebar.value,
     sidebarRatio: sidebarRatio.value,
-    documents: tabs.map((tab) => ({
+    documents: tabs.filter((tab) => !tab.gitDiff).map((tab) => ({
       id: tab.id,
       path: tab.path || null,
       name: tab.name,
@@ -1336,7 +1507,7 @@ async function restoreSession(session, warnings) {
   layout.restore(session, ids)
   if (Number.isFinite(session.sidebarRatio) && session.sidebarRatio > 0 && session.sidebarRatio < 1)
     sidebarRatio.value = session.sidebarRatio
-  if (['files', 'search', ''].includes(session.sidebar)) sidebar.value = session.sidebar
+  if (['files', 'search', 'git', ''].includes(session.sidebar)) sidebar.value = session.sidebar
 }
 function systemChange(e) {
   systemDark.value = e.matches
@@ -1360,7 +1531,9 @@ onMounted(async () => {
     recent.value = initial.recent
     await restoreSession(initial.session, warnings)
     for (const file of initial.files || (initial.file ? [initial.file] : [])) addFile(file)
-    if (warnings.length) message.value = warnings.join(' ')
+    if (warnings.length) notify({
+      tone: 'warning', title: '部分会话内容需要检查', detail: warnings.map(errorText).join('\n'),
+    })
     await nextTick()
     sessionReady = true
     stopSessionFlush = api.onSessionFlush(async () => {
@@ -1377,6 +1550,7 @@ onBeforeUnmount(() => {
   stopWorkbenchDialog?.()
   stopSessionFlush?.()
   clearTimeout(sessionTimer)
+  clearTimeout(previewTimeout)
   stopWatching?.()
   clearTimeout(saveTimer)
   window.removeEventListener('focus', syncOpenFiles)
@@ -1486,6 +1660,20 @@ onBeforeUnmount(() => {
           <Search />
         </button>
         <button
+          title="源代码管理"
+          aria-label="源代码管理"
+          :aria-pressed="sidebar === 'git'"
+          @click="switchPane('git')"
+        >
+          <GitBranch />
+          <span v-if="gitRepository?.status.entries.length" class="git-change-count"
+            data-testid="git-change-count"
+            :title="gitRepository.status.entries.length + ' 个变更文件'"
+            :aria-label="gitRepository.status.entries.length + ' 个变更文件'">
+            {{ gitRepository.status.entries.length > 999 ? '999+' : gitRepository.status.entries.length }}
+          </span>
+        </button>
+        <button
           ref="terminalTrigger"
           title="集成终端（Ctrl+`）"
           aria-label="集成终端"
@@ -1504,7 +1692,7 @@ onBeforeUnmount(() => {
         </button>
       </nav>
       <ResizableSidebar
-        v-if="(root && sidebar === 'files') || sidebar === 'search'"
+        v-if="(root && sidebar === 'files') || sidebar === 'search' || sidebar === 'git'"
         v-model="sidebarRatio"
         :reverse="panelSide === 'right'"
       >
@@ -1516,8 +1704,26 @@ onBeforeUnmount(() => {
           :perform="fileOperation"
           v-model:file-clipboard="fileClipboard"
           :active="active?.path"
+          :git-marks="gitMarks"
+          :git-ignored="gitIgnored"
           @open="(path, preview) => safe(() => openPath(path, preview))"
           @error="fail"
+        />
+        <GitPanel
+          v-else-if="sidebar === 'git'"
+          :roots="roots"
+          :directory="gitDirectory"
+          :result="gitResult"
+          :refresh="refreshGit"
+          :run="runGit"
+          :request="requestGit"
+          :busy="gitBusy"
+          :error="gitFailure"
+          @notification="notify"
+          @select-root="gitProject = $event"
+          @diff="(request) => safe(() => openGitDiff(request))"
+          @open-file="(path) => safe(() => openPath(path))"
+          @reveal-file="(path) => safe(() => fileOperation('treeReveal', path))"
         />
         <ProjectSearch
           v-else
@@ -1544,12 +1750,6 @@ onBeforeUnmount(() => {
         />
       </ResizableSidebar>
       <main>
-        <div v-if="message" class="notice" role="alert">
-          <CircleAlert :size="16" /><span>{{ message }}</span
-          ><button title="关闭提示" aria-label="关闭提示" @click="message = ''">
-            <X :size="14" />
-          </button>
-        </div>
         <ProjectSnippets
           v-if="fragmentRequest.current"
           ref="fragmentView"
@@ -1591,8 +1791,34 @@ onBeforeUnmount(() => {
               @context="(event, tab) => showTabMenu(event, group, tab)"
               @close="(tab) => safe(() => closeTab(tab, group))"
               @split="splitEditor"
-            />
-            <template v-if="byId(group.activeId)">
+            >
+              <template #actions><div :id="'git-diff-tools-' + group.id"></div></template>
+            </DocumentTabs>
+            <GitDiffView v-if="byId(group.activeId)?.gitDiff"
+              :comparison="byId(group.activeId).gitDiff"
+              :document="documentFor(byId(group.activeId))"
+              :toolbar="'#git-diff-tools-' + group.id"
+              :can-stage="canStageComparison(byId(group.activeId).gitDiff)"
+              @stage="runGit('stage', { path: $event.path }, false, $event.directory)"
+            >
+              <template #default="{ mountMerge, contentLabel }">
+                <CodePane
+                  :key="group.activeId + (mountMerge ? ':merge' : ':single')"
+                  :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
+                  v-bind="editorOptions(group, documentFor(byId(group.activeId)), true)"
+                  :view-id="group.activeId"
+                  :mount-merge="mountMerge"
+                  :content-label="contentLabel"
+                  @vim-save="(tab) => safe(() => save(false, tab))"
+                  @vim-status="group.vimStatus = $event"
+                  @position="group.position = $event"
+                  @changed="editorChanged"
+                  @view-change="scheduleSession"
+                  @error="fail"
+                />
+              </template>
+            </GitDiffView>
+            <template v-else-if="byId(group.activeId)">
               <EditorNavigation
                 :ref="(el) => (el ? navigation.set(group.id, el) : navigation.delete(group.id))"
                 :tab="byId(group.activeId)"
@@ -1650,33 +1876,15 @@ onBeforeUnmount(() => {
               <MarkdownLayout :mode="markdownMode(group)" :controls="'markdown-source-' + group.id">
                 <CodePane
                   :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
-                  :group="group"
-                  :focused="focusedId === group.id"
-                  :line-numbers="showLineNumbers"
-                  :wrap="wrapLines"
-                  :show-whitespace="showWhitespace"
-                  :show-minimap="showMinimap"
-                  :cpp-highlighting="cppHighlighting"
-                  :semantic="clangdTokens.get(group.activeId)"
-                  :font-family="editorFont"
-                  :show-ruler="showRuler"
-                  :ruler-column="rulerColumn"
-                  :vim-mode="vimMode"
+                  v-bind="editorOptions(group, byId(group.activeId))"
                   @vim-save="(tab) => safe(() => save(false, tab))"
                   @vim-status="
                     (mode) => {
                       group.vimStatus = mode
                     }
                   "
-                  :tab="byId(group.activeId)"
-                  :dark="dark"
                   @position="group.position = $event"
-                  @changed="
-                    (tab) => {
-                      layout.keep(tab.id)
-                      scheduleSession()
-                    }
-                  "
+                  @changed="editorChanged"
                   @view-change="scheduleSession"
                   @error="fail"
                 />
@@ -1749,27 +1957,46 @@ onBeforeUnmount(() => {
         >{{
           finding
             ? '正在查找定义…'
-            : active?.missing
+            : activeDocument?.missing
               ? '磁盘文件已移除'
-              : active?.conflict
+              : activeDocument?.conflict
                 ? '外部修改冲突'
                 : active?.readOnly
                   ? '只读'
                   : '就绪'
         }}</span
       >
+      <GitStatus
+        v-if="gitRepository"
+        :directory="gitDirectory"
+        :status="gitRepository.status"
+        :request="requestGit"
+        :run="runGit"
+        :busy="gitBusy"
+        :feedback="gitFeedback"
+        @notification="notify"
+      />
       <div class="spacer"></div>
-      <span v-if="active && vimMode && focusedGroup.vimStatus"
+      <span v-if="activeDocument && vimMode && focusedGroup.vimStatus"
         >Vim · {{ focusedGroup.vimStatus }}</span
       >
-      <template v-if="active"
+      <template v-if="activeDocument"
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
-        ><span>{{ active.eol }}</span
-        ><span>UTF-8</span><span>{{ names[active.language] }}</span>
+        ><span>{{ activeDocument.eol }}</span
+        ><span>UTF-8</span><span>{{ names[activeDocument.language] }}</span>
         <span v-if="compileStatus" class="compilation-status" :title="compileStatus.title" role="status">{{ compileStatus.label }}</span>
       </template
       >
+      <button ref="notificationButton" type="button" class="notifications-trigger" title="通知" aria-label="通知"
+        :aria-expanded="notificationsOpen" aria-controls="workbench-notifications" @click="toggleNotifications">
+        <Bell :size="14" aria-hidden="true" />
+        <i v-if="unreadNotice" aria-label="有未读通知"></i>
+      </button>
     </footer>
+    <WorkbenchNotifications :items="notifications" :preview="notificationPreview"
+      :open="notificationsOpen" :status-bar="showStatusBar"
+      @close="toggleNotifications" @hide-preview="hideNotification"
+      @remove="removeNotification" @clear="clearNotifications" />
     <div
       v-if="tabMenu"
       class="editor-tab-menu menu-list"

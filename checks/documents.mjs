@@ -198,7 +198,8 @@ try {
   })
   await viewer.getByRole('link', { name: '越界链接' }).click()
   await page.getByRole('alert').filter({ hasText: '工程之外' }).waitFor()
-  await buttons('关闭提示').click()
+  await page.getByRole('region', { name: '工作台通知提示', exact: true })
+    .getByRole('button', { name: '收起通知提示', exact: true }).click()
   const divider = page.getByRole('separator', { name: '调整源码与 Markdown 预览宽度' })
   await divider.focus()
   const width = Number(await divider.getAttribute('aria-valuenow'))
@@ -560,14 +561,15 @@ try {
     })),
   )
   const darkScopes = await scopes()
-  const symbolWeight = (node) => getComputedStyle(node).fontWeight
-  assert.equal(await functionName.evaluate(symbolWeight), '400')
+  const symbolMatchesLineWeight = (node) =>
+    getComputedStyle(node).fontWeight === getComputedStyle(node.closest('.cm-line')).fontWeight
+  assert.equal(await functionName.evaluate(symbolMatchesLineWeight), true)
   assert.ok(darkScopes.some(({ classes }) => classes.includes('cpp-ink-bracket-')))
   await panel().getByRole('button', { name: '浅色', exact: true }).click()
   await panel().getByRole('button', { name: '完成' }).click()
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
   assert.deepEqual(await scopes(), darkScopes)
-  assert.equal(await functionName.evaluate(symbolWeight), '600')
+  assert.equal(await functionName.evaluate(symbolMatchesLineWeight), true)
   assert.equal(await cppGlyph.evaluate(fileTone), '#195daf')
   await file('着色.c').locator('.chert-file-glyph[data-type="c"]').waitFor()
   const contrast = await page.locator('.code-editor').evaluate((element) => {

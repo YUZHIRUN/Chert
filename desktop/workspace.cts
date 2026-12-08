@@ -17,6 +17,7 @@ export class WindowWorkspace {
   private readonly changed = new Set<string>()
   private timer?: NodeJS.Timeout
   private structure = false
+  private readonly gitChanged = new Set<string>()
 
   constructor(private win: BrowserWindow) {}
 
@@ -65,8 +66,9 @@ export class WindowWorkspace {
     return result
   }
 
-  private change(path: string, structure: boolean) {
-    this.changed.add(path)
+  private change(path: string, structure: boolean, git = false) {
+    if (git) this.gitChanged.add(path)
+    else this.changed.add(path)
     this.structure ||= structure
     clearTimeout(this.timer)
     this.timer = setTimeout(() => {
@@ -74,10 +76,13 @@ export class WindowWorkspace {
         this.win.webContents.send('chert:filesChanged', {
           paths: [...this.changed],
           structure: this.structure,
+          gitPaths: [...this.gitChanged],
+          git: this.gitChanged.size > 0 && !this.changed.size,
         })
       }
       this.changed.clear()
       this.structure = false
+      this.gitChanged.clear()
     }, 120)
   }
 
@@ -102,8 +107,14 @@ export class WindowWorkspace {
       }
       try {
         const watcher = watch(folder, { recursive: true, persistent: false }, (event, name) => {
-          if (this.folderWatches.get(folder) !== watcher || name?.split(/[\\/]/).includes('.git'))
+          if (this.folderWatches.get(folder) !== watcher) return
+          const components = name?.split(/[\\/]/) ?? []
+          const metadata = components.indexOf('.git')
+          if (metadata !== -1) {
+            if (['index', 'HEAD', 'config', 'packed-refs', 'refs'].includes(components[metadata + 1]))
+              this.change(join(folder, ...components.slice(0, metadata)), false, true)
             return
+          }
           this.change(name ? join(folder, name) : folder, event === 'rename' || !name)
         })
         this.folderWatches.set(folder, watcher)

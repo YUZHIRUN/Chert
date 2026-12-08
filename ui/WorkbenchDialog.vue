@@ -1,5 +1,6 @@
 <script setup>
 import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { errorText } from './noticeMessage.js'
 import { CircleAlert, Trash2, TriangleAlert, X } from '@lucide/vue'
 
 const dialog = ref(null)
@@ -63,9 +64,10 @@ defineExpose({ show })
           <div class="dialog-text">
             <h2 id="workbench-dialog-title">{{ active.request.title }}</h2>
             <p id="workbench-dialog-detail">{{ active.request.detail }}</p>
-            <p v-if="active.request.technicalDetail" class="technical-detail">
-              {{ active.request.technicalDetail }}
-            </p>
+            <details v-if="active.request.technicalDetail" class="technical-detail">
+              <summary>技术详情</summary>
+              <pre>{{ errorText(active.request.technicalDetail) }}</pre>
+            </details>
           </div>
           <button class="dialog-close" type="button" aria-label="关闭提示" @click="finish()">
             <X :size="16" aria-hidden="true" />
@@ -155,10 +157,18 @@ defineExpose({ show })
   margin: 5px 0 0;
   color: var(--muted);
 }
-.dialog-text .technical-detail {
+.dialog-text .technical-detail { margin-top: 7px; }
+.dialog-text .technical-detail summary { color: var(--accent-text); cursor: pointer; }
+.dialog-text .technical-detail pre {
   max-height: 26vh;
   overflow: auto;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 7px 8px;
+  border: 1px solid var(--fine);
+  border-radius: 6px;
+  color: var(--text);
+  font: 11px/1.5 var(--editor-font);
 }
 .dialog-close {
   position: absolute;

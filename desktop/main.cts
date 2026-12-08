@@ -13,6 +13,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { writeFile, rename, mkdir, realpath, stat, open as openHandle } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gitRequest } from './git.cjs'
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
@@ -107,6 +108,27 @@ function authorized(event: IpcMainInvokeEvent | IpcMainEvent) {
 function handle(name: string, action: (state: WindowState, ...args: any[]) => unknown) {
   ipcMain.handle('chert:' + name, (event, ...args) => action(authorized(event), ...args))
 }
+
+let gitMutations = Promise.resolve<unknown>(undefined)
+handle('git', (state, directory: string, action: string, options?: {
+  path?: string; paths?: string[]; original?: string; text?: string; staged?: boolean;
+  revision?: string; base?: string; previous?: string; offset?: number; current?: boolean; checkout?: boolean;
+}) => {
+  const request = () => {
+    if (state.closing || !state.workspace.roots.includes(directory)) throw Error('请先打开对应工程。')
+    return gitRequest({
+      directory, action, path: options?.path, paths: options?.paths, original: options?.original, text: options?.text, staged: options?.staged,
+      revision: options?.revision, base: options?.base, previous: options?.previous,
+      offset: options?.offset, current: options?.current, checkout: options?.checkout,
+      dirtyPaths: [...windows.values()].flatMap((window) => [...window.dirtyPaths]),
+    })
+  }
+  if (['status', 'diff', 'options', 'history', 'commitDetails', 'stashes'].includes(action)) return request()
+  const operation = gitMutations.then(request)
+  gitMutations = operation.catch(() => undefined)
+  return operation
+})
+
 
 handle('openTerminal', async (state, id: number, directory: string, columns: number, rows: number) => {
   if (!state.workspace.roots.includes(directory)) throw Error('请先打开终端所在的工程。')

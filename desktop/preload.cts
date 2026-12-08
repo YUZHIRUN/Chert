@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 const methods = [
+  'git',
   'openTerminal',
   'writeTerminal',
   'resizeTerminal',

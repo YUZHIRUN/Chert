@@ -15,6 +15,8 @@ const props = defineProps({
   roots: { type: Array, required: true },
   active: String,
   revision: Number,
+  gitMarks: Map,
+  gitIgnored: Set,
   perform: Function,
 })
 const emit = defineEmits(['open', 'error', 'remove-root'])
@@ -32,16 +34,18 @@ const rootLabels = computed(() => workspaceRootLabels(props.roots))
 const canReveal = computed(() => !!owningRoot(props.active, props.roots))
 const visible = computed(() => {
   const rows = []
-  function appendChildren(directory, depth) {
+  function appendChildren(directory, depth, parentIgnored) {
     for (const entry of entriesByPath.get(directory) ?? []) {
       if (rootLabels.value.has(entry.path)) continue
-      rows.push({ ...entry, depth })
-      if (entry.directory && expanded.has(entry.path)) appendChildren(entry.path, depth + 1)
+      const ignored = !props.gitMarks?.has(pathKey(entry.path)) &&
+        (parentIgnored || props.gitIgnored?.has(pathKey(entry.path)))
+      rows.push({ ...entry, depth, ignored })
+      if (entry.directory && expanded.has(entry.path)) appendChildren(entry.path, depth + 1, ignored)
     }
   }
   for (const [path, name] of rootLabels.value) {
     rows.push({ path, name, depth: 0, directory: true, root: true })
-    if (!collapsedRoots.has(path)) appendChildren(path, 1)
+    if (!collapsedRoots.has(path)) appendChildren(path, 1, props.gitIgnored?.has(pathKey(path)))
   }
   return rows
 })
@@ -486,9 +490,11 @@ onBeforeUnmount(() => {
           selected: active && pathKey(active) === pathKey(entry.path),
           'tree-picked': selection.includes(entry.path),
           'tree-cut': fileClipboard?.cut && fileClipboard.paths.includes(entry.path),
+          'tree-ignored': entry.ignored,
         }"
         :style="{ '--depth': entry.depth }"
-        :title="entry.path"
+        :title="entry.ignored ? entry.path + '\n已被 Git 忽略' : entry.path"
+        :aria-description="entry.ignored ? '已被 Git 忽略' : undefined"
         :aria-expanded="entry.directory ? isOpen(entry) : undefined"
         :data-path="entry.path"
         @click="select(entry, $event)"
@@ -508,7 +514,8 @@ onBeforeUnmount(() => {
           :project="entry.root"
           :size="15"
         />
-        <span>{{ entry.name }}</span>
+        <span class="tree-name">{{ entry.name }}</span>
+        <span v-if="gitMarks?.get(pathKey(entry.path))" class="git-mark" :data-kind="gitMarks.get(pathKey(entry.path))" aria-hidden="true">{{ gitMarks.get(pathKey(entry.path)) }}</span>
       </button>
       <div
         v-if="

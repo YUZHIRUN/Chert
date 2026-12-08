@@ -1,6 +1,6 @@
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, ChevronDown, Columns2, Pin, X } from '@lucide/vue'
+import { Check, ChevronDown, Columns2, Diff, Pin, X } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
 
 const props = defineProps({
@@ -135,6 +135,7 @@ onBeforeUnmount(() => observer?.disconnect())
             'tab-preview': group.preview === tab.id,
             'tab-pinned': group.pinned.includes(tab.id),
           }"
+          :data-dirty="tab.dirty || undefined"
           @contextmenu.prevent="emit('context', $event, tab)"
           @keydown.shift.f10.prevent="emit('context', $event, tab)"
           @keydown.context-menu.prevent="emit('context', $event, tab)"
@@ -142,7 +143,7 @@ onBeforeUnmount(() => observer?.disconnect())
         >
           <button
             :title="tab.path || tab.name"
-            :aria-description="group.preview === tab.id ? previewHint : undefined"
+            :aria-description="tab.dirty ? '有未保存的修改' : group.preview === tab.id ? previewHint : undefined"
             :aria-current="group.activeId === tab.id ? 'page' : undefined"
             @click="emit('select', tab)"
           >
@@ -152,6 +153,7 @@ onBeforeUnmount(() => observer?.disconnect())
               :size="12"
               aria-label="已固定"
             />
+            <Diff v-else-if="tab.gitDiff" :size="13" aria-hidden="true" />
             <span
               class="document-name"
               :title="
@@ -159,7 +161,6 @@ onBeforeUnmount(() => observer?.disconnect())
               "
               >{{ tabLabel(tab) }}</span
             >
-            <i v-if="tab.dirty" class="dirty" aria-label="已修改"></i>
           </button>
           <button
             class="tab-close"
@@ -168,6 +169,7 @@ onBeforeUnmount(() => observer?.disconnect())
             @click="emit('close', tab)"
           >
             <X :size="13" />
+            <i v-if="tab.dirty" class="dirty tab-dirty" aria-hidden="true"></i>
           </button>
         </div>
       </div>
@@ -186,6 +188,7 @@ onBeforeUnmount(() => observer?.disconnect())
     >
       <ChevronDown :size="15" />
     </button>
+    <slot name="actions" />
     <button
       class="group-split"
       title="向右拆分编辑器"

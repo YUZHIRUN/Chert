@@ -77,7 +77,7 @@ function treeRow(page, path) {
 function tabFor(group, path) {
   return group.getByTitle(path, { exact: true }).and(group.locator('.tab > button:first-child'))
 }
-async function checkTabStyle(button, preview) {
+async function checkTabStyle(button, preview, dirty = false) {
   const style = await button.evaluate((element) => {
     const marker = getComputedStyle(element, '::after')
     return {
@@ -94,7 +94,7 @@ async function checkTabStyle(button, preview) {
     const thickness = Number.parseFloat(style.thickness)
     assert.ok(thickness > 0 && thickness <= 1.1, '预览虚线应为细线')
   } else {
-    assert.equal(style.hint, null)
+    assert.equal(style.hint, dirty ? '有未保存的修改' : null)
     assert.notEqual(style.underline, 'dashed')
   }
 }
@@ -215,7 +215,7 @@ try {
   await page.keyboard.insertText(extraLine + '\n')
   await first.locator('.tab-current .dirty').waitFor()
   assert.equal(await first.locator('.tab-current.tab-preview').count(), 0, '编辑后应保留预览文件')
-  await checkTabStyle(tabFor(first, primaryFile), false)
+  await checkTabStyle(tabFor(first, primaryFile), false, true)
   await treeRow(page, keptFile).dblclick()
   await tabFor(first, keptFile).waitFor()
   assert.equal(await first.locator('.tab-current.tab-preview').count(), 0, '双击应保留文件')

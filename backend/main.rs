@@ -1,5 +1,6 @@
 mod content_matcher;
 mod definition;
+mod git;
 mod path_filters;
 mod replace;
 mod search;
@@ -323,7 +324,11 @@ fn write_message(message: &impl Serialize) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--terminal") {
+    let mode = args.next();
+    if mode.as_deref() == Some("--git") {
+        return git::service();
+    }
+    if mode.as_deref() == Some("--terminal") {
         let mut dimension = || {
             args.next()
                 .and_then(|value| value.parse().ok())

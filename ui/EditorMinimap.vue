@@ -28,6 +28,8 @@ const viewportStyle = computed(() => {
 let observer
 let frame = 0
 let dragging = false
+let paintedCpp
+let paintedDark
 
 function draw() {
   const surface = canvas.value
@@ -37,8 +39,12 @@ function draw() {
   const width = rectangle.width
   if (!width || !height.value) return
   const scale = Math.min(devicePixelRatio || 1, 2)
-  surface.width = Math.round(width * scale)
-  surface.height = Math.round(height.value * scale)
+  const pixelWidth = Math.round(width * scale)
+  const pixelHeight = Math.round(height.value * scale)
+  if (paintedCpp && props.cppSyntax === paintedCpp && props.syntax?.doc !== paintedCpp.doc &&
+    paintedDark === props.dark && surface.width === pixelWidth && surface.height === pixelHeight) return
+  surface.width = pixelWidth
+  surface.height = pixelHeight
   const context = surface.getContext('2d')
   if (!context) return
   context.scale(scale, scale)
@@ -46,6 +52,8 @@ function draw() {
 
   const { doc, tree, tabSize, target, cpp } = props.syntax
   const cppSpans = props.cppSyntax?.doc === doc ? props.cppSyntax.spansAt : null
+  paintedCpp = cppSpans ? props.cppSyntax : null
+  paintedDark = props.dark
   const semantic = props.semantic?.doc === doc ? props.semantic.ranges : null
   const step = Math.max(1, Math.ceil(2 / lineHeight.value))
   const columns = 108

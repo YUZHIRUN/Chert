@@ -52,7 +52,8 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
       for (const tab of visible) {
         const doc = tab.state.doc
         const path = tab.path
-        if (results.value.get(tab.id)?.doc === doc && !results.value.get(tab.id).error) continue
+        const previous = results.value.get(tab.id)
+        if (previous?.generation === generation && previous.doc === doc && !previous.error) continue
         try {
           tokenModule ??= import('./clangdTokens.js')
           const [packet, { clangdDecorations, decodeClangdTokens }] = await Promise.all([
@@ -62,13 +63,14 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
           if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) break
           const ranges = clangdDecorations(decodeClangdTokens(doc, packet))
           results.value = new Map(results.value).set(tab.id, {
-            doc, path, ranges, compilation: packet.compilation,
+            doc, path, ranges, compilation: packet.compilation, generation,
           })
         } catch (error) {
           if (closed || generation !== epoch) break
           const detail = String(error?.message ?? error)
             .replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-          results.value = new Map(results.value).set(tab.id, { doc, path, error: detail })
+          const retained = previous?.path === path ? previous : { doc, path }
+          results.value = new Map(results.value).set(tab.id, { ...retained, error: detail })
           unavailableUntil = Date.now() + 15_000
         }
       }
@@ -79,11 +81,19 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
   }
 
   watch(compilation, () => { unavailableUntil = 0 })
-  watch([enabled, roots, sources, compilation], () => {
+  watch([enabled, roots, compilation], () => {
     ++epoch
     results.value = new Map()
     schedule()
   }, { immediate: true })
+  watch(sources, (documents) => {
+    ++epoch
+    const paths = new Set(documents.map(({ path }) => path))
+    if ([...results.value.values()].some((item) => !paths.has(item.path))) {
+      results.value = new Map([...results.value].filter(([, item]) => paths.has(item.path)))
+    }
+    schedule()
+  })
   watch(visibleTabs, () => {
     ++epoch
     schedule()

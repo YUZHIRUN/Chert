@@ -97,7 +97,53 @@ try {
   assert.equal(rgb[0], rgb[1])
   await editor().focus()
   await page.keyboard.press('Control+End')
-  await page.keyboard.insertText('Counter pending;\n')
+  const initialTabWidth = await page.locator('.tab-current').evaluate((tab) => tab.getBoundingClientRect().width)
+  await page.evaluate(() => {
+    window.editSamples = new Promise((resolve) => {
+      const frames = []
+      let firstEdit
+      const started = performance.now()
+      function sample(time) {
+        const editor = document.querySelector('.editor-group[data-active="true"] .cm-editor')
+        const line = [...(editor?.querySelectorAll('.cm-line') ?? [])].find(
+          (row) => row.textContent.includes('Counter pending'),
+        )
+        if (line) {
+          firstEdit ??= time
+          const box = editor.getBoundingClientRect()
+          const font = (element) => {
+            const style = getComputedStyle(element)
+            return [style.fontFamily, style.fontSize, style.fontWeight, style.fontStyle].join('/')
+          }
+          frames.push({
+            font: font(line),
+            markedFonts: [...line.querySelectorAll('.cpp-syntax-token, .cpp-semantic-token')].map(font),
+            syntax: editor.querySelectorAll('.cpp-syntax-token').length,
+            semantic: editor.querySelectorAll('.cpp-semantic-token').length,
+            compileStatus: document.querySelector('.compilation-status')?.textContent,
+            top: box.top,
+            height: box.height,
+            tabWidth: document.querySelector('.tab-current')?.getBoundingClientRect().width,
+          })
+        }
+        if ((firstEdit !== undefined && time - firstEdit >= 480) || time - started >= 2000) {
+          resolve(frames)
+        } else requestAnimationFrame(sample)
+      }
+      requestAnimationFrame(sample)
+    })
+  })
+  await page.keyboard.insertText('static Counter pending; // live note\n')
+  const samples = await page.evaluate(() => window.editSamples)
+  assert.ok(samples.length >= 8, '记录编辑期间连续画面')
+  assert.ok(samples.every((sample) => sample.syntax && sample.semantic && sample.compileStatus),
+    '新着色到达前保留未改动标记和编译状态')
+  assert.equal(new Set(samples.map(({ top, height }) => top + ':' + height)).size, 1,
+    '着色更新期间编辑区位置和高度稳定')
+  assert.ok(samples.every((sample) => sample.tabWidth === initialTabWidth), '未保存标记不改变标签宽度')
+  assert.ok(samples.some(({ markedFonts }) => markedFonts.length), '当前行确实获得了着色')
+  assert.ok(samples.every(({ font, markedFonts }) => markedFonts.every((marked) => marked === font)),
+    '当前行在添加语法及语义标记前后保持相同的字体、字重和字形')
   await mark('pending', 'variable').waitFor()
   await open('types.h')
   await mark('Counter', 'class').waitFor()

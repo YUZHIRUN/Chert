@@ -112,6 +112,24 @@ function keydown(event) {
   width: auto;
   height: 2px;
 }
+.pane-divider.horizontal.pane-divider-grip::before {
+  inset-block-start: 4px;
+  height: 1px;
+  background: var(--fine);
+}
+.pane-divider-grip::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-start: calc(50% - 12px);
+  width: 24px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.pane-divider-grip:is(:hover, :focus-visible, .dragging)::after {
+  background: var(--primary);
+}
 .body:has(.pane-divider.horizontal.dragging),
 .body:has(.pane-divider.horizontal.dragging) * {
   cursor: row-resize;
