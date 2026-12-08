@@ -10,8 +10,8 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 import { readFileSync, statSync } from 'node:fs'
-import { writeFile, rename, mkdir, realpath, open as openHandle } from 'node:fs/promises'
-import { basename, dirname, extname, join, relative, resolve } from 'node:path'
+import { writeFile, rename, mkdir, realpath, stat, open as openHandle } from 'node:fs/promises'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
@@ -161,6 +161,20 @@ handle('chooseFile', async (state) => {
     properties: ['openFile'],
   })
   return choice.canceled ? null : state.workspace.open(choice.filePaths[0], true)
+})
+handle('chooseCompileDatabase', async (state, root: string, current?: string) => {
+  if (!state.workspace.roots.includes(root)) throw Error('请先打开工程。')
+  const choice = await dialog.showOpenDialog(state.win, {
+    title: '选择 C/C++ 编译数据库',
+    defaultPath: current && isAbsolute(current) ? current : root,
+    filters: [{ name: '编译数据库', extensions: ['json'] }],
+    properties: ['openFile'],
+  })
+  if (choice.canceled) return null
+  const path = await realpath(choice.filePaths[0])
+  if (basename(path) !== 'compile_commands.json' || !(await stat(path)).isFile())
+    throw Error('请选择名为 compile_commands.json 的编译数据库文件。')
+  return path
 })
 async function markdownTarget(state: WindowState, source: string, link: string) {
   if (!state.workspace.opened.has(source)) throw Error('请先打开 Markdown 文件。')
@@ -439,6 +453,7 @@ handle('create', async (state, text: string, name: string) => {
   state.workspace.track(created.path)
   return created
 })
+type CompilationOptions = { database?: string; generation?: number }
 handle(
   'definition',
   (
@@ -448,12 +463,18 @@ handle(
     column: number,
     documents: Record<string, string>,
     files: string[],
-  ) => state.workspace.backend.request('definition', { path, line, column, documents, files }),
+    compilation?: CompilationOptions,
+  ) => state.workspace.backend.request('definition', { path, line, column, documents, files, compilation }),
 )
 handle(
   'semanticTokens',
-  (state, path: string, documents: Record<string, string>, files: string[]) =>
-    state.workspace.backend.request('semanticTokens', { path, documents, files }),
+  (
+    state,
+    path: string,
+    documents: Record<string, string>,
+    files: string[],
+    compilation?: CompilationOptions,
+  ) => state.workspace.backend.request('semanticTokens', { path, documents, files, compilation }),
 )
 type Confirmation = {
   title: string

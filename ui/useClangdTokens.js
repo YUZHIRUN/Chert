@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 
-export function useClangdTokens(enabled, roots, tabs, visibleTabs, request) {
+export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, request) {
   const results = shallowRef(new Map())
   const sources = computed((previous) => {
     const documents = tabs.filter((tab) =>
@@ -61,19 +61,15 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, request) {
           ])
           if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) break
           const ranges = clangdDecorations(decodeClangdTokens(doc, packet))
-          results.value = new Map(results.value).set(tab.id, { doc, ranges })
+          results.value = new Map(results.value).set(tab.id, {
+            doc, path, ranges, compilation: packet.compilation,
+          })
         } catch (error) {
           if (closed || generation !== epoch) break
           const detail = String(error?.message ?? error)
             .replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-          const fallback = new Map(results.value)
-          for (const entry of visible) {
-            if (!fallback.has(entry.id) || fallback.get(entry.id).error)
-              fallback.set(entry.id, { doc: entry.state.doc, error: detail })
-          }
-          results.value = fallback
+          results.value = new Map(results.value).set(tab.id, { doc, path, error: detail })
           unavailableUntil = Date.now() + 15_000
-          break
         }
       }
     } finally {
@@ -82,7 +78,8 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, request) {
     }
   }
 
-  watch([enabled, roots, sources], () => {
+  watch(compilation, () => { unavailableUntil = 0 })
+  watch([enabled, roots, sources, compilation], () => {
     ++epoch
     results.value = new Map()
     schedule()

@@ -1,4 +1,5 @@
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { pathKey } from './workspacePaths.js'
 
 export const interfaceFonts = {
   default: { label: 'Chert 默认' },
@@ -21,4 +22,37 @@ export function useStoredChoice(key, choices) {
   const choice = ref(Object.hasOwn(choices, stored) ? stored : Object.keys(choices)[0])
   watch(choice, (value) => localStorage.setItem(key, value))
   return choice
+}
+
+export function useProjectCompileDatabases() {
+  const storageKey = 'chert.cppCompileDatabases'
+  function read() {
+    try {
+      const value = JSON.parse(localStorage.getItem(storageKey) || '{}')
+      return Object.fromEntries(Object.entries(value).filter(([, entry]) =>
+        entry && (entry.selected === null || typeof entry.selected === 'string') &&
+        Array.isArray(entry.known) && entry.known.every((path) => typeof path === 'string'),
+      ))
+    } catch {
+      return {}
+    }
+  }
+  const projects = shallowRef(read())
+  function select(root, file) {
+    const key = pathKey(root)
+    const saved = read()
+    const previous = saved[key]?.known || []
+    saved[key] = {
+      selected: file ?? null,
+      known: file ? [file, ...previous.filter((path) => pathKey(path) !== pathKey(file))] : previous,
+    }
+    localStorage.setItem(storageKey, JSON.stringify(saved))
+    projects.value = saved
+  }
+  const synchronize = (event) => {
+    if (event.key === storageKey || event.key === null) projects.value = read()
+  }
+  window.addEventListener('storage', synchronize)
+  onScopeDispose(() => window.removeEventListener('storage', synchronize))
+  return { projects, select }
 }

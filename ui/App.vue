@@ -43,6 +43,7 @@ import {
   iconThemes,
   panelSides,
   useStoredChoice,
+  useProjectCompileDatabases,
 } from './workbenchPreferences.js'
 import { editorCommands } from './editorCommandList.js'
 import flintMark from './chert-flint.svg'
@@ -53,7 +54,7 @@ import EditorGroupLayout from './EditorGroupLayout.vue'
 import ResizableSidebar from './ResizableSidebar.vue'
 import { useEditorGroups } from './editorGroups.js'
 import { useClangdTokens } from './useClangdTokens.js'
-import { workspacePathLabel, pathKey, within } from './workspacePaths.js'
+import { owningRoot, workspacePathLabel, pathKey, within } from './workspacePaths.js'
 import { fileGlyphAppearance } from './fileIcons.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
@@ -165,11 +166,88 @@ provide(fileGlyphAppearance, iconTheme)
 const active = computed(() => tabs.find((tab) => tab.id === activeId.value))
 const fileName = (path) => (path || '').split(/[\\/]/).pop() || path || ''
 const textOf = (tab) => (tab.state ? tab.state.doc.toString() : tab.text)
+const { projects: compileDatabases, select: saveCompileDatabase } = useProjectCompileDatabases()
+const compilationGeneration = ref(0)
+const compilationChange = computed(() => [compileDatabases.value, compilationGeneration.value])
+const choosingDatabase = ref(null)
+const compileDatabaseError = ref(null)
+function compilationOptions(path) {
+  const project = owningRoot(path, roots.value)
+  return {
+    database: project ? compileDatabases.value[pathKey(project)]?.selected ?? undefined : undefined,
+    generation: compilationGeneration.value,
+  }
+}
 const clangdTokens = useClangdTokens(
   cppHighlighting, roots, tabs, () => editorGroups.map((group) => byId(group.activeId)),
-  (path, documents, files) => api.semanticTokens(path, documents, files),
+  compilationChange,
+  (path, documents, files) => api.semanticTokens(path, documents, files, compilationOptions(path)),
 )
 const activeSemantic = computed(() => clangdTokens.value.get(active.value?.id))
+const compileProjects = computed(() => roots.value.map((project) => {
+  const saved = compileDatabases.value[pathKey(project)]
+  const belongs = (entry) => owningRoot(entry?.path, roots.value) === project
+  const analysis = belongs(activeSemantic.value)
+    ? activeSemantic.value
+    : [...clangdTokens.value.values()].findLast(belongs)
+  return {
+    root: project,
+    name: fileName(project),
+    selected: saved?.selected ?? null,
+    known: [...new Map(
+      [...(saved?.known ?? []), ...(analysis?.compilation?.files ?? [])]
+        .filter((path) => fileName(path) === 'compile_commands.json')
+        .map((path) => [pathKey(path), path]),
+    ).values()],
+    compilation: analysis?.compilation,
+    error: (compileDatabaseError.value?.root === project && compileDatabaseError.value.detail) ||
+      analysis?.error,
+  }
+}))
+const compileStatus = computed(() => {
+  const entry = activeSemantic.value
+  if (!entry) return null
+  if (entry.error) return { label: '语法着色', title: entry.error }
+  const { status, files } = entry.compilation ?? {}
+  if (status === 'loaded' && files?.length) {
+    const folder = files[0].replaceAll('\\', '/').split('/').at(-2)
+    return {
+      label: files.length === 1 ? '编译数据库 · ' + (folder || fileName(files[0])) : '已加载 ' + files.length + ' 份编译配置',
+      title: files.join('\n'),
+    }
+  }
+  if (status === 'fallback')
+    return {
+      label: '编译数据库未找到',
+      title: 'clangd 正在使用默认编译参数。可在工作台设置的 C/C++ 页面选择工程的编译数据库。',
+    }
+  return { label: '语义着色', title: 'clangd 语义着色已连接，未确认数据库路径。' }
+})
+function reloadCompileDatabase() {
+  compileDatabaseError.value = null
+  compilationGeneration.value += 1
+}
+function setCompileDatabase(project, file) {
+  saveCompileDatabase(project, file)
+  reloadCompileDatabase()
+}
+async function browseCompileDatabase(project) {
+  if (choosingDatabase.value) return
+  choosingDatabase.value = project
+  compileDatabaseError.value = null
+  try {
+    const path = await api.chooseCompileDatabase(
+      project, compileDatabases.value[pathKey(project)]?.selected ?? undefined,
+    )
+    if (path && roots.value.includes(project)) setCompileDatabase(project, path)
+  } catch (error) {
+    const detail = String(error?.message ?? error)
+      .replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+    compileDatabaseError.value = { root: project, detail }
+  } finally {
+    choosingDatabase.value = null
+  }
+}
 
 const codeLanguages = {
   c: 'c',
@@ -731,6 +809,7 @@ async function definition() {
   const documents = Object.fromEntries(
     sourceTabs.filter((t) => t.dirty).map((t) => [t.path, textOf(t)]),
   )
+  const compilation = compilationOptions(tab.path)
   try {
     const result = await api.definition(
       tab.path,
@@ -738,8 +817,14 @@ async function definition() {
       pos.value.column - 1,
       documents,
       sourceTabs.map((t) => t.path),
+      compilation,
     )
-    if (activeId.value !== source) return
+    const current = compilationOptions(tab.path)
+    if (
+      activeId.value !== source ||
+      current.database !== compilation.database ||
+      current.generation !== compilation.generation
+    ) return
     if (!result) {
       message.value = '此位置没有可跳转的定义。'
       return
@@ -1642,8 +1727,7 @@ onBeforeUnmount(() => {
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
         ><span>{{ active.eol }}</span
         ><span>UTF-8</span><span>{{ names[active.language] }}</span>
-        <span v-if="activeSemantic?.error" :title="activeSemantic.error">语法着色</span>
-        <span v-else-if="activeSemantic" title="clangd 语义着色已连接">语义着色</span>
+        <span v-if="compileStatus" class="compilation-status" :title="compileStatus.title" role="status">{{ compileStatus.label }}</span>
       </template
       >
     </footer>
@@ -1716,6 +1800,11 @@ onBeforeUnmount(() => {
       v-model:vim-mode="vimMode"
       v-model:show-minimap="showMinimap"
       v-model:cpp-highlighting="cppHighlighting"
+      :compile-projects="compileProjects"
+      :choosing-database="choosingDatabase"
+      @choose-database="browseCompileDatabase"
+      @set-database="setCompileDatabase"
+      @reload-database="reloadCompileDatabase"
       v-model:editor-font="editorFont"
       v-model:interface-font="interfaceFont"
       v-model:icon-theme="iconTheme"

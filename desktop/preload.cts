@@ -9,6 +9,7 @@ const methods = [
   'restoreFile',
   'recent',
   'chooseFile',
+  'chooseCompileDatabase',
   'markdownLink',
   'markdownImage',
   'list',

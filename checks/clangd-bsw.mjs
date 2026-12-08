@@ -11,9 +11,10 @@ import { clangdDecorations, decodeClangdTokens } from '../ui/clangdTokens.js'
 const project = process.argv[2] && resolve(process.argv[2])
 if (!project) throw Error('用法：node checks/clangd-bsw.mjs <包含 bsw 的工程目录> [编译数据库目录]')
 const database = process.argv[3] ? resolve(process.argv[3]) : process.env.CHERT_CLANGD_COMPILE_COMMANDS
-if (database) await readFile(join(database, 'compile_commands.json'))
+const databaseFile = database && join(database, 'compile_commands.json')
+if (databaseFile) await readFile(databaseFile)
 const env = { ...process.env }
-if (database) env.CHERT_CLANGD_COMPILE_COMMANDS = database
+delete env.CHERT_CLANGD_COMPILE_COMMANDS
 const suffix = process.platform === 'win32' ? '.exe' : ''
 const local = resolve('target/tools/clangd/bin', 'clangd' + suffix)
 const clangd = env.CHERT_CLANGD || (existsSync(local) ? local : 'clangd')
@@ -139,7 +140,10 @@ try {
       direct.notify('textDocument/didOpen', { textDocument })
       const [upstream, chert] = await Promise.all([
         direct.call('textDocument/semanticTokens/full', { textDocument: { uri } }),
-        core.call('semanticTokens', { path: opened.path, files: [opened.path] }),
+        core.call('semanticTokens', {
+          path: opened.path, files: [opened.path],
+          compilation: databaseFile ? { database: databaseFile } : undefined,
+        }),
       ])
       assert.deepEqual(chert.legend, legend, 'legend')
       assert.deepEqual(chert.data, upstream?.data ?? [], 'upstream spans and modifiers')

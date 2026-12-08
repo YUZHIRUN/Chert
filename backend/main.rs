@@ -71,6 +71,8 @@ struct Request {
     #[serde(default)]
     sites: Vec<replace::Site>,
     syntax: Option<syntax::Request>,
+    #[serde(default)]
+    compilation: definition::CompilationOptions,
 }
 
 fn default_respect_ignore_files() -> bool {
@@ -460,8 +462,16 @@ fn main() -> io::Result<()> {
                                     && (semantic || workspace.in_root(p))
                             }) =>
                 {
-                    request.files.retain(|file| file.starts_with(&root));
-                    request.documents.retain(|file, _| file.starts_with(&root));
+                    let owning_root = workspace.containing_root(path);
+                    let belongs = |file: &Path| {
+                        if let Some(owning_root) = owning_root {
+                            workspace.containing_root(file) == Some(owning_root)
+                        } else {
+                            file.starts_with(&root) && workspace.containing_root(file).is_none()
+                        }
+                    };
+                    request.files.retain(|file| belongs(file));
+                    request.documents.retain(|file, _| belongs(file));
                     for path in request.files.iter().chain(std::iter::once(&request.path)) {
                         if !request.documents.contains_key(path)
                             && let Some(bytes) = workspace.opened.get(path)

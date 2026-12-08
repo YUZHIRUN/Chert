@@ -1040,6 +1040,12 @@ footer {
   color: var(--muted);
   user-select: none;
 }
+.compilation-status {
+  max-width: min(260px, 32vw);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .spacer {
   flex: 1;
 }

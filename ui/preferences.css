@@ -75,6 +75,8 @@
   background: var(--panel);
 }
 .prefs-tabs {
+  min-height: 0;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -126,6 +128,80 @@
 .prefs-group h4 {
   margin: 0 0 12px;
   font-size: 13px;
+}
+.compile-help,
+.compile-result {
+  color: var(--muted);
+  font-size: 12px;
+}
+.compile-project-head h4 {
+  margin: 0;
+}
+.compile-project-head small,
+.compile-result code {
+  overflow-wrap: anywhere;
+}
+.compile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.compile-actions button,
+.compile-choices button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.compile-reload {
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+}
+.compile-reload:hover:not(:disabled),
+.compile-choices button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.compile-choices {
+  display: grid;
+  gap: 3px;
+  list-style: none;
+  padding: 0;
+  margin: 9px 0 0;
+}
+.compile-choices button {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  text-align: left;
+}
+.compile-choices button[aria-pressed='true'] {
+  color: var(--accent-text);
+  background: var(--selected);
+}
+.compile-choices svg {
+  flex: none;
+}
+.compile-choices span {
+  overflow-wrap: anywhere;
+}
+.compile-result {
+  margin-top: 12px;
+  border-top: 1px solid var(--fine);
+  padding-top: 8px;
+}
+.compile-result p {
+  margin: 0;
+}
+.compile-result code {
+  display: block;
+  margin-top: 2px;
+  color: var(--text);
+}
+.compile-result .compile-error {
+  color: var(--title);
+  margin-bottom: 4px;
 }
 .theme-options {
   display: grid;

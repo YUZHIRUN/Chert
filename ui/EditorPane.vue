@@ -770,33 +770,33 @@ defineExpose({
 
 <style scoped>
 .code-editor {
-  --code-canvas: #f9fbfd;
-  --code-ink: #243347;
-  --code-gutter: #5d6d80;
-  --code-line: #edf3f9;
-  --code-edge: #dbe4ee;
-  --code-selection: #dceaf7;
+  --code-canvas: #fcfcfb;
+  --code-ink: #25272b;
+  --code-gutter: #5c6572;
+  --code-line: #eef2f8;
+  --code-edge: #e1e5eb;
+  --code-selection: #dce8f5;
   --code-selection-edge: #a6c3df;
-  --syntax-key: #a11953;
-  --syntax-directive: #972d53;
-  --syntax-type: #00636e;
-  --syntax-macro: #125a8c;
-  --syntax-fn: #286337;
-  --syntax-str: #765018;
-  --syntax-num: #6036a9;
-  --syntax-comment: #536473;
+  --syntax-key: #9b135d;
+  --syntax-directive: #7c3380;
+  --syntax-type: #164eac;
+  --syntax-macro: #963801;
+  --syntax-fn: #006343;
+  --syntax-str: #4f6213;
+  --syntax-num: #6532ad;
+  --syntax-comment: #575e68;
   --syntax-doc-tag: #20643c;
-  --syntax-member: #365370;
-  --syntax-parameter: #8a451c;
-  --syntax-operator: #98274e;
-  --syntax-punctuation: #4b5b69;
+  --syntax-member: #405265;
+  --syntax-parameter: #783879;
+  --syntax-operator: #94334c;
+  --syntax-punctuation: #485260;
   --indent-guide: #d3dce7;
-  --syntax-bracket-1: #aa3263;
-  --syntax-bracket-2: #146b78;
-  --syntax-bracket-3: #78560a;
-  --syntax-bracket-4: #316740;
-  --syntax-bracket-5: #315d9a;
-  --syntax-bracket-6: #6945a3;
+  --syntax-bracket-1: #a32b6a;
+  --syntax-bracket-2: #0f687c;
+  --syntax-bracket-3: #7b5812;
+  --syntax-bracket-4: #38662b;
+  --syntax-bracket-5: #355e96;
+  --syntax-bracket-6: #674692;
   background: var(--code-canvas);
 }
 .dark-code {
@@ -839,6 +839,10 @@ defineExpose({
 }
 .code-editor :deep(.cm-editor .cm-activeLine) {
   background: var(--code-line);
+}
+/* CodeMirror draws the selection below line backgrounds. */
+.code-editor :deep(.cm-scroller:has(> .cm-selectionLayer .cm-selectionBackground) .cm-activeLine) {
+  background-color: transparent;
 }
 .code-editor :deep(.cm-editor .cm-selectionBackground) {
   background: var(--code-selection) !important;

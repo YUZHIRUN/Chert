@@ -94,6 +94,74 @@ async function editorSettings() {
   return settings
 }
 
+async function checkSelectionFill() {
+  await setText('alpha            omega\nbeta             theta\nthird')
+  const selections = group().locator('.cm-selectionBackground')
+  const measurements = []
+  const themeButton = page.getByRole('button', { name: '切换主题', exact: true })
+  const chooseTheme = async (name) => {
+    await themeButton.click()
+    await page.getByRole('menu', { name: '外观主题' }).getByText(name, { exact: true }).click()
+  }
+  async function pixelAt({ x, y }) {
+    const image = await page.screenshot({
+      clip: { x: Math.floor(x), y: Math.floor(y), width: 1, height: 1 },
+      scale: 'css',
+    })
+    return app.evaluate(({ nativeImage }, encoded) => {
+      const pixel = nativeImage.createFromBuffer(Buffer.from(encoded, 'base64')).getBitmap()
+      return [pixel[2], pixel[1], pixel[0]]
+    }, image.toString('base64'))
+  }
+  for (const theme of ['浅色', '深色']) {
+    await chooseTheme(theme)
+    const editorShell = group().locator('.code-editor')
+    const points = await editorShell.evaluate((element) => {
+      const lines = element.querySelectorAll('.cm-content .cm-line')
+      const position = (number, column) => {
+        const line = lines[number]
+        const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode()
+        const cursor = document.createRange()
+        cursor.setStart(text, column)
+        cursor.collapse(true)
+        const rect = cursor.getBoundingClientRect()
+        const row = line.getBoundingClientRect()
+        return { x: rect.left, y: row.top + row.height / 2 }
+      }
+      const rgb = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16))
+      const styles = getComputedStyle(element)
+      return {
+        start: position(0, 5), end: position(0, 15), second: position(1, 15),
+        firstSample: position(0, 9), secondSample: position(1, 9),
+        selection: rgb(styles.getPropertyValue('--code-selection').trim()),
+        activeLine: rgb(styles.getPropertyValue('--code-line').trim()),
+      }
+    })
+    await page.mouse.move(points.start.x, points.start.y)
+    await page.mouse.down()
+    try {
+      await page.mouse.move(points.end.x, points.end.y, { steps: 5 })
+      await selections.first().waitFor()
+      measurements.push([theme + '单行拖选', await pixelAt(points.firstSample), points.selection])
+      await page.mouse.move(points.second.x, points.second.y, { steps: 5 })
+      await selections.nth(1).waitFor()
+      measurements.push([theme + '跨行起点', await pixelAt(points.firstSample), points.selection])
+      measurements.push([theme + '跨行末行', await pixelAt(points.secondSample), points.selection])
+    } finally {
+      await page.mouse.up()
+    }
+    await page.keyboard.press('ArrowRight')
+    await selections.first().waitFor({ state: 'detached' })
+    measurements.push([theme + '取消选择后当前行', await pixelAt(points.secondSample), points.activeLine])
+  }
+  await chooseTheme('跟随系统')
+  const mismatches = measurements.filter(([, actual, expected]) =>
+    actual.some((channel, index) => Math.abs(channel - expected[index]) > 1),
+  )
+  assert.deepEqual(mismatches, [])
+  console.log('深浅主题的单行拖选、跨行选区颜色以及取消选择后的当前行背景通过。')
+}
+
 async function checkCommandsAndEditing() {
   await setText('first()\nsecond()\nthird()')
   await goTo(2, 1)
@@ -363,6 +431,7 @@ try {
   page.on('pageerror', (error) => errors.push(error.message))
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
   await group().locator('.tab-current').getByTitle(source, { exact: true }).waitFor()
+  await checkSelectionFill()
   await checkCommandsAndEditing()
   await checkSplitAndSettings()
   await checkNavigation()

@@ -7,12 +7,32 @@ import {
   Palette,
   TextCursorInput,
   PanelsTopLeft,
+  FileCode2,
+  FolderOpen,
+  RotateCw,
   Minus,
   Plus,
 } from '@lucide/vue'
 
 import { editorFonts, interfaceFonts, iconThemes, panelSides } from './workbenchPreferences.js'
 import PreferenceChoices from './PreferenceChoices.vue'
+import { pathKey, workspacePathLabel, workspaceRootLabels } from './workspacePaths.js'
+
+defineProps({
+  compileProjects: { type: Array, default: () => [] },
+  choosingDatabase: String,
+})
+const emit = defineEmits(['choose-database', 'set-database', 'reload-database'])
+
+function databaseChoices(project) {
+  const directories = project.known.map((path) => path.replaceAll('\\', '/').replace(/\/compile_commands\.json$/, ''))
+  const labels = workspaceRootLabels(directories)
+  return project.known.map((path, index) => {
+    const folder = directories[index]
+    const local = workspacePathLabel(folder, [project.root])
+    return { path, label: local === folder ? labels.get(folder) || folder : local }
+  })
+}
 
 const appearance = defineModel('appearance', { required: true })
 const fontSize = defineModel('fontSize', { required: true })
@@ -75,6 +95,7 @@ const opened = ref(false)
 const sections = [
   ['appearance', '外观', Palette, '主题、字体与图标'],
   ['editor', '编辑器', TextCursorInput, '文字与排版'],
+  ['cpp', 'C/C++', FileCode2, '工程与编译数据库'],
   ['layout', '工作台布局', PanelsTopLeft, '标题栏与侧栏'],
 ]
 const modes = [
@@ -291,6 +312,69 @@ defineExpose({ showModal, opened })
               </template>
             </div>
             <PreferenceChoices :rows="choiceRows.editor" />
+          </section>
+          <section
+            v-show="panel === 'cpp'"
+            id="prefs-cpp"
+            class="prefs-page"
+            role="tabpanel"
+            aria-labelledby="tab-cpp"
+          >
+            <h3>编译数据库</h3>
+            <p v-if="!compileProjects.length" class="compile-help">打开工程后，可以在这里选择它的编译数据库。</p>
+            <div
+              v-for="project in compileProjects"
+              :key="project.root"
+              class="prefs-group compile-project"
+              role="group"
+              :aria-label="project.name"
+            >
+              <div class="compile-project-head">
+                <h4>{{ project.name }}</h4>
+                <small :title="project.root">{{ project.root }}</small>
+              </div>
+              <div class="compile-actions">
+                <div class="preference-options" role="group" aria-label="编译数据库来源">
+                  <button
+                    :aria-pressed="project.selected === null"
+                    :disabled="Boolean(choosingDatabase)"
+                    @click="emit('set-database', project.root, null)"
+                  >自动查找</button>
+                  <button
+                    :disabled="Boolean(choosingDatabase)"
+                    @click="emit('choose-database', project.root)"
+                  ><FolderOpen :size="14" />选择编译数据库…</button>
+                </div>
+                <button
+                  class="compile-reload"
+                  :disabled="Boolean(choosingDatabase)"
+                  @click="emit('reload-database', project.root)"
+                ><RotateCw :size="14" />重新加载</button>
+              </div>
+              <ul v-if="project.known.length" class="compile-choices" aria-label="构建目标">
+                <li v-for="{ path, label } in databaseChoices(project)" :key="path">
+                  <button
+                    :title="path"
+                    :aria-label="path"
+                    :aria-pressed="Boolean(project.selected && pathKey(project.selected) === pathKey(path))"
+                    :disabled="Boolean(choosingDatabase)"
+                    @click="emit('set-database', project.root, path)"
+                  ><FileCode2 :size="14" /><span>{{ label }}</span></button>
+                </li>
+              </ul>
+              <div class="compile-result" aria-live="polite">
+                <p v-if="project.error" class="compile-error">{{ project.error }}</p>
+                <template v-if="project.compilation?.status === 'loaded'">
+                  <strong>clangd 已加载</strong>
+                  <code v-for="path in project.compilation.files" :key="path">{{ path }}</code>
+                </template>
+                <p v-else-if="project.compilation?.status === 'fallback'">
+                  未找到可用的编译数据库。clangd 正在使用默认编译参数。
+                </p>
+                <p v-else-if="project.compilation?.status === 'unknown'">clangd 正在运行，暂未确认数据库路径。</p>
+                <p v-else-if="!project.error">打开此工程中的 C/C++ 文件后可查看加载结果。</p>
+              </div>
+            </div>
           </section>
           <section
             v-show="panel === 'layout'"
