@@ -1,5 +1,6 @@
-import { EditorSelection, EditorState, Prec } from '@codemirror/state'
-import { EditorView, highlightWhitespace, keymap } from '@codemirror/view'
+import { countColumn, EditorSelection, EditorState, Prec } from '@codemirror/state'
+import { Decoration, EditorView, highlightWhitespace, keymap, ViewPlugin } from '@codemirror/view'
+import { getIndentUnit, syntaxTree } from '@codemirror/language'
 import {
   addCursorAbove,
   addCursorBelow,
@@ -229,9 +230,155 @@ export function applySnippet(view, tab, id) {
   return true
 }
 
+const indentSampleLimit = 400
+const indentColumnLimit = 96
+const blankLineLookaround = 64
+
+function indentation(text, tabSize) {
+  const whitespace = /^[\t ]*/.exec(text)[0]
+  return whitespace.length === text.length ? null : countColumn(whitespace, tabSize)
+}
+
+function indentationWidth(state) {
+  const { doc, tabSize } = state
+  const samples = new Uint32Array(9)
+  let previous = 0
+  for (const text of doc.iterLines(1, Math.min(doc.lines, indentSampleLimit) + 1)) {
+    const columns = indentation(text, tabSize)
+    if (columns === null) continue
+    const difference = columns - previous
+    if (difference >= 2 && difference < samples.length) samples[difference] += 1
+    previous = columns
+  }
+  let preferred = getIndentUnit(state)
+  let most = 0
+  for (let width = 2; width < samples.length; width++) {
+    if (samples[width] <= most) continue
+    most = samples[width]
+    preferred = width
+  }
+  return preferred
+}
+
+const continuationNodes = new Set([
+  'ArgumentList',
+  'ParameterList',
+  'ParenthesizedExpression',
+  'SubscriptExpression',
+  'ArgList',
+  'ParamList',
+  'ParenthesizedExpr',
+])
+const blockNodes = new Set(['CompoundStatement', 'Block', 'Body', 'FieldDeclarationList'])
+
+function continuationIndent(tree, doc, line, tabSize, width) {
+  const offset = /^[\t ]*/.exec(line.text)[0].length
+  for (let node = tree.resolveInner(line.from + offset, 1); node; node = node.parent) {
+    if (node.from >= line.from) continue
+    if (blockNodes.has(node.name)) break
+    if (continuationNodes.has(node.name)) {
+      const openingLine = doc.lineAt(node.from)
+      return (indentation(openingLine.text, tabSize) ?? 0) + width
+    }
+  }
+  return Infinity
+}
+
+function guideDecorations(view, width) {
+  const { state } = view
+  const { doc, tabSize } = state
+  const tree = syntaxTree(state)
+  const blanks = new Map()
+  const marks = new Map()
+  const decorations = []
+  let lastNumber = 0
+
+  function blankIndent(number) {
+    if (blanks.has(number)) return blanks.get(number)
+    let first = number
+    let last = number
+    let before = 0
+    let after = 0
+    for (let offset = 1; offset <= blankLineLookaround && number - offset >= 1; offset++) {
+      const previous = number - offset
+      const columns = indentation(doc.line(previous).text, tabSize)
+      if (columns !== null) {
+        before = columns
+        break
+      }
+      first = previous
+    }
+    for (let offset = 1; offset <= blankLineLookaround && number + offset <= doc.lines; offset++) {
+      const next = number + offset
+      const columns = indentation(doc.line(next).text, tabSize)
+      if (columns !== null) {
+        after = columns
+        break
+      }
+      last = next
+    }
+    // Bridge indentation shared by the enclosing lines without carrying a guide across a dedent.
+    const columns = Math.min(before, after)
+    for (let row = first; row <= last; row++) blanks.set(row, columns)
+    return columns
+  }
+
+  for (const { from, to } of view.visibleRanges) {
+    const first = Math.max(lastNumber + 1, doc.lineAt(from).number)
+    const last = doc.lineAt(Math.max(from, to - 1)).number
+    for (let number = first; number <= last; number++) {
+      const line = doc.line(number)
+      const leading = indentation(line.text, tabSize)
+      const columns = leading ?? blankIndent(number)
+      // The padding aligning a continued expression is not a stack of nested blocks.
+      const limit = leading > width ? continuationIndent(tree, doc, line, tabSize, width) : Infinity
+      const extent = Math.floor(Math.min(columns, indentColumnLimit, limit) / width) * width
+      if (extent < width) continue
+      let mark = marks.get(extent)
+      if (!mark) {
+        mark = Decoration.line({
+          class: 'cm-chert-indent',
+          attributes: {
+            style: '--chert-indent-width:' + width + 'ch;--chert-indent-end:' + extent + 'ch',
+          },
+        })
+        marks.set(extent, mark)
+      }
+      decorations.push(mark.range(line.from))
+    }
+    lastNumber = Math.max(lastNumber, last)
+  }
+  return Decoration.set(decorations)
+}
+
+const indentGuides = ViewPlugin.fromClass(
+  class {
+    constructor(view) {
+      this.width = indentationWidth(view.state)
+      this.decorations = guideDecorations(view, this.width)
+    }
+
+    update(update) {
+      const indentationChanged =
+        update.docChanged ||
+        update.startState.tabSize !== update.state.tabSize ||
+        getIndentUnit(update.startState) !== getIndentUnit(update.state)
+      if (indentationChanged) this.width = indentationWidth(update.state)
+      if (
+        indentationChanged ||
+        update.viewportChanged ||
+        syntaxTree(update.startState) !== syntaxTree(update.state)
+      )
+        this.decorations = guideDecorations(update.view, this.width)
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+)
+
 export function editingGuides(whitespace, ruler, column) {
   const at = Math.max(1, Math.min(1000, Number(column) || 80))
   return [
+    indentGuides,
     whitespace ? highlightWhitespace() : [],
     ruler
       ? EditorView.contentAttributes.of({

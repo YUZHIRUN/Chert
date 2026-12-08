@@ -2,6 +2,7 @@
 import {
   ref,
   computed,
+  provide,
   shallowReactive,
   watch,
   nextTick,
@@ -51,7 +52,9 @@ import DocumentTabs from './DocumentTabs.vue'
 import EditorGroupLayout from './EditorGroupLayout.vue'
 import ResizableSidebar from './ResizableSidebar.vue'
 import { useEditorGroups } from './editorGroups.js'
+import { useClangdTokens } from './useClangdTokens.js'
 import { workspacePathLabel, pathKey, within } from './workspacePaths.js'
+import { fileGlyphAppearance } from './fileIcons.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
 const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
@@ -142,6 +145,7 @@ const rulerColumn = ref(
 )
 const vimMode = ref(localStorage.getItem('chert.vim') === 'true')
 const showMinimap = ref(localStorage.getItem('chert.minimap') === 'true')
+const cppHighlighting = ref(localStorage.getItem('chert.cppSyntaxHighlighting') !== 'false')
 const showProjectTitle = ref(localStorage.getItem('chert.projectTitle') !== 'false')
 const showStatusBar = ref(localStorage.getItem('chert.statusBar') !== 'false')
 const editorFont = useStoredChoice('chert.editorFont', editorFonts)
@@ -157,9 +161,16 @@ const media = matchMedia('(prefers-color-scheme: dark)'),
 const dark = computed(() =>
   appearance.value === 'system' ? systemDark.value : appearance.value === 'dark',
 )
+provide(fileGlyphAppearance, { dark, palette: iconTheme })
 const active = computed(() => tabs.find((tab) => tab.id === activeId.value))
 const fileName = (path) => (path || '').split(/[\\/]/).pop() || path || ''
 const textOf = (tab) => (tab.state ? tab.state.doc.toString() : tab.text)
+const clangdTokens = useClangdTokens(
+  cppHighlighting, roots, tabs, () => editorGroups.map((group) => byId(group.activeId)),
+  (path, documents, files) => api.semanticTokens(path, documents, files),
+)
+const activeSemantic = computed(() => clangdTokens.value.get(active.value?.id))
+
 const codeLanguages = {
   c: 'c',
   h: 'cpp',
@@ -262,21 +273,81 @@ function pinTab(group, tab) {
   if (!tab) return
   layout.pin(group, tab.id)
 }
+const tabMenuRows = computed(() => {
+  const context = tabMenu.value
+  if (!context) return []
+  const { group, tab } = context
+  const entries = layout.visible(group)
+  const others = entries.filter((item) => item !== tab && !group.pinned.includes(item.id))
+  const index = entries.indexOf(tab)
+  const right = entries.slice(index + 1).filter((item) => !group.pinned.includes(item.id))
+  const saved = entries.filter((item) => !item.dirty && !group.pinned.includes(item.id))
+  const groupAction = (label, targets) => ({
+    label,
+    disabled: !targets.length || targets.some((item) => item.saving),
+    action: () => closeTabs(targets.map((item) => [group, item])),
+  })
+  return [
+    {
+      label: group.pinned.includes(tab.id) ? '取消固定标签' : '固定标签',
+      action: () => pinTab(group, tab),
+    },
+    {
+      label: '向右拆分编辑器',
+      action: () => {
+        activate(tab, group)
+        splitEditor()
+      },
+    },
+    { ...groupAction('关闭标签', [tab]), divider: true },
+    groupAction('关闭其他标签', others),
+    groupAction('关闭右侧标签', right),
+    groupAction('关闭已保存的标签', saved),
+    ...(editorGroups.length > 1 ? [groupAction('关闭本组全部标签', entries)] : []),
+    {
+      label: '关闭全部标签',
+      disabled: tabs.some((item) => item.saving),
+      action: () => closeTabs(editorGroups.flatMap((member) =>
+        layout.visible(member).map((item) => [member, item]),
+      )),
+    },
+  ]
+})
+
 function showTabMenu(event, group, tab) {
   focusGroup(group)
-  const width = 180
-  tabMenu.value = {
+  const keyboard = event.type === 'keydown'
+  const anchor = event.currentTarget.getBoundingClientRect()
+  const context = {
     group,
     tab,
-    x: Math.max(4, Math.min(event.clientX, innerWidth - width - 4)),
-    y: Math.max(4, Math.min(event.clientY, innerHeight - 134)),
+    anchor: event.currentTarget,
+    x: keyboard ? anchor.left : event.clientX,
+    y: keyboard ? anchor.bottom : event.clientY,
   }
-  nextTick(() => document.querySelector('.editor-tab-menu button')?.focus())
+  tabMenu.value = context
+  nextTick(() => {
+    const popup = document.querySelector('.editor-tab-menu')
+    if (!popup || tabMenu.value?.tab !== tab) return
+    popup.style.left = Math.max(4, Math.min(context.x, innerWidth - popup.offsetWidth - 4)) + 'px'
+    popup.style.top = Math.max(4, Math.min(context.y, innerHeight - popup.offsetHeight - 4)) + 'px'
+    popup.querySelector('button:not(:disabled)')?.focus()
+  })
 }
 function runTabMenu(action) {
-  const context = tabMenu.value
+  if (!tabMenu.value) return
   tabMenu.value = null
-  safe(() => action(context.group, context.tab))
+  safe(action)
+}
+function tabMenuKey(event) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const items = [...event.currentTarget.querySelectorAll('button:not(:disabled)')]
+  const current = items.indexOf(document.activeElement)
+  const next = { Home: 0, End: items.length - 1 }[event.key] ??
+    ((current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length)
+  event.preventDefault()
+  event.stopPropagation()
+  items[next]?.focus()
 }
 function openSwitcher(cycle = 0) {
   if (!tabs.length) return
@@ -441,32 +512,49 @@ async function removeRoot(path) {
   roots.value = await api.removeRoot(path)
   fileClipboard.value = null
 }
-async function closeTab(tab, group = focusedGroup.value, everywhere = false) {
-  if (!tab || tab.saving) return
-  const memberships = editorGroups.filter((candidate) => candidate.ids.includes(tab.id))
-  if ((everywhere || memberships.length === 1) && tab.dirty && !(await api.discard(tab.name)))
+function closeTab(tab, group = focusedGroup.value, everywhere = false) {
+  if (!tab) return
+  const groups = everywhere ? editorGroups.filter((member) => member.ids.includes(tab.id)) : [group]
+  return closeTabs(groups.map((member) => [member, tab]))
+}
+function closeGroup(group = focusedGroup.value) {
+  if (editorGroups.length < 2) return
+  return closeTabs(layout.visible(group).map((tab) => [group, tab]))
+}
+async function closeTabs(selections) {
+  const documents = new Map()
+  for (const [group, tab] of selections) {
+    if (!editorGroups.includes(group) || !group.ids.includes(tab.id)) continue
+    if (!documents.has(tab)) documents.set(tab, new Set())
+    documents.get(tab).add(group)
+  }
+  if (!documents.size || [...documents.keys()].some((tab) => tab.saving)) return
+  const lastView = (tab, removing) =>
+    !editorGroups.some((group) => !removing.has(group) && group.ids.includes(tab.id))
+  const snapshot = (tab) => tab.state?.doc ?? tab.text
+  const dirty = new Map()
+  for (const [tab, removing] of documents) {
+    if (tab.dirty && lastView(tab, removing)) dirty.set(tab, snapshot(tab))
+  }
+  if (dirty.size && !(await api.discard(dirty.size === 1 ? dirty.keys().next().value.name : undefined)))
     return
-  if (tab.saving || !editorGroups.includes(group) || (!everywhere && !group.ids.includes(tab.id)))
-    return
+  for (const [tab, removing] of documents) {
+    if (
+      tab.saving ||
+      [...removing].some((group) => !editorGroups.includes(group) || !group.ids.includes(tab.id)) ||
+      (tab.dirty && lastView(tab, removing) && dirty.get(tab) !== snapshot(tab))
+    )
+      return
+  }
+
   ++navGeneration
   pendingJump = null
   lineBar.value = false
-  for (const member of everywhere ? memberships : [group]) layout.detach(member, tab.id)
+  for (const [tab, removing] of documents) {
+    for (const group of removing) layout.detach(group, tab.id)
+  }
   layout.dropEmptyGroups()
-  await retire(tab)
-}
-async function closeGroup(group = focusedGroup.value) {
-  if (editorGroups.length < 2) return
-  const entries = layout.visible(group)
-  if (entries.some((tab) => tab.saving)) return
-  const exclusiveDirty = entries.some(
-    (tab) =>
-      tab.dirty && !editorGroups.some((other) => other !== group && other.ids.includes(tab.id)),
-  )
-  if (exclusiveDirty && !(await api.discard())) return
-  for (const tab of entries) layout.detach(group, tab.id)
-  layout.dropEmptyGroups()
-  for (const tab of entries) await retire(tab)
+  await Promise.all([...documents.keys()].map(retire))
   nextTick(() => pane.value?.focus())
 }
 async function save(asNew = false, tab = active.value) {
@@ -919,7 +1007,9 @@ function hotkey(event) {
     return
   }
   if (tabMenu.value && event.key === 'Escape') {
+    const anchor = tabMenu.value.anchor
     tabMenu.value = null
+    anchor.querySelector('button')?.focus()
     nextTick(() => pane.value?.focus())
     event.preventDefault()
     return
@@ -1010,6 +1100,7 @@ watch(showRuler, (value) => localStorage.setItem('chert.ruler', String(value)))
 watch(rulerColumn, (value) => localStorage.setItem('chert.rulerColumn', String(value)))
 watch(vimMode, (value) => localStorage.setItem('chert.vim', String(value)))
 watch(showMinimap, (value) => localStorage.setItem('chert.minimap', String(value)))
+watch(cppHighlighting, (value) => localStorage.setItem('chert.cppSyntaxHighlighting', String(value)))
 watch(showProjectTitle, (value) => localStorage.setItem('chert.projectTitle', String(value)))
 watch(showStatusBar, (value) => localStorage.setItem('chert.statusBar', String(value)))
 watch(
@@ -1303,7 +1394,6 @@ onBeforeUnmount(() => {
         <FileTree
           v-if="sidebar === 'files'"
           :roots="roots"
-          :icon-theme="iconTheme"
           @remove-root="(path) => safe(() => removeRoot(path))"
           :revision="treeRevision"
           :perform="fileOperation"
@@ -1315,7 +1405,6 @@ onBeforeUnmount(() => {
         <ProjectSearch
           v-else
           ref="searchPanel"
-          :icon-theme="iconTheme"
           v-model:mode="searchMode"
           v-model:query="activeQuery"
           v-model:include="searchOptions.include"
@@ -1391,7 +1480,6 @@ onBeforeUnmount(() => {
                 :ref="(el) => (el ? navigation.set(group.id, el) : navigation.delete(group.id))"
                 :tab="byId(group.activeId)"
                 :roots="roots"
-                :icon-theme="iconTheme"
                 @open="
                   (path) => {
                     focusGroup(group)
@@ -1451,6 +1539,8 @@ onBeforeUnmount(() => {
                   :wrap="wrapLines"
                   :show-whitespace="showWhitespace"
                   :show-minimap="showMinimap"
+                  :cpp-highlighting="cppHighlighting"
+                  :semantic="clangdTokens.get(group.activeId)"
                   :font-family="editorFont"
                   :show-ruler="showRuler"
                   :ruler-column="rulerColumn"
@@ -1551,32 +1641,26 @@ onBeforeUnmount(() => {
       <template v-if="active"
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
         ><span>{{ active.eol }}</span
-        ><span>UTF-8</span><span>{{ names[active.language] }}</span></template
+        ><span>UTF-8</span><span>{{ names[active.language] }}</span>
+        <span v-if="activeSemantic?.error" :title="activeSemantic.error">语法着色</span>
+        <span v-else-if="activeSemantic" title="clangd 语义着色已连接">语义着色</span>
+      </template
       >
     </footer>
     <div
       v-if="tabMenu"
       class="editor-tab-menu menu-list"
       role="menu"
+      aria-label="标签操作"
       :style="{ left: tabMenu.x + 'px', top: tabMenu.y + 'px' }"
+      @keydown="tabMenuKey"
     >
-      <button role="menuitem" @click="runTabMenu(pinTab)">
-        {{ tabMenu.group.pinned.includes(tabMenu.tab.id) ? '取消固定标签' : '固定标签' }}
-      </button>
-      <button
-        role="menuitem"
-        @click="
-          runTabMenu((group, tab) => {
-            activate(tab, group)
-            splitEditor()
-          })
-        "
-      >
-        向右拆分编辑器
-      </button>
-      <button role="menuitem" @click="runTabMenu((group, tab) => closeTab(tab, group))">
-        关闭标签
-      </button>
+      <template v-for="row in tabMenuRows" :key="row.label">
+        <hr v-if="row.divider" />
+        <button role="menuitem" :disabled="row.disabled" @click="runTabMenu(row.action)">
+          {{ row.label }}
+        </button>
+      </template>
     </div>
     <dialog
       ref="switcher"
@@ -1631,6 +1715,7 @@ onBeforeUnmount(() => {
       v-model:ruler-column="rulerColumn"
       v-model:vim-mode="vimMode"
       v-model:show-minimap="showMinimap"
+      v-model:cpp-highlighting="cppHighlighting"
       v-model:editor-font="editorFont"
       v-model:interface-font="interfaceFont"
       v-model:icon-theme="iconTheme"
@@ -1714,6 +1799,8 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 12;
   min-width: 176px;
+  max-height: calc(100vh - 8px);
+  overflow: auto;
 }
 .tab-switcher {
   padding: 12px;

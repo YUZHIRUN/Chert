@@ -10,6 +10,7 @@ import {
 } from '@codemirror/state'
 import {
   EditorView,
+  Decoration,
   keymap,
   lineNumbers,
   highlightActiveLine,
@@ -29,6 +30,9 @@ import {
 import { searchKeymap, openSearchPanel } from '@codemirror/search'
 import {
   syntaxHighlighting,
+  syntaxTree,
+  ensureSyntaxTree,
+  language as editorLanguage,
   HighlightStyle,
   bracketMatching,
   indentOnInput,
@@ -37,6 +41,7 @@ import {
 import { tags } from '@lezer/highlight'
 import { fileSearch, openReplacePanel } from './FileFind'
 import { javascriptDialect } from './javascriptDialect.js'
+import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
 import EditorMinimap from './EditorMinimap.vue'
 import {
   canRun,
@@ -58,14 +63,19 @@ const props = defineProps({
   vimMode: Boolean,
   showWhitespace: Boolean,
   showMinimap: Boolean,
+  cppHighlighting: Boolean,
+  semantic: Object,
   fontFamily: String,
   showRuler: Boolean,
   rulerColumn: { type: Number, default: 80 },
 })
 const emit = defineEmits(['position', 'changed', 'view-change', 'error', 'vim-status', 'vim-save'])
 const host = ref(null)
-const minimapDoc = shallowRef(null)
+const minimapSyntax = shallowRef(null)
+const minimapCppSyntax = shallowRef(null)
 const minimapRange = ref([1, 1])
+const minimapParseLimit = 320_000
+let minimapIdle = 0
 const language = new Compartment(),
   appearance = new Compartment(),
   display = new Compartment(),
@@ -213,16 +223,21 @@ function javascriptLanguage(tab) {
     module.javascript(javascriptDialect(tab.language, tab.path)),
   )
 }
+function isCpp(languageName) {
+  return languageName === 'c' || languageName === 'cpp'
+}
 function languageKey(tab) {
+  if (isCpp(tab.language) && props.cppHighlighting) return tab.language + ':tree-sitter'
   if (tab.language === 'text') return 'text:' + (tab.path || tab.name)
   if (tab.language === 'javascript' || tab.language === 'typescript') {
     return tab.language + (javascriptDialect(tab.language, tab.path).jsx ? ':jsx' : '')
   }
   return tab.language
 }
+const loadCpp = () => import('@codemirror/lang-cpp').then(({ cpp }) => cpp())
 const langs = {
-  c: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
-  cpp: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
+  c: loadCpp,
+  cpp: loadCpp,
   rust: () => import('@codemirror/lang-rust').then((m) => m.rust()),
   json: () => import('@codemirror/lang-json').then((m) => m.json()),
   javascript: javascriptLanguage,
@@ -244,6 +259,44 @@ const ink = HighlightStyle.define([
   { tag: [tags.number, tags.bool, tags.atom], color: 'var(--syntax-num)' },
   { tag: [tags.comment, tags.meta], color: 'var(--muted)' },
   { tag: tags.heading, color: 'var(--primary)', fontWeight: 'bold' },
+])
+const darkInk = HighlightStyle.define([
+  {
+    tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword],
+    color: 'var(--syntax-key)',
+    fontWeight: '600',
+  },
+  { tag: tags.modifier, color: 'var(--syntax-key)', fontWeight: '600', fontStyle: 'italic' },
+  {
+    tag: [tags.typeName, tags.className, tags.namespace, tags.tagName],
+    color: 'var(--syntax-type)',
+  },
+  { tag: [tags.propertyName, tags.attributeName, tags.labelName], color: 'var(--syntax-member)' },
+  { tag: tags.processingInstruction, color: 'var(--syntax-directive)' },
+  {
+    tag: [
+      tags.function(tags.variableName),
+      tags.function(tags.propertyName),
+      tags.function(tags.definition(tags.variableName)),
+      tags.macroName,
+    ],
+    color: 'var(--syntax-fn)',
+  },
+  {
+    tag: [tags.string, tags.character, tags.regexp, tags.attributeValue, tags.escape],
+    color: 'var(--syntax-str)',
+  },
+  {
+    tag: [tags.number, tags.bool, tags.atom, tags.null, tags.constant(tags.variableName)],
+    color: 'var(--syntax-num)',
+  },
+  { tag: tags.meta, color: 'var(--syntax-comment)' },
+  { tag: tags.comment, color: 'var(--syntax-comment)', fontStyle: 'italic' },
+  { tag: tags.operator, color: 'var(--syntax-operator)' },
+  { tag: [tags.punctuation, tags.separator, tags.bracket], color: 'var(--syntax-punctuation)' },
+  { tag: tags.heading, color: 'var(--syntax-type)', fontWeight: '650' },
+  { tag: [tags.link, tags.url], color: 'var(--syntax-type)' },
+  { tag: tags.monospace, color: 'var(--syntax-str)' },
 ])
 const phrases = {
   Find: '查找',
@@ -276,7 +329,10 @@ function foldMarker(expanded) {
 const foldControls = foldGutter({ markerDOM: foldMarker })
 
 function theme() {
-  return EditorView.theme({}, { dark: props.dark })
+  return [
+    EditorView.theme({}, { dark: props.dark }),
+    isCpp(current?.language) ? [] : syntaxHighlighting(props.dark ? darkInk : ink),
+  ]
 }
 function editorDisplay() {
   return [
@@ -285,10 +341,51 @@ function editorDisplay() {
     editingGuides(props.showWhitespace, props.showRuler, props.rulerColumn),
   ]
 }
+function cancelMinimapParse() {
+  cancelIdleCallback(minimapIdle)
+  minimapIdle = 0
+}
+function updateMinimapSyntax() {
+  if (!view || !props.showMinimap) return
+  const { state } = view
+  const { doc, tabSize } = state
+  const activeLanguage = state.facet(editorLanguage)
+  const currentTree = syntaxTree(state)
+  const previous = minimapSyntax.value
+  const cpp = isCpp(current?.language)
+  const sameSource =
+    previous?.doc === doc &&
+    previous.activeLanguage === activeLanguage &&
+    previous.cpp === cpp
+  if (!sameSource) cancelMinimapParse()
+  const tree = sameSource && previous.tree.length > currentTree.length ? previous.tree : currentTree
+  const target = Math.min(doc.length, minimapParseLimit)
+  if (!sameSource || tree !== previous.tree || tabSize !== previous.tabSize)
+    minimapSyntax.value = { doc, tabSize, activeLanguage, tree, target, cpp }
+
+  if (!activeLanguage || tree.length >= target || minimapIdle || cpp) return
+
+  // Advance CodeMirror's own parse in short idle slices when the minimap needs
+  // lines beyond the editor viewport. Very large files keep a plain overview there.
+  function advance() {
+    minimapIdle = 0
+    const liveState = view?.state
+    if (!liveState || liveState.doc !== doc || liveState.facet(editorLanguage) !== activeLanguage)
+      return
+    const parsed = ensureSyntaxTree(liveState, target, 5)
+    if (parsed) {
+      const snapshot = minimapSyntax.value
+      if (parsed.length >= snapshot.tree.length && parsed !== snapshot.tree)
+        minimapSyntax.value = { ...snapshot, tree: parsed }
+    } else {
+      minimapIdle = requestIdleCallback(advance)
+    }
+  }
+  minimapIdle = requestIdleCallback(advance)
+}
 function updateMinimap() {
   if (!view || !props.showMinimap) return
   const { doc } = view.state
-  minimapDoc.value = doc
   const top = view.scrollDOM.scrollTop
   const from = doc.lineAt(view.lineBlockAtHeight(top).from).number
   const to = doc.lineAt(view.lineBlockAtHeight(top + view.scrollDOM.clientHeight).from).number
@@ -298,7 +395,9 @@ function updateMinimap() {
 function revealFromMinimap(line) {
   if (!view) return
   const { doc } = view.state
-  view.dispatch({ effects: EditorView.scrollIntoView(doc.line(Math.min(doc.lines, line)).from, { y: 'center' }) })
+  view.dispatch({
+    effects: EditorView.scrollIntoView(doc.line(Math.min(doc.lines, line)).from, { y: 'center' }),
+  })
 }
 function rememberScroll() {
   updateMinimap()
@@ -365,6 +464,7 @@ function show(tab) {
   if (current && current !== tab) rememberScroll()
   if (slot) slot.apply = null
   current = tab
+  minimapCppSyntax.value = null
   let cached = tab.editors.get(props.group.id)
   if (!cached || cached.owner !== owner || cached.revision !== tab.fileRevision) {
     const doc = tab.state?.doc ?? Text.of(tab.text.split('\n'))
@@ -377,8 +477,16 @@ function show(tab) {
         display.of(editorDisplay()),
         EditorView.updateListener.of((update) => {
           if (update.viewportChanged || update.geometryChanged || update.docChanged) updateMinimap()
+          if (
+            update.docChanged ||
+            syntaxTree(update.startState) !== syntaxTree(update.state) ||
+            update.startState.facet(editorLanguage) !== update.state.facet(editorLanguage)
+          )
+            applySemanticMarks()
+  updateMinimapSyntax()
         }),
         foldControls,
+        semanticMarks,
         fileSearch,
         historyEvents,
         vimBindings.of(props.vimMode && vimExtension ? vimExtension : noVim),
@@ -391,7 +499,6 @@ function show(tab) {
         highlightActiveLineGutter(),
         bracketMatching(),
         indentOnInput(),
-        syntaxHighlighting(ink),
         language.of([]),
         appearance.of(theme()),
         EditorState.readOnly.of(tab.readOnly),
@@ -430,6 +537,7 @@ function show(tab) {
   const memo = props.group.views[tab.id] || {}
   restoringScroll = true
   view.setState(slot.state)
+  updateMinimapSyntax()
   updateMinimap()
   view.dispatch({
     effects: [appearance.reconfigure(theme()), display.reconfigure(editorDisplay())],
@@ -466,10 +574,49 @@ function loadLanguage() {
   const name = tab.language
   const entry = slot
   const loader = langs[name]
-  const apply = (extension) => {
-    if (current !== tab || slot !== entry || languageKey(tab) !== key) return
-    view.dispatch({ effects: language.reconfigure([extension, commentFallback(tab)]) })
-    entry.language = key
+  const isCurrent = () => view && current === tab && slot === entry && languageKey(tab) === key
+  const configure = (extension) => {
+    view.dispatch({
+      effects: [
+        language.reconfigure([extension, commentFallback(tab)]),
+        appearance.reconfigure(theme()),
+      ],
+    })
+    updateMinimapSyntax()
+  }
+  const apply = async (extension) => {
+    if (!isCurrent()) return
+    configure(extension)
+    if (!props.cppHighlighting || !isCpp(name)) {
+      entry.language = key
+      return
+    }
+    const fallback = (error) => {
+      if (!isCurrent()) return
+      minimapCppSyntax.value = null
+      configure(extension)
+      entry.language = key
+      emit('error', '基础语法着色暂不可用。' + error.message)
+    }
+    try {
+      const { cppTreeSitter } = await import('./cppTreeSitter.js')
+      if (!isCurrent()) return
+      configure([
+        extension,
+        cppTreeSitter(
+          name,
+          (doc) =>
+            props.showMinimap ? doc.lineAt(Math.min(doc.length, minimapParseLimit)).number : 0,
+          (snapshot) => {
+            minimapCppSyntax.value = snapshot
+          },
+          fallback,
+        ),
+      ])
+      entry.language = key
+    } catch (error) {
+      fallback(error)
+    }
   }
   if (loader)
     loader(tab)
@@ -540,7 +687,18 @@ watch(
   (tab) => show(tab),
   { flush: 'post' },
 )
-watch([() => props.tab?.language, () => props.tab?.path], loadLanguage)
+function applySemanticMarks() {
+  if (!view || !current) return
+  const packet = props.semantic
+  const marks =
+    props.cppHighlighting && packet?.doc === view.state.doc
+      ? packet.ranges ?? Decoration.none
+      : Decoration.none
+  if (view.state.field(semanticMarks) !== marks)
+    view.dispatch({ effects: showSemanticMarks.of(marks) })
+}
+watch([() => props.semantic, () => props.cppHighlighting], applySemanticMarks, { flush: 'post' })
+watch([() => props.tab?.language, () => props.tab?.path, () => props.cppHighlighting], loadLanguage)
 watch(
   () => [
     props.dark,
@@ -551,16 +709,35 @@ watch(
     props.rulerColumn,
   ],
   () => {
-    if (view)
-      view.dispatch({
-        effects: [appearance.reconfigure(theme()), display.reconfigure(editorDisplay())],
-      })
+    if (!view) return
+    view.dispatch({
+      effects: [appearance.reconfigure(theme()), display.reconfigure(editorDisplay())],
+    })
+    updateMinimapSyntax()
   },
 )
 watch(() => props.vimMode, syncVim)
-watch(() => props.showMinimap, updateMinimap, { flush: 'post' })
-watch(() => props.fontFamily, () => view?.requestMeasure(), { flush: 'post' })
+watch(
+  () => props.showMinimap,
+  (visible) => {
+    if (visible) {
+      updateMinimapSyntax()
+      updateMinimap()
+      if (props.cppHighlighting && isCpp(current?.language)) view?.dispatch({})
+    } else {
+      cancelMinimapParse()
+      minimapSyntax.value = null
+    }
+  },
+  { flush: 'post' },
+)
+watch(
+  () => props.fontFamily,
+  () => view?.requestMeasure(),
+  { flush: 'post' },
+)
 onBeforeUnmount(() => {
+  cancelMinimapParse()
   rememberScroll()
   if (slot) slot.apply = null
   current = null
@@ -586,12 +763,20 @@ defineExpose({
 })
 </script>
 <template>
-  <div class="code-editor">
-    <div :id="'code-host-' + group.id" ref="host" class="code-host" :data-vim-mode="vimState || undefined" />
+  <div class="code-editor" :class="{ 'dark-code': dark }">
+    <div
+      :id="'code-host-' + group.id"
+      ref="host"
+      class="code-host"
+      :data-vim-mode="vimState || undefined"
+    />
     <EditorMinimap
       v-if="showMinimap"
       :controls="'code-host-' + group.id"
-      :doc="minimapDoc"
+      :syntax="minimapSyntax"
+      :cpp-syntax="cppHighlighting ? minimapCppSyntax : undefined"
+      :semantic="cppHighlighting ? semantic : undefined"
+      :highlighter="dark ? darkInk : ink"
       :range="minimapRange"
       :dark="dark"
       @reveal="revealFromMinimap"
@@ -600,6 +785,157 @@ defineExpose({
 </template>
 
 <style scoped>
+.code-editor {
+  --syntax-directive: var(--syntax-key);
+  --syntax-macro: var(--syntax-type);
+  --syntax-parameter: #92530e;
+  --syntax-comment: var(--muted);
+  --syntax-doc-tag: var(--syntax-type);
+  --syntax-member: var(--text);
+  --syntax-operator: var(--syntax-key);
+  --indent-guide: #d4dbe4;
+}
+.dark-code {
+  --code-canvas: #1c2127;
+  --code-ink: #dce4ec;
+  --code-line: #272f38;
+  --code-edge: #303a46;
+  --code-selection: #354856;
+  --syntax-key: #ff6e97;
+  --syntax-directive: #ff759b;
+  --syntax-type: #63e2eb;
+  --syntax-macro: #58dbf7;
+  --syntax-fn: #93e690;
+  --syntax-str: #d6c99e;
+  --syntax-num: #c39bff;
+  --syntax-comment: #8d99a5;
+  --syntax-doc-tag: #a1ad98;
+  --syntax-member: #a9c2ce;
+  --syntax-parameter: #d9a990;
+  --syntax-operator: #ff87a5;
+  --syntax-punctuation: #bac4cf;
+  --indent-guide: #39434e;
+  --syntax-bracket-1: #dc9aaf;
+  --syntax-bracket-2: #86c5d8;
+  --syntax-bracket-3: #c9b884;
+  --syntax-bracket-4: #8fc6a0;
+  --syntax-bracket-5: #99b8e5;
+  --syntax-bracket-6: #b9a6e0;
+  background: var(--code-canvas);
+}
+.dark-code :deep(.cm-editor) {
+  color: var(--code-ink);
+}
+.dark-code :deep(.cm-editor .cm-lineNumbers .cm-gutterElement) {
+  color: #8492a0;
+}
+.dark-code :deep(.cm-editor .cm-lineNumbers .cm-activeLineGutter) {
+  color: var(--code-ink);
+}
+.dark-code :deep(.cm-editor .cm-activeLine) {
+  background: var(--code-line);
+}
+.dark-code :deep(.cm-editor .cm-selectionBackground) {
+  background: var(--code-selection) !important;
+  box-shadow: inset 0 -1px #526777;
+}
+.code-editor :deep(.cpp-ink-key),
+.code-editor :deep(.cpp-ink-modifier) {
+  color: var(--syntax-key);
+  font-weight: 600;
+}
+.code-editor :deep(.cpp-ink-modifier) {
+  font-style: italic;
+}
+.code-editor :deep(.cpp-ink-parameter) {
+  color: var(--syntax-parameter);
+  font-style: italic;
+}
+.code-editor :deep(.cpp-ink-member) {
+  color: var(--syntax-member);
+}
+.code-editor :deep(.cpp-ink-macro) {
+  color: var(--syntax-macro);
+}
+.code-editor :deep(.cpp-ink-type) {
+  color: var(--syntax-type);
+}
+.code-editor :deep(.cpp-ink-call) {
+  color: var(--syntax-fn);
+}
+.code-editor :deep(.cpp-ink-directive) {
+  color: var(--syntax-directive);
+}
+.code-editor :deep(.cpp-ink-operator) {
+  color: var(--syntax-operator);
+}
+.code-editor :deep(.cpp-ink-number) {
+  color: var(--syntax-num);
+}
+.code-editor :deep(.cpp-ink-punctuation) {
+  color: var(--syntax-punctuation, var(--text));
+}
+.dark-code :deep(.cpp-ink-bracket-1) {
+  color: var(--syntax-bracket-1);
+}
+.dark-code :deep(.cpp-ink-bracket-2) {
+  color: var(--syntax-bracket-2);
+}
+.dark-code :deep(.cpp-ink-bracket-3) {
+  color: var(--syntax-bracket-3);
+}
+.dark-code :deep(.cpp-ink-bracket-4) {
+  color: var(--syntax-bracket-4);
+}
+.dark-code :deep(.cpp-ink-bracket-5) {
+  color: var(--syntax-bracket-5);
+}
+.dark-code :deep(.cpp-ink-bracket-6) {
+  color: var(--syntax-bracket-6);
+}
+.code-editor :deep(.cpp-ink-string) {
+  color: var(--syntax-str);
+}
+.code-editor :deep(.cpp-ink-comment),
+.code-editor :deep(.cpp-ink-doc-tag) {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+.code-editor :deep(.cpp-ink-doc-tag) {
+  color: var(--syntax-doc-tag);
+}
+.code-editor :deep(.cpp-ink-text) {
+  color: var(--code-ink, var(--text));
+}
+.code-editor :deep(.cpp-semantic-token .cpp-syntax-token) {
+  color: inherit;
+  font-style: inherit;
+  font-weight: inherit;
+}
+.dark-code :deep(.editor-minimap) {
+  background: var(--code-canvas);
+  border-inline-start-color: var(--code-edge);
+}
+.code-host :deep(.cm-chert-indent) {
+  position: relative;
+}
+.code-host :deep(.cm-chert-indent::before) {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 8px;
+  inline-size: var(--chert-indent-end);
+  background: repeating-linear-gradient(
+    to right,
+    var(--indent-guide) 0 1px,
+    transparent 1px var(--chert-indent-width)
+  );
+  pointer-events: none;
+}
+.code-host :deep(.cm-lineWrapping .cm-chert-indent::before) {
+  inset-block-end: auto;
+  block-size: var(--code-line-height);
+}
 .code-host :deep(.cm-content.cm-chert-ruler) {
   background-image: linear-gradient(var(--line), var(--line));
   background-repeat: no-repeat;

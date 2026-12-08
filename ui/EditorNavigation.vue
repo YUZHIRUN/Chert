@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
-import { fileIcon, fileKind } from './fileIcons.js'
+import FileGlyph from './FileGlyph.vue'
 import {
   Braces,
   ChevronLeft,
@@ -19,7 +19,6 @@ import { owningRoot, pathKey, workspacePathLabel, workspaceRootLabels } from './
 const props = defineProps({
   tab: { type: Object, required: true },
   roots: { type: Array, required: true },
-  iconTheme: String,
 })
 const emit = defineEmits(['open', 'jump'])
 const dialog = ref(null)
@@ -276,7 +275,7 @@ defineExpose({ showOutline })
           aria-haspopup="dialog"
           @click="showDirectory(crumb, $event)"
         >
-          <FolderOpen v-if="index === 0" :size="13" aria-hidden="true" /><span>{{
+          <FileGlyph v-if="index === 0" folder open project :size="13" /><span>{{
             crumb.label
           }}</span>
         </button>
@@ -295,7 +294,7 @@ defineExpose({ showOutline })
       aria-haspopup="dialog"
       @click="showOutline"
     >
-      <component :is="fileIcon(tab.name, iconTheme)" class="file-kind-icon" :data-kind="fileKind(tab.name)" :size="13" aria-hidden="true" /><span>{{ tab.name }}</span
+      <FileGlyph :name="tab.name" :size="13" /><span>{{ tab.name }}</span
       ><ListTree :size="13" aria-hidden="true" />
     </button>
     <slot name="actions" />
@@ -373,18 +372,16 @@ defineExpose({ showOutline })
           :style="{ '--depth': Math.min(item.depth || 0, 4) }"
           @click="select(item)"
         >
+          <FileGlyph
+            v-if="mode === 'directory'"
+            :name="item.name"
+            :folder="item.directory"
+            :fallback="item.directory ? Folder : FileText"
+            :size="14"
+          />
           <component
-            :is="
-              mode === 'directory'
-                ? item.directory
-                  ? Folder
-                  : FileText
-                : item.kind === '标题'
-                  ? Hash
-                  : item.kind === '键'
-                    ? Braces
-                    : Code2
-            "
+            v-else
+            :is="item.kind === '标题' ? Hash : item.kind === '键' ? Braces : Code2"
             :size="14"
           />
           <span class="navigation-name">{{ item.name }}</span>
@@ -439,7 +436,7 @@ defineExpose({ showOutline })
   gap: 1px;
   flex: none;
 }
-.crumb-segment > svg {
+.crumb-segment > svg:not([data-tone]) {
   opacity: 0.65;
 }
 .editor-navigation button {

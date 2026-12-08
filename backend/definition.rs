@@ -12,7 +12,7 @@ use url::Url;
 pub struct Service(Option<Client>);
 
 impl Service {
-    pub fn lookup(&mut self, root: PathBuf, request: Request) -> Result<Value> {
+    pub fn request(&mut self, root: PathBuf, request: Request) -> Result<Value> {
         if self.0.as_ref().is_none_or(|client| client.root != root) {
             self.0 = Some(Client::start(root)?);
         }
@@ -20,11 +20,34 @@ impl Service {
             .0
             .as_mut()
             .ok_or("语言服务尚未启动。")?
-            .definition(request);
+            .request(request);
         if result.is_err() {
             self.0 = None;
         }
         result
+    }
+
+    pub fn close(&mut self, path: &Path) -> Result<()> {
+        if let Some(client) = &mut self.0
+            && client.documents.contains_key(path)
+        {
+            client.close(path)?;
+        }
+        Ok(())
+    }
+
+    pub fn saved(&mut self, path: PathBuf, text: String) -> Result<()> {
+        if let Some(client) = &mut self.0
+            && client.documents.contains_key(&path)
+        {
+            let file_uri = uri(&path)?;
+            client.update_document(path, text)?;
+            client.notify(
+                "textDocument/didSave",
+                json!({"textDocument":{"uri":file_uri}}),
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -35,12 +58,25 @@ struct Client {
     root: PathBuf,
     documents: HashMap<PathBuf, String>,
     serial: u64,
+    document_version: u64,
+    semantic_legend: Option<Value>,
 }
 
 fn uri(path: &Path) -> Result<String> {
     Url::from_file_path(path)
         .map(String::from)
         .map_err(|_| "无法解析文件位置。".into())
+}
+
+pub fn supports(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh"
+            )
+        })
 }
 
 fn read_message(reader: &mut impl BufRead) -> Result<Value> {
@@ -75,6 +111,12 @@ impl Client {
         command
             .current_dir(&root)
             .args(["--background-index", "--log=error"]);
+        if let Some(database) = std::env::var_os("CHERT_CLANGD_COMPILE_COMMANDS") {
+            let database = PathBuf::from(database);
+            if database.is_absolute() && database.is_dir() {
+                command.arg(format!("--compile-commands-dir={}", database.display()));
+            }
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -106,12 +148,52 @@ impl Client {
             root,
             documents: HashMap::new(),
             serial: 0,
+            document_version: 0,
+            semantic_legend: None,
         };
-        client.call(
+        let initialized = client.call(
             "initialize",
-            json!({"processId":std::process::id(),"rootUri":root_uri,
-            "capabilities":{"general":{"positionEncodings":["utf-16"]}}}),
+            json!({
+                "processId": std::process::id(),
+                "rootUri": root_uri,
+                "capabilities": {
+                    "general": {"positionEncodings": ["utf-16"]},
+                    "textDocument": {"semanticTokens": {
+                        "requests": {"full": true},
+                        "tokenTypes": [
+                            "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+                            "parameter", "variable", "property", "enumMember", "event", "function",
+                            "method", "macro", "keyword", "modifier", "comment", "string", "number",
+                            "regexp", "operator", "decorator"
+                        ],
+                        "tokenModifiers": [
+                            "declaration", "definition", "readonly", "static", "deprecated", "abstract",
+                            "async", "modification", "documentation", "defaultLibrary"
+                        ],
+                        "formats": ["relative"],
+                        "multilineTokenSupport": false,
+                        "overlappingTokenSupport": false,
+                        "augmentsSyntaxTokens": true
+                    }}
+                }
+            }),
         )?;
+        let encoding = initialized
+            .pointer("/capabilities/positionEncoding")
+            .or_else(|| initialized.get("offsetEncoding"))
+            .and_then(Value::as_str);
+        if encoding.is_some_and(|encoding| encoding != "utf-16") {
+            return Err("clangd 返回了不支持的位置编码。".into());
+        }
+        let provider = initialized.pointer("/capabilities/semanticTokensProvider");
+        if provider
+            .and_then(|provider| provider.get("full"))
+            .is_some_and(|full| full != false)
+        {
+            client.semantic_legend = provider
+                .and_then(|provider| provider.get("legend"))
+                .cloned();
+        }
         client.notify("initialized", json!({}))?;
         Ok(client)
     }
@@ -149,37 +231,87 @@ impl Client {
         }
     }
 
-    fn definition(&mut self, request: Request) -> Result<Value> {
+    fn close(&mut self, path: &Path) -> Result<()> {
+        self.notify(
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":uri(path)?}}),
+        )?;
+        self.documents.remove(path);
+        Ok(())
+    }
+
+    fn synchronize(&mut self, documents: HashMap<PathBuf, String>, target: &Path) -> Result<()> {
         let closed: Vec<_> = self
             .documents
             .keys()
-            .filter(|path| !request.documents.contains_key(*path))
+            .filter(|path| !documents.contains_key(*path))
             .cloned()
             .collect();
         for path in closed {
-            self.notify(
-                "textDocument/didClose",
-                json!({"textDocument":{"uri":uri(&path)?}}),
+            self.close(&path)?;
+        }
+        let mut documents: Vec<_> = documents.into_iter().collect();
+        documents
+            .sort_by(|(left, _), (right, _)| (left == target, left).cmp(&(right == target, right)));
+        for (path, text) in documents {
+            self.update_document(path, text)?;
+        }
+        Ok(())
+    }
+
+    fn update_document(&mut self, path: PathBuf, text: String) -> Result<()> {
+        let previous = self.documents.get(&path);
+        if previous == Some(&text) {
+            return Ok(());
+        }
+        let file_uri = uri(&path)?;
+        self.document_version += 1;
+        let version = self.document_version;
+        if previous.is_some() {
+            self.notify("textDocument/didChange",
+                json!({"textDocument":{"uri":file_uri,"version":version},"contentChanges":[{"text":text}]}))?;
+        } else {
+            let language = if path.extension().is_some_and(|s| s == "c") {
+                "c"
+            } else {
+                "cpp"
+            };
+            self.notify("textDocument/didOpen",
+                json!({"textDocument":{"uri":file_uri,"languageId":language,"version":version,"text":text}}))?;
+        }
+        self.documents.insert(path, text);
+        Ok(())
+    }
+
+    fn request(&mut self, request: Request) -> Result<Value> {
+        self.synchronize(request.documents, &request.path)?;
+        if request.method == "semanticTokens" {
+            let legend = self
+                .semantic_legend
+                .clone()
+                .ok_or("此版本的 clangd 不支持完整语义标记。")?;
+            let tokens = self.call(
+                "textDocument/semanticTokens/full",
+                json!({"textDocument":{"uri":uri(&request.path)?}}),
             )?;
-            self.documents.remove(&path);
+            let data = if tokens.is_null() {
+                json!([])
+            } else {
+                tokens
+                    .get("data")
+                    .cloned()
+                    .ok_or("clangd 返回了无效的语义标记。")?
+            };
+            return Ok(json!({"legend":legend,"data":data}));
         }
-        for (path, text) in request.documents {
-            let file_uri = uri(&path)?;
-            let version = self.serial + 1;
-            match self.documents.get(&path) {
-                Some(old) if old == &text => continue,
-                Some(_) => self.notify("textDocument/didChange",json!({"textDocument":{"uri":file_uri,"version":version},"contentChanges":[{"text":text}]}))?,
-                None => {
-                    let language = if path.extension().is_some_and(|s| s == "c") {"c"} else {"cpp"};
-                    self.notify("textDocument/didOpen",json!({"textDocument":{"uri":file_uri,"languageId":language,"version":version,"text":text}}))?;
-                }
-            }
-            self.documents.insert(path, text);
-        }
+        self.definition(&request.path, request.line, request.column)
+    }
+
+    fn definition(&mut self, path: &Path, line: usize, column: usize) -> Result<Value> {
         let found = self.call(
             "textDocument/definition",
-            json!({"textDocument":{"uri":uri(&request.path)?},
-            "position":{"line":request.line,"character":request.column}}),
+            json!({"textDocument":{"uri":uri(path)?},
+            "position":{"line":line,"character":column}}),
         )?;
         let Some(location) = found
             .as_array()

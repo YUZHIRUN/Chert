@@ -35,13 +35,12 @@ import {
   X,
 } from '@lucide/vue'
 import ReplacePreview from './ReplacePreview.vue'
-import { fileIcon, fileKind } from './fileIcons.js'
+import FileGlyph from './FileGlyph.vue'
 import { workspacePathLabel } from './workspacePaths.js'
 import { searchResultTree, visibleSearchLeaves, searchPageRows } from './searchResultTree.js'
 
 const props = defineProps({
   roots: { type: Array, required: true },
-  iconTheme: String,
   documents: { type: Array, required: true },
   prepareReplacement: { type: Function, required: true },
   applyReplacement: { type: Function, required: true },
@@ -645,8 +644,10 @@ defineExpose({ focus, openReplace, activate, start })
             @click="toggleDirectory(row)"
           >
             <component :is="directoryOpen(row) ? ChevronDown : ChevronRight" :size="12" />
-            <component
-              :is="directoryOpen(row) ? FolderOpen : FolderClosed"
+            <FileGlyph
+              folder
+              :open="directoryOpen(row)"
+              :fallback="directoryOpen(row) ? FolderOpen : FolderClosed"
               class="folder-glyph"
               :size="15"
             />
@@ -661,12 +662,7 @@ defineExpose({ focus, openReplace, activate, start })
             :title="row.path"
             @click="emit('open-file', row.path)"
           >
-            <component
-              :is="fileIcon(row.name, iconTheme)"
-              class="file-glyph file-kind-icon"
-              :data-kind="fileKind(row.name)"
-              :size="15"
-            /><span
+            <FileGlyph :name="row.name" class="file-glyph" :size="15" /><span
               >{{ row.name
               }}<small v-if="!treeMode">{{ workspacePathLabel(row.path, roots) }}</small></span
             >
@@ -684,12 +680,7 @@ defineExpose({ focus, openReplace, activate, start })
                 @click="expanded.set(row.path, !isExpanded(row.path))"
               >
                 <component :is="isExpanded(row.path) ? ChevronDown : ChevronRight" :size="12" />
-                <component
-                  :is="fileIcon(row.name, iconTheme)"
-                  class="file-glyph file-kind-icon"
-                  :data-kind="fileKind(row.name)"
-                  :size="15"
-                />
+                <FileGlyph :name="row.name" class="file-glyph" :size="15" />
                 <span class="file-name">{{ row.name }}</span>
                 <span v-if="!treeMode" class="directory">{{ row.parentLabel }}</span>
                 <small>{{ groups.get(row.path).length }}</small>

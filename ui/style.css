@@ -5,6 +5,34 @@
   font-style: normal;
   font-display: swap;
 }
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-Italic.woff2') format('woff2');
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-SemiBold.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/fonts/JetBrainsMono-SemiBoldItalic.woff2') format('woff2');
+  font-weight: 600;
+  font-style: italic;
+  font-display: swap;
+}
 * {
   box-sizing: border-box;
 }
@@ -41,7 +69,7 @@
   --syntax-str: #316433;
   --syntax-num: #88500e;
   --interface-font: Inter, 'Noto Sans SC', 'Microsoft YaHei UI', system-ui, sans-serif;
-  --editor-font: 'JetBrains Mono', Consolas, 'Noto Sans Mono', monospace;
+  --editor-font: 'JetBrains Mono', Consolas, 'Noto Sans Mono', 'Microsoft YaHei UI', monospace;
   font: 13px/1.45 var(--interface-font);
 }
 :root[data-theme='dark'] {
@@ -647,6 +675,7 @@ main {
 }
 .cm-editor .cm-scroller {
   font-family: var(--editor-font);
+  font-variant-ligatures: none;
   --code-line-height: calc(var(--code-size) * 1.52);
   line-height: var(--code-line-height);
 }
@@ -654,9 +683,9 @@ main {
   outline: none;
 }
 .cm-editor .cm-gutters {
-  background: var(--surface);
+  background: var(--code-canvas, var(--canvas));
   color: var(--muted);
-  border-right: 1px solid var(--fine);
+  border-right: 0;
 }
 .cm-editor .cm-lineNumbers .cm-gutterElement {
   min-width: calc(var(--code-size) * 1.8 + 17px);

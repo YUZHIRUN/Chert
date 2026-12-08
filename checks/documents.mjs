@@ -55,10 +55,79 @@ await Promise.all([
   writeFile(gamma, 'gamma needle\n'),
   writeFile(
     longFile,
-    Array.from({ length: 4000 }, (_, index) => 'const signal' + index + ' = ' + index).join('\n'),
+    Array.from({ length: 4000 }, (_, index) =>
+      index < 3900
+        ? `const signal${index} = ${index} + ${index};`
+        : `const signal${index} = "地图末尾的字符串";`,
+    ).join('\n'),
   ),
 ])
-const env = { ...process.env }
+await writeFile(
+  join(root, '着色.cpp'),
+  [
+    '#define VALUE_MASK 0xFFFFu',
+    '#define TRACE(value) \\',
+    '  debug("quoted \\"text\\"", value, 0xffULL) /* 123 */',
+    '#define RAW_FLAG R"raw(#if FAKE_FLAG == 9)raw"',
+    '#if ((FEATURE_SWITCH == STD_ON) && (FLAG < 0u))',
+    'static VAR(uint8, DEMO_MEM) CurrentSample = FALSE;',
+    'static VAR(uint32, DEMO_MEM) NextSample = TRUE;',
+    '#endif',
+    'unsigned sample(unsigned source) {',
+    '  int table[2] = {0xF1u, 0XBBULL};',
+    '  return outer((table[source] + (1.25e-1f > 0.0f)), \'[\', "not (a pair)");',
+    '}',
+  ].join('\n') + '\n',
+)
+await writeFile(
+  join(root, '着色.c'),
+  [
+    '#define TRACE_MASK 0xF1u',
+    'static int LifecycleFault(int Reason, const char *Item)',
+    '{',
+    '    if (Reason == 0u)',
+    '    {',
+    '\t\tReason += 1u;',
+    '',
+    '        return Reason;',
+    '    }',
+    '    return 0u;',
+    '}',
+    '/** @brief 描述一个字段。 */',
+    'unsigned read_field(struct Record* record) {',
+    '    return record->Value;',
+    '}',
+    'typedef struct {',
+    '    boolean NmTimeoutPending;',
+    '    uint8 Recoveries;',
+    '    uint32 TxEnsuredTicks;',
+    '} NetworkStatus;',
+    'int pick_stop(int state,',
+    '              int fallback) {',
+    '    switch (state) {',
+    '#if (CANSM_SET_BAUDRATE_API == STD_ON)',
+    '        case CANSM_BAUD_STOP:',
+    '#endif',
+    '        case CANSM_WAKE_STOP:',
+    '            return 1;',
+    '        default:',
+    '            return 0;',
+    '    }',
+    '}',
+    'static VAR(uint8, DEMO_MEM) CurrentPhase = DEFAULT_PHASE;',
+    '#if (MODE_ENABLED == STD_ON)',
+    'static VAR(boolean, DEMO_MEM) ModeEnabled = (boolean)FALSE;',
+    '#endif',
+    'static P2CONST(ConfigAlias, DEMO_MEM, DEMO_CONFIG) ActiveConfig = NULL_PTR;',
+    '/**',
+    ' * @product Demo',
+    ' * @module Demo',
+    ' */',
+    '#define DEFAULT_MODE ((ModeType)0x00u)',
+    'typedef P2FUNC(void, DEMO_CODE, ModeChangedCallback)(int mode);',
+  ].join('\n'),
+)
+const env = { ...process.env, CHERT_CLANGD: join(fixture, 'unavailable-clangd.exe') }
 delete env.ELECTRON_RUN_AS_NODE
 const errors = []
 let app, page
@@ -221,6 +290,8 @@ try {
   await tab('编辑器').click()
   await choice('代码字体', 'Consolas').click()
   await layoutSetting('显示小地图').click()
+  const syntaxSwitch = () => layoutSetting('C/C++ 语法着色')
+  assert.equal(await syntaxSwitch().getAttribute('aria-checked'), 'true')
   await tab('工作台布局').click()
   await choice('侧栏位置', '右侧').click()
   await layoutSetting('在标题栏显示工程名').click()
@@ -246,6 +317,23 @@ try {
   const minimap = page.getByRole('scrollbar', { name: '编辑器小地图' })
   await minimap.waitFor()
   assert.equal(await minimap.getAttribute('aria-valuemax'), '4000')
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.editor-minimap canvas')
+    const hex = getComputedStyle(canvas).getPropertyValue('--syntax-str').trim()
+    const rgb = [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16))
+    const top = Math.floor(canvas.height * 0.98)
+    const pixels = canvas
+      .getContext('2d')
+      .getImageData(0, top, canvas.width, canvas.height - top).data
+    for (let pixel = 0; pixel < pixels.length; pixel += 4) {
+      if (
+        pixels[pixel + 3] > 230 &&
+        rgb.every((value, index) => Math.abs(pixels[pixel + index] - value) <= 2)
+      )
+        return true
+    }
+    return false
+  })
   await minimap.focus()
   await page.keyboard.press('End')
   await page.waitForFunction(
@@ -284,11 +372,180 @@ try {
   await page.locator('.tabs').getByTitle(target, { exact: true }).click()
   await rendered().getByRole('heading', { name: '详细说明' }).waitFor()
   await editor().waitFor()
-  assert.equal(await page.getByRole('button', { name: 'Markdown 并排预览', exact: true }).getAttribute('aria-pressed'), 'true')
+  assert.equal(
+    await page
+      .getByRole('button', { name: 'Markdown 并排预览', exact: true })
+      .getAttribute('aria-pressed'),
+    'true',
+  )
   await buttons('工作台设置').click()
   assert.equal(await choice('界面字体', '微软雅黑').getAttribute('aria-pressed'), 'true')
-  assert.deepEqual(errors, [])
   console.log('小地图键盘与鼠标导航、独立字体、窄窗口右侧布局及重启后的偏好恢复通过。')
+  await panel().getByRole('button', { name: '完成' }).click()
+  await openTree()
+  await file('着色.cpp').click()
+  await editor().getByText('VALUE_MASK', { exact: true }).waitFor()
+  const ink = (row, kind) =>
+    editor()
+      .locator('.cm-line')
+      .filter({ hasText: row })
+      .locator('.cpp-ink-' + kind)
+  await ink('VALUE_MASK', 'number').getByText('0xFFFFu', { exact: true }).waitFor()
+  assert.deepEqual(await ink('quoted', 'number').allTextContents(), ['0xffULL'])
+  assert.deepEqual(await ink('int table', 'number').allTextContents(), ['2', '0xF1u', '0XBBULL'])
+  assert.deepEqual(await ink('return outer', 'number').allTextContents(), ['1.25e-1f', '0.0f'])
+  assert.ok(await ink('return outer', 'bracket-4').count() > 0)
+  assert.deepEqual(await ink('FLAG <', 'operator').allTextContents(), ['==', '&&', '<'])
+  await editor().locator('.cpp-ink-macro').getByText('FEATURE_SWITCH', { exact: true }).waitFor()
+  await editor().locator('.cpp-ink-operator').getByText('==', { exact: true }).waitFor()
+  await editor()
+    .locator('.cpp-ink-string')
+    .getByText(/FAKE_FLAG/)
+    .waitFor()
+  assert.equal(
+    await editor().locator('.cpp-ink-macro').getByText('FAKE_FLAG', { exact: true }).count(),
+    0,
+  )
+  assert.deepEqual(await ink('int table', 'type').allTextContents(), ['int'])
+  assert.equal(
+    await editor()
+      .locator('.cm-line')
+      .filter({ hasText: 'int table' })
+      .evaluate((line) => line.style.getPropertyValue('--chert-indent-width')),
+    '2ch',
+  )
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.editor-minimap canvas')
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+    return ['macro', 'number', 'call', 'string'].every((kind) => {
+      const token = document.querySelector('.cm-content .cpp-ink-' + kind)
+      if (!token) return false
+      const rgb = getComputedStyle(token).color.match(/\d+/g).map(Number)
+      for (let pixel = 0; pixel < pixels.length; pixel += 4) {
+        if (
+          pixels[pixel + 3] > 230 &&
+          rgb.every((value, index) => Math.abs(pixels[pixel + index] - value) <= 2)
+        )
+          return true
+      }
+      return false
+    })
+  })
+  await file('着色.c').click()
+  const functionName = editor()
+    .locator('.cpp-syntax-token.cpp-ink-call')
+    .getByText('LifecycleFault', { exact: true })
+  await functionName.waitFor()
+  const docTag = editor()
+    .locator('.cpp-syntax-token.cpp-ink-doc-tag')
+    .getByText('@brief', { exact: true })
+  const member = editor()
+    .locator('.cpp-syntax-token.cpp-ink-member')
+    .getByText('Value', { exact: true })
+  await docTag.waitFor()
+  await member.waitFor()
+  const inkColor = (node) => getComputedStyle(node).color
+  assert.notEqual(await docTag.evaluate(inkColor), await member.evaluate(inkColor))
+  assert.notEqual(await member.evaluate(inkColor), await editor().evaluate(inkColor))
+  await editor().focus()
+  await page.keyboard.press('Control+End')
+  const structural = (line, role, text) =>
+    editor()
+      .locator('.cm-line')
+      .filter({ hasText: line })
+      .locator('.cpp-syntax-token.cpp-ink-' + role)
+      .getByText(text, { exact: true })
+  await structural('case CANSM_BAUD_STOP:', 'key', 'case').waitFor()
+  await structural('case CANSM_WAKE_STOP:', 'key', 'case').waitFor()
+  await structural('default:', 'key', 'default').waitFor()
+  assert.equal(
+    await editor()
+      .locator('.cm-line')
+      .filter({ hasText: 'int fallback)' })
+      .evaluate((node) => node.style.getPropertyValue('--chert-indent-end')),
+    '4ch',
+  )
+  await structural('boolean NmTimeoutPending;', 'type', 'boolean').waitFor()
+  await structural('uint8 Recoveries;', 'type', 'uint8').waitFor()
+  await structural('uint32 TxEnsuredTicks;', 'type', 'uint32').waitFor()
+  assert.equal(await structural('uint32 TxEnsuredTicks;', 'type', 'TxEnsuredTicks').count(), 0)
+  const type = structural('CurrentPhase', 'type', 'uint8')
+  await type.waitFor()
+  const expectedTypeColor = await type.evaluate((node) => {
+    const probe = document.createElement('span')
+    probe.style.color = getComputedStyle(node).getPropertyValue('--syntax-type').trim()
+    node.appendChild(probe)
+    const color = getComputedStyle(probe).color
+    probe.remove()
+    return color
+  })
+  assert.equal(await type.evaluate(inkColor), expectedTypeColor)
+  await structural('DEFAULT_MODE ((', 'type', 'ModeType').waitFor()
+  await structural('ModeChangedCallback', 'type', 'ModeChangedCallback').waitFor()
+  for (const tag of ['@product', '@module'])
+    await ink(tag, 'doc-tag').getByText(tag, { exact: true }).waitFor()
+  assert.equal(
+    await page.locator('.cm-gutters').evaluate((node) => getComputedStyle(node).borderRightWidth),
+    '0px',
+  )
+  await page.keyboard.press('Control+Home')
+  const nested = editor().locator('.cm-line').filter({ hasText: 'Reason += 1u;' })
+  assert.deepEqual(
+    await nested.evaluate((line) => {
+      const before = getComputedStyle(line, '::before')
+      return {
+        width: line.style.getPropertyValue('--chert-indent-width'),
+        extent: line.style.getPropertyValue('--chert-indent-end'),
+        blank: line.nextElementSibling.style.getPropertyValue('--chert-indent-end'),
+        gradient: before.backgroundImage.startsWith('repeating-linear-gradient'),
+      }
+    }),
+    { width: '4ch', extent: '8ch', blank: '8ch', gradient: true },
+  )
+  await editor().focus()
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.insertText('/*\n')
+  await editor()
+    .locator('.cpp-syntax-token.cpp-ink-comment')
+    .filter({ hasText: 'LifecycleFault' })
+    .waitFor()
+  assert.equal(await functionName.count(), 0)
+  await page.keyboard.press('Control+z')
+  await functionName.waitFor()
+  await buttons('工作台设置').click()
+  await tab('编辑器').click()
+  assert.equal(await syntaxSwitch().getAttribute('aria-checked'), 'true')
+  await syntaxSwitch().click()
+  await panel().getByRole('button', { name: '完成' }).click()
+  await page.locator('[data-cpp-highlight="tree-sitter"]').waitFor({ state: 'detached' })
+  assert.equal(await editor().locator('[class*="cpp-ink-"]').count(), 0)
+  assert.equal(
+    await nested.evaluate((line) => line.style.getPropertyValue('--chert-indent-end')),
+    '8ch',
+  )
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.editor-minimap canvas')
+    const rgb = getComputedStyle(canvas).color.match(/\d+/g).map(Number)
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+    let seenText = false
+    for (let pixel = 0; pixel < pixels.length; pixel += 4) {
+      if (pixels[pixel + 3] <= 230) continue
+      if (!rgb.every((value, index) => Math.abs(pixels[pixel + index] - value) <= 2)) return false
+      seenText = true
+    }
+    return seenText
+  })
+  assert.equal(
+    await page.evaluate(() => localStorage.getItem('chert.cppSyntaxHighlighting')),
+    'false',
+  )
+  await buttons('工作台设置').click()
+  await tab('编辑器').click()
+  await syntaxSwitch().click()
+  await panel().getByRole('button', { name: '完成' }).click()
+  await functionName.waitFor()
+  console.log('C/C++ 默认 Tree-sitter、条件编译 case、声明类型、单色回退、缩进线和小地图配色通过。')
+  assert.deepEqual(errors, [])
 } catch (error) {
   if (page && !page.isClosed()) {
     console.error((await page.locator('body').innerText().catch(String)).slice(-5000))

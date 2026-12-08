@@ -4,6 +4,7 @@ mod path_filters;
 mod replace;
 mod search;
 mod search_ignore;
+mod syntax;
 mod workspace_files;
 
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,7 @@ struct Request {
     snapshot: String,
     #[serde(default)]
     sites: Vec<replace::Site>,
+    syntax: Option<syntax::Request>,
 }
 
 fn default_respect_ignore_files() -> bool {
@@ -317,14 +319,33 @@ fn write_message(message: &impl Serialize) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let (send, receive) = mpsc::channel::<(PathBuf, Request)>();
+    enum LanguageTask {
+        Request(PathBuf, Request),
+        Close(PathBuf),
+        Save(PathBuf, String),
+    }
+    let (send, receive) = mpsc::channel::<LanguageTask>();
     let worker = std::thread::spawn(move || {
         let mut service = definition::Service::default();
-        while let Ok((root, request)) = receive.recv() {
-            let id = request.id;
-            if let Err(error) = reply(id, service.lookup(root, request)) {
-                eprintln!("{error}");
-                break;
+        while let Ok(task) = receive.recv() {
+            match task {
+                LanguageTask::Request(root, request) => {
+                    let id = request.id;
+                    if let Err(error) = reply(id, service.request(root, request)) {
+                        eprintln!("{error}");
+                        break;
+                    }
+                }
+                LanguageTask::Close(path) => {
+                    if let Err(error) = service.close(&path) {
+                        eprintln!("关闭语言服务文档：{error}");
+                    }
+                }
+                LanguageTask::Save(path, text) => {
+                    if let Err(error) = service.saved(path, text) {
+                        eprintln!("同步保存后的语言服务文档：{error}");
+                    }
+                }
             }
         }
     });
@@ -352,6 +373,29 @@ fn main() -> io::Result<()> {
             }
         }
     });
+    let (syntax_send, syntax_receive) = mpsc::channel::<(u64, syntax::Request)>();
+    let syntax_worker = std::thread::spawn(move || {
+        #[derive(Serialize)]
+        struct Response<'a> {
+            id: u64,
+            value: syntax::Response<'a>,
+        }
+        let mut initialized = None;
+        while let Ok((id, request)) = syntax_receive.recv() {
+            let service = initialized.get_or_insert_with(syntax::Service::new);
+            let result = match service {
+                Ok(service) => match service.highlight(request) {
+                    Ok(value) => write_message(&Response { id, value }),
+                    Err(error) => reply(id, Err(error)),
+                },
+                Err(error) => reply(id, Err(format!("无法加载 Tree-sitter 上游查询。{error}"))),
+            };
+            if let Err(error) = result {
+                eprintln!("{error}");
+                break;
+            }
+        }
+    });
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut request: Request = match serde_json::from_str(&line) {
@@ -368,7 +412,15 @@ fn main() -> io::Result<()> {
         ) {
             search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
         }
-        if request.method == "cancelSearch" {
+        if request.method == "syntaxTokens" {
+            if let Some(syntax) = request.syntax {
+                if syntax_send.send((id, syntax)).is_err() {
+                    reply(id, Err("语法着色线程已退出。".into()))?;
+                }
+            } else {
+                reply(id, Err("语法着色请求缺少文档。".into()))?;
+            }
+        } else if request.method == "cancelSearch" {
             reply(id, Ok(Value::Null))?;
         } else if matches!(request.method.as_str(), "findFile" | "findContent") {
             if !workspace.roots.is_empty() {
@@ -384,22 +436,33 @@ fn main() -> io::Result<()> {
             } else {
                 reply(id, Err("请先打开工程。".into()))?;
             }
-        } else if request.method == "definition" {
-            let root = absolute(&request.path)
-                .ok()
-                .and_then(|path| workspace.containing_root(&path).cloned());
+        } else if matches!(request.method.as_str(), "definition" | "semanticTokens") {
+            let semantic = request.method == "semanticTokens";
+            let root = workspace
+                .containing_root(&request.path)
+                .cloned()
+                .or_else(|| {
+                    semantic
+                        .then(|| request.path.parent().map(Path::to_path_buf))
+                        .flatten()
+                });
             match (root, &request.path) {
                 (Some(root), path)
                     if workspace.opened.contains_key(path)
+                        && definition::supports(path)
                         && request
                             .documents
                             .keys()
                             .chain(request.files.iter())
-                            .all(|p| workspace.opened.contains_key(p) && workspace.in_root(p)) =>
+                            .all(|p| {
+                                workspace.opened.contains_key(p)
+                                    && definition::supports(p)
+                                    && (semantic || workspace.in_root(p))
+                            }) =>
                 {
                     request.files.retain(|file| file.starts_with(&root));
                     request.documents.retain(|file, _| file.starts_with(&root));
-                    for path in &request.files {
+                    for path in request.files.iter().chain(std::iter::once(&request.path)) {
                         if !request.documents.contains_key(path)
                             && let Some(bytes) = workspace.opened.get(path)
                             && let Ok((text, _, _)) = decode(bytes)
@@ -409,16 +472,35 @@ fn main() -> io::Result<()> {
                                 .insert(path.clone(), text.replace("\r\n", "\n"));
                         }
                     }
-                    if send.send((root, request)).is_err() {
+                    if send.send(LanguageTask::Request(root, request)).is_err() {
                         reply(id, Err("语言服务已退出。".into()))?;
                     }
                 }
-                _ => reply(id, Err("请先打开工程及其中的 C/C++ 文件。".into()))?,
+                _ => reply(id, Err("请先打开 C/C++ 文件。".into()))?,
             }
+        } else if request.method == "save" && definition::supports(&request.path) {
+            let path = request.path.clone();
+            let text = request.text.clone();
+            let result = workspace.execute(request);
+            if result.is_ok()
+                && let Err(error) = send.send(LanguageTask::Save(path, text))
+            {
+                eprintln!("同步保存后的语言服务文档：{error}");
+            }
+            reply(id, result)?;
+        } else if request.method == "close" {
+            if let Err(error) = send.send(LanguageTask::Close(request.path.clone())) {
+                eprintln!("关闭语言服务文档：{error}");
+            }
+            reply(id, workspace.execute(request))?;
         } else {
             reply(id, workspace.execute(request))?;
         }
     }
+    drop(syntax_send);
+    syntax_worker
+        .join()
+        .map_err(|_| io::Error::other("语法着色线程意外退出。"))?;
     drop(search_send);
     search_worker
         .join()

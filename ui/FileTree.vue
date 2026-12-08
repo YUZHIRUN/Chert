@@ -6,18 +6,15 @@ import {
   Crosshair,
   ChevronDown,
   ChevronRight,
-  Folder,
-  FolderOpen,
 } from '@lucide/vue'
 
-import { fileIcon, fileKind } from './fileIcons.js'
+import FileGlyph from './FileGlyph.vue'
 import { owningRoot, pathKey, within, workspaceRootLabels } from './workspacePaths.js'
 
 const props = defineProps({
   roots: { type: Array, required: true },
   active: String,
   revision: Number,
-  iconTheme: String,
   perform: Function,
 })
 const emit = defineEmits(['open', 'error', 'remove-root'])
@@ -504,18 +501,12 @@ onBeforeUnmount(() => {
           :size="12"
         />
         <span v-else class="tree-space" />
-        <component
-          :is="
-            entry.directory
-              ? isOpen(entry)
-                ? FolderOpen
-                : Folder
-              : fileIcon(entry.name, iconTheme)
-          "
-          :class="entry.directory ? undefined : 'file-kind-icon'"
-          :data-kind="entry.directory ? undefined : fileKind(entry.name)"
+        <FileGlyph
+          :name="entry.name"
+          :folder="entry.directory"
+          :open="entry.directory && isOpen(entry)"
+          :project="entry.root"
           :size="15"
-          aria-hidden="true"
         />
         <span>{{ entry.name }}</span>
       </button>

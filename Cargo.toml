@@ -3,6 +3,7 @@ name = "chert-core"
 version = "0.1.0"
 edition = "2024"
 publish = false
+build = "backend/build.rs"
 
 [[bin]]
 name = "chert-core"
@@ -18,6 +19,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 url = "2"
+tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "803c6ebaac27d69e1808b45058482e868d073ceb" }
+tree-sitter-highlight = { git = "https://github.com/tree-sitter/tree-sitter", rev = "803c6ebaac27d69e1808b45058482e868d073ceb" }
+tree-sitter-c = "=0.24.1"
+tree-sitter-cpp = { git = "https://github.com/tree-sitter/tree-sitter-cpp", rev = "5cb9b693cfd7bfacab1d9ff4acac1a4150700609" }
+
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1.2"
+
+[patch.crates-io]
+tree-sitter-language = { git = "https://github.com/tree-sitter/tree-sitter", rev = "803c6ebaac27d69e1808b45058482e868d073ceb" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

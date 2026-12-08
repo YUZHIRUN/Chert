@@ -29,6 +29,8 @@ const methods = [
   'refreshFile',
   'closeFile',
   'definition',
+  'semanticTokens',
+  'syntaxTokens',
   'discard',
   'setDirty',
   'minimize',

@@ -1,11 +1,22 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { highlightTree } from '@lezer/highlight'
 
-const props = defineProps({ doc: Object, range: Array, controls: String, dark: Boolean })
+const props = defineProps({
+  syntax: Object,
+  cppSyntax: Object,
+  semantic: Object,
+  highlighter: Object,
+  range: Array,
+  controls: String,
+  dark: Boolean,
+})
 const emit = defineEmits(['reveal'])
 const canvas = ref(null)
+const colorProbe = ref(null)
+const doc = computed(() => props.syntax?.doc)
 const height = ref(0)
-const lineHeight = computed(() => Math.min(3, height.value / (props.doc?.lines || 1)))
+const lineHeight = computed(() => Math.min(3, height.value / (doc.value?.lines || 1)))
 const viewportStyle = computed(() => {
   const top = (props.range[0] - 1) * lineHeight.value
   const visible = (props.range[1] - props.range[0] + 1) * lineHeight.value
@@ -20,7 +31,7 @@ let dragging = false
 
 function draw() {
   const surface = canvas.value
-  if (!surface || !props.doc) return
+  if (!surface) return
   const rectangle = surface.getBoundingClientRect()
   height.value = rectangle.height
   const width = rectangle.width
@@ -31,32 +42,81 @@ function draw() {
   const context = surface.getContext('2d')
   if (!context) return
   context.scale(scale, scale)
-  const colors = getComputedStyle(surface)
-  const { doc } = props
+  if (!props.syntax) return
+
+  const { doc, tree, tabSize, target, cpp } = props.syntax
+  const cppSpans = props.cppSyntax?.doc === doc ? props.cppSyntax.spansAt : null
+  const semantic = props.semantic?.doc === doc ? props.semantic.ranges : null
   const step = Math.max(1, Math.ceil(2 / lineHeight.value))
-  const tokens = /\S+/g
-  const unit = (width - 12) / 108
-  const normal = colors.color
-  const accent = colors.getPropertyValue('--syntax-key')
-  const muted = colors.getPropertyValue('--muted')
-  for (let index = 1; index <= doc.lines; index += step) {
-    const line = doc.line(index)
-    if (line.from === line.to) continue
-    const prefix = doc.sliceString(line.from, Math.min(line.to, line.from + 112))
-    for (const segment of prefix.matchAll(tokens)) {
-      if (segment.index >= 108) break
-      context.fillStyle = /^\s*(\/\/|# |<!--)/.test(prefix)
-        ? muted
-        : /^(fn|function|let|const|return|if|class|import)$/.test(segment[0])
-          ? accent
-          : normal
-      context.globalAlpha = 0.62
+  const columns = 108
+  const unit = (width - 12) / columns
+  const normal = getComputedStyle(surface).color
+  const colors = new Map()
+  const sampled = []
+  for (let number = 1; number <= doc.lines; number += step) {
+    const { from, to } = doc.line(number)
+    const end = Math.min(to, from + columns)
+    if (from < end) sampled.push({ from, to: end, number, inks: Array(end - from).fill('') })
+  }
+
+  const highlightEnd = Math.min(tree.length, target)
+  let firstSample = 0
+  // Walk the tree once. Starting over at every sample would repeatedly scan
+  // earlier parts of the file, especially when most lines are off screen.
+  if (!cpp)
+    highlightTree(
+      tree,
+      props.highlighter,
+      (start, end, classes) => {
+        while (firstSample < sampled.length && sampled[firstSample].to <= start) firstSample += 1
+        for (
+          let index = firstSample;
+          index < sampled.length && sampled[index].from < end;
+          index++
+        ) {
+          const { from, inks } = sampled[index]
+          inks.fill(classes, Math.max(0, start - from), Math.min(inks.length, end - from))
+        }
+      },
+      0,
+      highlightEnd,
+    )
+  for (const { from, to, number, inks } of sampled) {
+    const prefix = doc.sliceString(from, to)
+    if (cppSpans && from < target) {
+      for (const span of cppSpans(number))
+        inks.fill(span.classes, span.from, Math.min(span.to, target - from))
+    }
+    const paintInk = (start, end, mark) =>
+      inks.fill(mark.spec.class, Math.max(0, start - from), Math.min(inks.length, end - from))
+    semantic?.between(from, to, paintInk)
+
+    let column = 0
+    let index = 0
+    const top = (number - 1) * lineHeight.value
+    while (index < prefix.length && column < columns) {
+      if (/\s/.test(prefix[index])) {
+        column += prefix[index] === '\t' ? tabSize - (column % tabSize) : 1
+        index += 1
+        continue
+      }
+      const start = index
+      const classes = inks[index]
+      while (index < prefix.length && inks[index] === classes && !/\s/.test(prefix[index]))
+        index += 1
+      const length = Math.min(index - start, columns - column)
+      if (classes && !colors.has(classes)) {
+        colorProbe.value.className = classes
+        colors.set(classes, getComputedStyle(colorProbe.value).color)
+      }
+      context.fillStyle = colors.get(classes) ?? normal
       context.fillRect(
-        6 + segment.index * unit,
-        (index - 1) * lineHeight.value,
-        Math.min(segment[0].length, 108 - segment.index) * unit,
-        1.25,
+        6 + column * unit,
+        top,
+        length * unit,
+        Math.min(lineHeight.value * step, 1.5),
       )
+      column += length
     }
   }
 }
@@ -65,11 +125,10 @@ function schedule() {
   frame = requestAnimationFrame(draw)
 }
 function reveal(event) {
-  if (!props.doc) return
-  const rectangle = event.currentTarget.getBoundingClientRect()
-  const size = Math.min(rectangle.height, 3 * props.doc.lines)
-  const ratio = Math.max(0, Math.min(1, (event.clientY - rectangle.top) / size))
-  emit('reveal', Math.round(ratio * (props.doc.lines - 1)) + 1)
+  if (!doc.value || !lineHeight.value) return
+  const top = event.currentTarget.getBoundingClientRect().top
+  const line = Math.floor((event.clientY - top) / lineHeight.value) + 1
+  emit('reveal', Math.max(1, Math.min(doc.value.lines, line)))
 }
 function start(event) {
   if (event.button !== 0 || !event.isPrimary) return
@@ -84,13 +143,13 @@ function navigate(event) {
     PageUp: props.range[0] - Math.max(1, props.range[1] - props.range[0]),
     PageDown: props.range[0] + Math.max(1, props.range[1] - props.range[0]),
     Home: 1,
-    End: props.doc?.lines || 1,
+    End: doc.value?.lines || 1,
   }
   if (!Object.hasOwn(targets, event.key)) return
   event.preventDefault()
-  emit('reveal', Math.max(1, Math.min(props.doc?.lines || 1, targets[event.key])))
+  emit('reveal', Math.max(1, Math.min(doc.value?.lines || 1, targets[event.key])))
 }
-watch(() => [props.doc, props.dark], schedule)
+watch(() => [props.syntax, props.cppSyntax, props.semantic, props.highlighter, props.dark], schedule)
 onMounted(() => {
   observer = new ResizeObserver(schedule)
   observer.observe(canvas.value)
@@ -119,6 +178,7 @@ onBeforeUnmount(() => {
     @keydown="navigate"
   >
     <canvas ref="canvas" aria-hidden="true"></canvas>
+    <span ref="colorProbe" hidden aria-hidden="true"></span>
     <div class="minimap-viewport" :style="viewportStyle" aria-hidden="true"></div>
   </div>
 </template>
@@ -131,7 +191,7 @@ onBeforeUnmount(() => {
   width: clamp(32px, 12%, 84px);
   height: 100%;
   border-inline-start: 1px solid var(--fine);
-  color: var(--syntax-fn);
+  color: var(--code-ink, var(--text));
   background: var(--surface);
   cursor: ns-resize;
   touch-action: none;
@@ -140,6 +200,7 @@ onBeforeUnmount(() => {
   display: block;
   width: 100%;
   height: 100%;
+  opacity: 0.87;
   pointer-events: none;
 }
 .minimap-viewport {

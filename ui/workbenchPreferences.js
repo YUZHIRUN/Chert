@@ -9,7 +9,7 @@ export const interfaceFonts = {
   },
 }
 export const editorFonts = {
-  default: { label: 'Chert 默认' },
+  default: { label: 'JetBrains Mono' },
   consolas: { label: 'Consolas', family: "Consolas, 'Liberation Mono', monospace" },
   system: { label: '系统等宽字体', family: 'ui-monospace, monospace' },
 }

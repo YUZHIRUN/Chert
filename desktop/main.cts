@@ -105,6 +105,10 @@ function handle(name: string, action: (state: WindowState, ...args: any[]) => un
   ipcMain.handle('chert:' + name, (event, ...args) => action(authorized(event), ...args))
 }
 
+handle('syntaxTokens', (state, syntax: unknown) =>
+  state.workspace.backend.request('syntaxTokens', { syntax }),
+)
+
 handle('initial', async (state) => {
   const warnings: string[] = []
   const files = []
@@ -445,6 +449,11 @@ handle(
     documents: Record<string, string>,
     files: string[],
   ) => state.workspace.backend.request('definition', { path, line, column, documents, files }),
+)
+handle(
+  'semanticTokens',
+  (state, path: string, documents: Record<string, string>, files: string[]) =>
+    state.workspace.backend.request('semanticTokens', { path, documents, files }),
 )
 type Confirmation = {
   title: string

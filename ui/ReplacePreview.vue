@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, shallowRef } from 'vue'
 import MicaCheckbox from './MicaCheckbox.vue'
+import FileGlyph from './FileGlyph.vue'
 import {
   Check,
   ChevronDown,
@@ -253,7 +254,7 @@ defineExpose({ show, invalidate })
               class="replace-report-file"
             >
               <div class="report-title">
-                <FileCode2 :size="15" /><strong>{{ workspacePathLabel(file.path, roots) }}</strong>
+                <FileGlyph :name="file.path" :size="15" :fallback="FileCode2" /><strong>{{ workspacePathLabel(file.path, roots) }}</strong>
               </div>
               <p :class="{ problem: file.status !== 'applied' }">
                 {{
@@ -297,7 +298,7 @@ defineExpose({ show, invalidate })
                     :is="collapsed.has(file.path) ? ChevronRight : ChevronDown"
                     :size="13"
                   />
-                  <FileCode2 :size="15" />
+                  <FileGlyph :name="file.path" :size="15" :fallback="FileCode2" />
                   <strong>{{ workspacePathLabel(file.path, roots) }}</strong>
                   <span v-if="file.buffer" class="buffer-state">未保存</span>
                   <small v-if="!file.message">{{ file.matches.length }} 处</small>

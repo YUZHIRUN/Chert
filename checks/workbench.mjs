@@ -221,10 +221,12 @@ try {
   const stats = await app.evaluate(({ app }) =>
     app.getAppMetrics().map((p) => ({ type: p.type, workingSetKiB: p.memory.workingSetSize })),
   )
+  if (process.env.CHERT_TEST_NO_CLANGD !== '1')
+    await page.locator('.cm-content [data-clangd-kind]').getByText('add_one', { exact: true }).waitFor()
   const idleTree = await windowsTree(app)
   if (idleTree) {
     assert.ok(idleTree.some((p) => p.name === 'chert-core.exe'))
-    assert.ok(!idleTree.some((p) => p.name === 'clangd.exe'))
+    assert.equal(idleTree.some((p) => p.name === 'clangd.exe'), process.env.CHERT_TEST_NO_CLANGD !== '1')
   }
   await page.screenshot({ path: join(screenshots, 'workbench.png') })
   await page.getByRole('button', { name: '工作台设置', exact: true }).click()

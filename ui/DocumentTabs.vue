@@ -1,6 +1,7 @@
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Check, ChevronDown, Columns2, FileText, Pin, X } from '@lucide/vue'
+import FileGlyph from './FileGlyph.vue'
 
 const props = defineProps({
   group: { type: Object, required: true },
@@ -135,6 +136,8 @@ onBeforeUnmount(() => observer?.disconnect())
             'tab-pinned': group.pinned.includes(tab.id),
           }"
           @contextmenu.prevent="emit('context', $event, tab)"
+          @keydown.shift.f10.prevent="emit('context', $event, tab)"
+          @keydown.context-menu.prevent="emit('context', $event, tab)"
           @dblclick="emit('keep', tab)"
         >
           <button
@@ -210,12 +213,8 @@ onBeforeUnmount(() => observer?.disconnect())
         :title="tab.path || tab.name"
         @click="pick(tab)"
       >
-        <component
-          :is="group.pinned.includes(tab.id) ? Pin : FileText"
-          class="tab-list-glyph"
-          :class="{ 'tab-pin': group.pinned.includes(tab.id) }"
-          :size="15"
-        />
+        <Pin v-if="group.pinned.includes(tab.id)" class="tab-list-glyph tab-pin" :size="15" />
+        <FileGlyph v-else :name="tab.name" :fallback="FileText" class="tab-list-glyph" :size="15" />
         <span
           >{{ tab.name }}<small v-if="tab.path">{{ pathLabel(tab.path) }}</small></span
         >

@@ -24,6 +24,7 @@ const showRuler = defineModel('showRuler', { required: true })
 const rulerColumn = defineModel('rulerColumn', { required: true })
 const vimMode = defineModel('vimMode', { required: true })
 const showMinimap = defineModel('showMinimap', { required: true })
+const cppHighlighting = defineModel('cppHighlighting', { required: true })
 const editorFont = defineModel('editorFont', { required: true })
 const interfaceFont = defineModel('interfaceFont', { required: true })
 const iconTheme = defineModel('iconTheme', { required: true })
@@ -48,6 +49,12 @@ const editorSwitches = [
   { id: 'wrap-lines', label: '长行自动折行', model: wrap },
   { id: 'whitespace', label: '显示空白字符', model: showWhitespace },
   { id: 'minimap', label: '显示小地图', model: showMinimap },
+  {
+    id: 'cpp-highlighting',
+    label: 'C/C++ 语法着色',
+    model: cppHighlighting,
+    hint: '使用 Tree-sitter 识别语法，连接 clangd 后按工程信息补充语义着色。关闭后以单色显示代码。',
+  },
   { id: 'ruler', label: '显示列参考线', model: showRuler },
   {
     id: 'vim-mode',
