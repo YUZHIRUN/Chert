@@ -11,6 +11,7 @@ const props = defineProps({
   request: { type: Function, required: true },
   version: String,
   visible: Boolean,
+  target: Object,
 })
 const emit = defineEmits(['diff', 'notification'])
 const commits = shallowRef([])
@@ -146,14 +147,14 @@ async function load(append = false) {
   }
 }
 
-async function select(commit) {
+async function select(commit, toggle = true) {
   const request = ++detailRequest
   if (detailScroll.value) detailScroll.value.scrollTop = 0
   details.value = null
   detailError.value = ''
   copied.value = false
   detailLoading.value = false
-  if (selection.value?.id === commit.id) {
+  if (toggle && selection.value?.id === commit.id) {
     selection.value = null
     return
   }
@@ -211,6 +212,12 @@ watch([() => props.directory, () => props.version, current, () => props.visible]
   if (scope === loadedScope) return
   loadedScope = scope
   load()
+}, { immediate: true })
+watch([() => props.target, () => props.directory, () => props.visible], ([target, directory, visible]) => {
+  if (!visible || target?.directory !== directory || !target.id) return
+  void select(commits.value.find((commit) => commit.id === target.id) ?? {
+    ...target, shortId: target.id.slice(0, 9), references: [],
+  }, false)
 }, { immediate: true })
 onBeforeUnmount(() => { historyRequest++; detailRequest++ })
 </script>

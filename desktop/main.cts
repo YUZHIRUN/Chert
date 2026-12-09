@@ -113,6 +113,7 @@ let gitMutations = Promise.resolve<unknown>(undefined)
 handle('git', (state, directory: string, action: string, options?: {
   path?: string; paths?: string[]; original?: string; text?: string; staged?: boolean;
   revision?: string; base?: string; previous?: string; offset?: number; current?: boolean; checkout?: boolean;
+  line?: number; contents?: string; expected?: string;
 }) => {
   const request = () => {
     if (state.closing || !state.workspace.roots.includes(directory)) throw Error('请先打开对应工程。')
@@ -120,15 +121,27 @@ handle('git', (state, directory: string, action: string, options?: {
       directory, action, path: options?.path, paths: options?.paths, original: options?.original, text: options?.text, staged: options?.staged,
       revision: options?.revision, base: options?.base, previous: options?.previous,
       offset: options?.offset, current: options?.current, checkout: options?.checkout,
+      line: options?.line, contents: options?.contents, expected: options?.expected,
       dirtyPaths: [...windows.values()].flatMap((window) => [...window.dirtyPaths]),
     })
   }
-  if (['status', 'diff', 'options', 'history', 'commitDetails', 'stashes'].includes(action)) return request()
+  if (['status', 'diff', 'options', 'history', 'commitDetails', 'stashes', 'blame', 'worktrees', 'conflict'].includes(action)) return request()
   const operation = gitMutations.then(request)
   gitMutations = operation.catch(() => undefined)
   return operation
 })
 
+
+handle('openGitWorktree', async (state, directory: string, path: string) => {
+  if (!state.workspace.roots.includes(directory)) throw Error('请先打开对应工程。')
+  const worktrees = await gitRequest({ directory, action: 'worktrees' }) as {
+    path: string; prunable?: boolean; bare?: boolean
+  }[]
+  const selected = worktrees.find((item) => fileKey(item.path) === fileKey(path))
+  if (!selected || selected.prunable || selected.bare || state.closing ||
+    !state.workspace.roots.includes(directory)) throw Error('所选 Git 工作树已不可用。')
+  return openRoot(state, selected.path, true)
+})
 
 handle('openTerminal', async (state, id: number, directory: string, columns: number, rows: number) => {
   if (!state.workspace.roots.includes(directory)) throw Error('请先打开终端所在的工程。')
@@ -144,11 +157,11 @@ handle('closeTerminal', (state, id: number) => state.terminals.close(id))
 handle('acknowledgeTerminal', (state, id: number, sequence: number) =>
   state.terminals.acknowledge(id, sequence),
 )
-handle('copyTerminalText', (_state, text: string) => {
-  if (typeof text !== 'string') throw Error('无法复制终端文本。')
+handle('writeClipboardText', (_state, text: string) => {
+  if (typeof text !== 'string') throw Error('无法复制所选文本。')
   clipboard.writeText(text)
 })
-handle('readTerminalClipboard', () => clipboard.readText())
+handle('readClipboardText', () => clipboard.readText())
 
 handle('syntaxTokens', (state, syntax: unknown) =>
   state.workspace.backend.request('syntaxTokens', { syntax }),

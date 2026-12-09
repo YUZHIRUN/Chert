@@ -5,6 +5,8 @@ import { EditorState, RangeSet } from '@codemirror/state'
 import { Decoration, EditorView, GutterMarker, ViewPlugin, drawSelection, gutter, keymap, lineNumbers } from '@codemirror/view'
 import { isolateHistory, standardKeymap } from '@codemirror/commands'
 import { getChunks, goToNextChunk, goToPreviousChunk, MergeView, mergeViewSiblings } from '@codemirror/merge'
+import { editorContextEvents } from './editorEditing.js'
+import { fileSearch } from './FileFind'
 
 const props = defineProps({
   comparison: { type: Object, required: true },
@@ -12,7 +14,7 @@ const props = defineProps({
   toolbar: { type: String, required: true },
   canStage: Boolean,
 })
-const emit = defineEmits(['stage'])
+const emit = defineEmits(['stage', 'context'])
 const sync = ref(true)
 const differenceCount = ref(0)
 const host = ref(null)
@@ -40,6 +42,8 @@ function revisionEditor(revision, label, extensions = []) {
     extensions: [
       EditorState.readOnly.of(true),
       EditorView.editable.of(false),
+      editorContextEvents((event, editor) => emit('context', event, editor)),
+      fileSearch,
       EditorView.contentAttributes.of({ 'aria-label': label + '版本', tabindex: '0' }),
       drawSelection(),
       keymap.of(standardKeymap),
@@ -411,6 +415,13 @@ onBeforeUnmount(destroy)
   line-height: 1.55;
 }
 .git-diff-host :deep(.cm-merge-b) { border-left: 1px solid var(--line); }
+.git-diff-host :deep(.cm-mergeSpacer) {
+  background: repeating-linear-gradient(135deg, transparent 0 5px,
+    color-mix(in srgb, var(--muted) 16%, transparent) 5px 6px),
+    color-mix(in srgb, var(--panel) 72%, var(--canvas));
+  border-inline-start: 2px solid var(--fine);
+  cursor: default;
+}
 .git-diff-host :deep(.cm-gutters) {
   position: sticky;
   left: 0;

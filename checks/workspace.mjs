@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -77,6 +78,81 @@ function treeRow(page, path) {
 function tabFor(group, path) {
   return group.getByTitle(path, { exact: true }).and(group.locator('.tab > button:first-child'))
 }
+async function checkRemoveProject(page) {
+  const project = roots[1]
+  const projectFile = tabFor(page, pinnedFile)
+  const otherFile = tabFor(page, primaryFile)
+  const groups = page.locator(editorGroups)
+  const left = groups.first()
+  const right = groups.nth(1)
+  const fileTreeButton = page.getByRole('button', { name: '工程文件树', exact: true })
+  const sourceControlButton = page.getByRole('button', { name: '源代码管理', exact: true })
+  const confirmation = page.getByRole('alertdialog', { name: '移除工程并放弃未保存的修改？', exact: true })
+  const rootRow = treeRow(page, project)
+  const draft = 'mode = "unsaved"'
+  const gitFile = join(project, 'route-changes.txt')
+  await writeFile(gitFile, 'baseline route\n')
+  const git = (...args) => execFileSync('git', ['-C', project,
+    '-c', 'user.name=Chert workspace test', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=' + join(project, '.git', 'fixture-hooks'),
+    ...args], { stdio: 'ignore' })
+  git('init', '-q')
+  git('add', '--', 'route-changes.txt')
+  git('commit', '-qm', 'Add route sample')
+  await writeFile(gitFile, 'updated route\n')
+
+  if (!(await rootRow.isVisible())) await fileTreeButton.click()
+  if (!(await treeRow(page, pinnedFile).isVisible())) await rootRow.click()
+  await tabFor(left, primaryFile).click()
+  await treeRow(page, pinnedFile).dblclick()
+  await left.getByLabel('代码编辑区').press('Control+Home')
+  await page.keyboard.insertText(draft + '\n')
+  await tabFor(right, primaryFile).click()
+  await treeRow(page, pinnedFile).dblclick()
+  await waitCount(projectFile, 2)
+
+  await sourceControlButton.click()
+  await page.getByRole('button', { name: '刷新 Git 状态', exact: true }).click()
+  await page.getByRole('button', { name: '查看工作区变更差异 route-changes.txt', exact: true }).click()
+  const gitTab = page.getByRole('button', { name: 'route-changes.txt（工作区）', exact: true })
+  await gitTab.waitFor()
+  await fileTreeButton.click()
+  const remove = async () => {
+    await rootRow.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: '从工作区移除文件夹', exact: true }).click()
+  }
+  await remove()
+  await confirmation.getByText(/车身\/控制器.*matrix\.toml.*未保存/).waitFor()
+  await page.screenshot({ path: join(screenshots, 'remove-project-confirmation.png') })
+  await confirmation.getByRole('button', { name: '取消', exact: true }).click()
+  await confirmation.waitFor({ state: 'hidden' })
+  await waitCount(projectFile, 2)
+  await gitTab.waitFor()
+  await rootRow.waitFor()
+  await tabFor(right, pinnedFile).click()
+  await right.getByLabel('代码编辑区').getByText(draft, { exact: true }).waitFor()
+
+  await remove()
+  await confirmation.getByRole('button', { name: '放弃修改并移除', exact: true }).click()
+  await rootRow.waitFor({ state: 'hidden' })
+  await waitCount(projectFile, 0)
+  await gitTab.waitFor({ state: 'hidden' })
+  await treeRow(page, roots[0]).waitFor()
+  await waitCount(otherFile, 2)
+  await tabFor(right, primaryFile).click()
+  await right.getByLabel('代码编辑区').getByText(extraLine, { exact: true }).waitFor()
+  assert.equal(await readFile(pinnedFile, 'utf8'), 'mode = "pinned"\n')
+  assert.equal(await readFile(gitFile, 'utf8'), 'updated route\n')
+
+  await pickDirectory(page, /添加.*工作区/, project)
+  await rootRow.waitFor()
+  await remove()
+  await rootRow.waitFor({ state: 'hidden' })
+  assert.equal(await confirmation.count(), 0)
+  await waitCount(otherFile, 2)
+  console.log('移除工程关闭所有分栏及 Git 标签、取消保留草稿、确认后保留其他工程和磁盘文件通过')
+}
+
 async function checkTabStyle(button, preview, dirty = false) {
   const style = await button.evaluate((element) => {
     const marker = getComputedStyle(element, '::after')
@@ -547,6 +623,7 @@ try {
     '重启前后两栏 scrollTop ' + JSON.stringify(pairs),
   )
 
+  await checkRemoveProject(mainRestored)
   await quitNormally()
   assert.deepEqual(errors, [])
   if (dirname(runDir) === tmpdir()) await rm(runDir, { recursive: true, force: true })

@@ -388,3 +388,18 @@ export function editingGuides(whitespace, ruler, column) {
       : [],
   ]
 }
+
+export function editorContextEvents(open) {
+  function show(event, view) {
+    event.preventDefault()
+    open(event, view)
+    return true
+  }
+  return EditorView.domEventHandlers({
+    contextmenu: show,
+    keydown(event, view) {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) return show(event, view)
+      return false
+    },
+  })
+}

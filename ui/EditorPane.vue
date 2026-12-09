@@ -33,14 +33,13 @@ import {
   syntaxTree,
   ensureSyntaxTree,
   language as editorLanguage,
-  HighlightStyle,
   bracketMatching,
   indentOnInput,
   foldGutter,
 } from '@codemirror/language'
-import { tags } from '@lezer/highlight'
 import { fileSearch, openReplacePanel } from './FileFind'
 import { javascriptDialect } from './javascriptDialect.js'
+import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
 import EditorMinimap from './EditorMinimap.vue'
 import {
@@ -51,6 +50,7 @@ import {
   commentFallback,
   snippetsFor,
   applySnippet,
+  editorContextEvents,
 } from './editorEditing.js'
 
 const props = defineProps({
@@ -58,6 +58,7 @@ const props = defineProps({
   group: Object,
   viewId: String,
   mountMerge: Function,
+  conflictDecorations: Array,
   contentLabel: { type: String, default: '代码编辑区' },
   focused: Boolean,
   dark: Boolean,
@@ -72,7 +73,7 @@ const props = defineProps({
   showRuler: Boolean,
   rulerColumn: { type: Number, default: 80 },
 })
-const emit = defineEmits(['position', 'changed', 'view-change', 'error', 'vim-status', 'vim-save'])
+const emit = defineEmits(['position', 'changed', 'view-change', 'error', 'vim-status', 'vim-save', 'context'])
 const host = ref(null)
 const minimapSyntax = shallowRef(null)
 const minimapCppSyntax = shallowRef(null)
@@ -82,7 +83,8 @@ let minimapIdle = 0
 const language = new Compartment(),
   appearance = new Compartment(),
   display = new Compartment(),
-  vimBindings = new Compartment()
+  vimBindings = new Compartment(),
+  conflictDisplay = new Compartment()
 const noVim = []
 const vimState = ref('')
 let vimLoading, vimExtension
@@ -190,6 +192,7 @@ function runHistory(command) {
         view.dispatch({
           changes: transaction.changes,
           selection: transaction.newSelection,
+          userEvent: transaction.annotation(Transaction.userEvent),
           scrollIntoView: true,
         })
         current.documentHistory = markRaw(transaction.state)
@@ -224,14 +227,6 @@ const historyEvents = Prec.highest(
     },
   }),
 )
-function javascriptLanguage(tab) {
-  return import('@codemirror/lang-javascript').then((module) =>
-    module.javascript(javascriptDialect(tab.language, tab.path)),
-  )
-}
-function isCpp(languageName) {
-  return languageName === 'c' || languageName === 'cpp'
-}
 function languageKey(tab) {
   if (isCpp(tab.language) && props.cppHighlighting) return tab.language + ':tree-sitter'
   if (tab.language === 'text') return 'text:' + (tab.path || tab.name)
@@ -240,56 +235,6 @@ function languageKey(tab) {
   }
   return tab.language
 }
-const loadCpp = () => import('@codemirror/lang-cpp').then(({ cpp }) => cpp())
-const langs = {
-  c: loadCpp,
-  cpp: loadCpp,
-  rust: () => import('@codemirror/lang-rust').then((m) => m.rust()),
-  json: () => import('@codemirror/lang-json').then((m) => m.json()),
-  javascript: javascriptLanguage,
-  typescript: javascriptLanguage,
-  markdown: () => import('@codemirror/lang-markdown').then((m) => m.markdown()),
-}
-const ink = HighlightStyle.define([
-  {
-    tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword],
-    color: 'var(--syntax-key)',
-    fontWeight: '600',
-  },
-  { tag: tags.modifier, color: 'var(--syntax-key)', fontWeight: '600', fontStyle: 'italic' },
-  {
-    tag: [tags.typeName, tags.className, tags.namespace, tags.tagName],
-    color: 'var(--syntax-type)',
-    fontWeight: 'var(--code-symbol-weight)',
-  },
-  { tag: [tags.propertyName, tags.attributeName, tags.labelName], color: 'var(--syntax-member)' },
-  { tag: tags.processingInstruction, color: 'var(--syntax-directive)' },
-  {
-    tag: [
-      tags.function(tags.variableName),
-      tags.function(tags.propertyName),
-      tags.function(tags.definition(tags.variableName)),
-      tags.macroName,
-    ],
-    color: 'var(--syntax-fn)',
-    fontWeight: 'var(--code-symbol-weight)',
-  },
-  {
-    tag: [tags.string, tags.character, tags.regexp, tags.attributeValue, tags.escape],
-    color: 'var(--syntax-str)',
-  },
-  {
-    tag: [tags.number, tags.bool, tags.atom, tags.null, tags.constant(tags.variableName)],
-    color: 'var(--syntax-num)',
-  },
-  { tag: tags.meta, color: 'var(--syntax-comment)' },
-  { tag: tags.comment, color: 'var(--syntax-comment)', fontStyle: 'italic' },
-  { tag: tags.operator, color: 'var(--syntax-operator)' },
-  { tag: [tags.punctuation, tags.separator, tags.bracket], color: 'var(--syntax-punctuation)' },
-  { tag: tags.heading, color: 'var(--syntax-type)', fontWeight: '650' },
-  { tag: [tags.link, tags.url], color: 'var(--syntax-type)' },
-  { tag: tags.monospace, color: 'var(--syntax-str)' },
-])
 const phrases = {
   Find: '查找',
   Replace: '替换',
@@ -497,6 +442,8 @@ function show(tab) {
         semanticMarks,
         fileSearch,
         historyEvents,
+        editorContextEvents((event, editor) => emit('context', event, editor)),
+        conflictDisplay.of(props.conflictDecorations ?? []),
         vimBindings.of(props.vimMode && vimExtension ? vimExtension : noVim),
         editingKeys,
         restoreViewport,
@@ -593,7 +540,7 @@ function loadLanguage() {
   if (slot.language === key) return
   const name = tab.language
   const entry = slot
-  const loader = langs[name]
+  const loading = loadSyntaxLanguage(tab)
   const isCurrent = () => view && current === tab && slot === entry && languageKey(tab) === key
   const configure = (extension) => {
     view.dispatch({
@@ -638,9 +585,8 @@ function loadLanguage() {
       fallback(error)
     }
   }
-  if (loader)
-    loader(tab)
-      .then(apply)
+  if (loading)
+    loading.then(apply)
       .catch((error) => emit('error', '加载语法着色失败。' + error.message))
   else apply([])
 }
@@ -756,6 +702,9 @@ watch(
   () => view?.requestMeasure(),
   { flush: 'post' },
 )
+watch(() => props.conflictDecorations, (decorations) => {
+  if (view) view.dispatch({ effects: conflictDisplay.reconfigure(decorations ?? []) })
+})
 onBeforeUnmount(() => {
   cancelMinimapParse()
   rememberScroll()
@@ -769,7 +718,23 @@ onBeforeUnmount(() => {
 })
 defineExpose({
   focus: () => view?.focus(),
+  cursorBounds() {
+    return view?.coordsAtPos(view.state.selection.main.head)
+  },
   jump,
+  applyConflictEdit({ from, to, insert, expected }) {
+    if (!view || view.state.readOnly || from < 0 || to > view.state.doc.length ||
+      view.state.sliceDoc(from, to) !== expected)
+      throw Error('冲突内容已变化，请重新选择要处理的片段。')
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from },
+      effects: EditorView.scrollIntoView(from, { y: 'nearest' }),
+      annotations: isolateHistory.of('full'),
+      userEvent: 'input.resolveConflict',
+    })
+    view.focus()
+  },
   canRunCommand: commandAvailable,
   runCommand(id) {
     view?.focus()
@@ -808,67 +773,7 @@ defineExpose({
 
 <style scoped>
 .code-editor {
-  --code-canvas: #ffffff;
-  --code-ink: #171e2a;
-  --code-gutter: #57647a;
-  --code-gutter-surface: #f5f8fc;
-  --code-symbol-weight: 600;
-  --code-line: #eef4fc;
-  --code-edge: #dce4ee;
-  --code-selection: #dceaff;
-  --code-selection-edge: #9fbce0;
-  --syntax-key: #a40043;
-  --syntax-directive: #773296;
-  --syntax-type: #0046a6;
-  --syntax-macro: #92400c;
-  --syntax-fn: #005b36;
-  --syntax-str: #52620b;
-  --syntax-num: #6123b5;
-  --syntax-comment: #556171;
-  --syntax-doc-tag: #146353;
-  --syntax-member: #37475f;
-  --syntax-parameter: #7b336c;
-  --syntax-operator: #81364d;
-  --syntax-punctuation: #4b5667;
-  --indent-guide: #cad5e4;
-  --syntax-bracket-1: #a32b6a;
-  --syntax-bracket-2: #0f687c;
-  --syntax-bracket-3: #7b5812;
-  --syntax-bracket-4: #38662b;
-  --syntax-bracket-5: #355e96;
-  --syntax-bracket-6: #674692;
   background: var(--code-canvas);
-}
-.dark-code {
-  --code-canvas: #1c2127;
-  --code-ink: #dce4ec;
-  --code-gutter: #8492a0;
-  --code-gutter-surface: var(--code-canvas);
-  --code-symbol-weight: 400;
-  --code-line: #272f38;
-  --code-edge: #303a46;
-  --code-selection: #354856;
-  --code-selection-edge: #526777;
-  --syntax-key: #ff6e97;
-  --syntax-directive: #ff759b;
-  --syntax-type: #63e2eb;
-  --syntax-macro: #58dbf7;
-  --syntax-fn: #93e690;
-  --syntax-str: #d6c99e;
-  --syntax-num: #c39bff;
-  --syntax-comment: #8d99a5;
-  --syntax-doc-tag: #a1ad98;
-  --syntax-member: #a9c2ce;
-  --syntax-parameter: #d9a990;
-  --syntax-operator: #ff87a5;
-  --syntax-punctuation: #bac4cf;
-  --indent-guide: #39434e;
-  --syntax-bracket-1: #dc9aaf;
-  --syntax-bracket-2: #86c5d8;
-  --syntax-bracket-3: #c9b884;
-  --syntax-bracket-4: #8fc6a0;
-  --syntax-bracket-5: #99b8e5;
-  --syntax-bracket-6: #b9a6e0;
 }
 .code-editor :deep(.cm-editor) {
   color: var(--code-ink);
@@ -892,68 +797,6 @@ defineExpose({
 .code-editor :deep(.cm-editor .cm-selectionBackground) {
   background: var(--code-selection) !important;
   box-shadow: inset 0 -1px var(--code-selection-edge);
-}
-.code-editor :deep(.cpp-ink-key),
-.code-editor :deep(.cpp-ink-modifier) {
-  color: var(--syntax-key);
-}
-.code-editor :deep(.cpp-ink-parameter) {
-  color: var(--syntax-parameter);
-}
-.code-editor :deep(.cpp-ink-member) {
-  color: var(--syntax-member);
-}
-.code-editor :deep(.cpp-ink-macro) {
-  color: var(--syntax-macro);
-}
-.code-editor :deep(.cpp-ink-type) {
-  color: var(--syntax-type);
-}
-.code-editor :deep(.cpp-ink-call) {
-  color: var(--syntax-fn);
-}
-.code-editor :deep(.cpp-ink-directive) {
-  color: var(--syntax-directive);
-}
-.code-editor :deep(.cpp-ink-operator) {
-  color: var(--syntax-operator);
-}
-.code-editor :deep(.cpp-ink-number) {
-  color: var(--syntax-num);
-}
-.code-editor :deep(.cpp-ink-punctuation) {
-  color: var(--syntax-punctuation, var(--text));
-}
-.code-editor :deep(.cpp-ink-bracket-1) {
-  color: var(--syntax-bracket-1);
-}
-.code-editor :deep(.cpp-ink-bracket-2) {
-  color: var(--syntax-bracket-2);
-}
-.code-editor :deep(.cpp-ink-bracket-3) {
-  color: var(--syntax-bracket-3);
-}
-.code-editor :deep(.cpp-ink-bracket-4) {
-  color: var(--syntax-bracket-4);
-}
-.code-editor :deep(.cpp-ink-bracket-5) {
-  color: var(--syntax-bracket-5);
-}
-.code-editor :deep(.cpp-ink-bracket-6) {
-  color: var(--syntax-bracket-6);
-}
-.code-editor :deep(.cpp-ink-string) {
-  color: var(--syntax-str);
-}
-.code-editor :deep(.cpp-ink-comment),
-.code-editor :deep(.cpp-ink-doc-tag) {
-  color: var(--syntax-comment);
-}
-.code-editor :deep(.cpp-ink-doc-tag) {
-  color: var(--syntax-doc-tag);
-}
-.code-editor :deep(.cpp-ink-text) {
-  color: var(--code-ink, var(--text));
 }
 .code-editor :deep(.cpp-semantic-token .cpp-syntax-token) {
   color: inherit;

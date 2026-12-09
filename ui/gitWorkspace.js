@@ -14,6 +14,7 @@ export function gitError(error) {
 const actionNames = {
   status: '读取 Git 状态', options: '读取分支和远端', history: '读取提交历史',
   commitDetails: '读取提交详情', diff: '读取文件差异', stage: '暂存文件', unstage: '取消暂存',
+  blame: '读取逐行追溯', worktrees: '读取 Git 工作树', conflict: '读取合并冲突', resolveConflict: '标记冲突已解决',
   stageAll: '批量暂存', stageTracked: '暂存已跟踪变更', unstageAll: '批量取消暂存',
   commit: '提交变更', commitSelected: '提交所选变更', discard: '放弃变更', switch: '切换分支', createBranch: '创建分支',
   stashes: '读取储藏记录', stashTracked: '储藏已跟踪变更', stashAll: '储藏全部变更',
@@ -64,7 +65,7 @@ export function gitProblem(error, action) {
 const success = {
   stage: '已暂存。', unstage: '已取消暂存。', stageAll: '已全部暂存。',
   unstageAll: '已取消全部暂存。', stageTracked: '已暂存已跟踪变更。', commit: '提交已创建。',
-  commitSelected: '所选变更已提交。', discard: '已放弃所选变更。',
+  commitSelected: '所选变更已提交。', discard: '已放弃所选变更。', resolveConflict: '已标记为已解决。',
   createBranch: '已创建分支。', stashTracked: '已储藏已跟踪变更。', stashAll: '已储藏全部变更。',
   applyStash: '已应用储藏。',
   switch: '已切换分支。', fetch: '已获取远端更新。', pull: '已拉取。', push: '已推送。',
@@ -73,9 +74,11 @@ const success = {
 export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange, notify) {
   const repositories = shallowRef(new Map())
   const selected = ref('')
-  const directory = computed(() =>
-    roots.value.includes(selected.value) ? selected.value : preferredRoot.value || roots.value[0],
-  )
+  const directory = computed(() => {
+    if (roots.value.includes(selected.value)) return selected.value
+    if (roots.value.includes(preferredRoot.value)) return preferredRoot.value
+    return roots.value[0]
+  })
   const result = computed(() => repositories.value.get(directory.value))
   const repository = computed(() => result.value?.repository)
   const busy = ref('')
@@ -145,13 +148,13 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
     feedback.value = ''
     try {
       await request(folder, action, options)
-      if (['switch', 'pull', 'stashTracked', 'stashAll', 'applyStash', 'discard'].includes(action) ||
+      if (['switch', 'pull', 'stashTracked', 'stashAll', 'applyStash', 'discard', 'resolveConflict'].includes(action) ||
         (action === 'createBranch' && options.checkout)) onWorktreeChange()
       await refresh([folder])
       if (directory.value === folder) feedback.value = success[action]
       return true
     } catch (cause) {
-      if (action === 'applyStash' || action === 'discard') onWorktreeChange()
+      if (['applyStash', 'discard', 'resolveConflict'].includes(action)) onWorktreeChange()
       const problem = gitProblem(cause, action)
       if (inline && directory.value === folder) error.value = problem
       else notify(problem)
@@ -194,6 +197,7 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
     }
     return paths
   })
-  const entriesFor = (folder) => repositories.value.get(folder)?.repository?.status.entries ?? []
-  return { selected, directory, result, repository, marks, ignored, entriesFor, busy, feedback, error, refresh, schedule, run }
+  const repositoryFor = (folder) => repositories.value.get(folder)?.repository
+  const entriesFor = (folder) => repositoryFor(folder)?.status.entries ?? []
+  return { selected, directory, result, repository, repositoryFor, marks, ignored, entriesFor, busy, feedback, error, refresh, schedule, run }
 }

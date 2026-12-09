@@ -82,12 +82,12 @@ function tabsKey(event) {
 
 async function copy(session = active.value) {
   const text = session?.terminal.getSelection()
-  if (text) await api.copyTerminalText(text)
+  if (text) await api.writeClipboardText(text)
 }
 
 async function paste(session = active.value) {
   if (!session?.connected) return
-  const text = await api.readTerminalClipboard()
+  const text = await api.readClipboardText()
   if (text && session.connected) session.terminal.paste(text)
 }
 

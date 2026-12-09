@@ -1278,3 +1278,129 @@ footer {
 .git-mark:is([data-kind='D'], [data-kind='U']) { color: #a92e48; }
 :root[data-theme='dark'] .git-mark:is([data-kind='A'], [data-kind='?']) { color: #8cdbab; }
 :root[data-theme='dark'] .git-mark:is([data-kind='D'], [data-kind='U']) { color: #ffa7b4; }
+
+.code-editor, .git-conflict {
+  --code-canvas: #ffffff;
+  --code-ink: #171e2a;
+  --code-gutter: #57647a;
+  --code-gutter-surface: #f5f8fc;
+  --code-symbol-weight: 600;
+  --code-line: #eef4fc;
+  --code-edge: #dce4ee;
+  --code-selection: #dceaff;
+  --code-selection-edge: #9fbce0;
+  --syntax-key: #a40043;
+  --syntax-directive: #773296;
+  --syntax-type: #0046a6;
+  --syntax-macro: #92400c;
+  --syntax-fn: #005b36;
+  --syntax-str: #52620b;
+  --syntax-num: #6123b5;
+  --syntax-comment: #556171;
+  --syntax-doc-tag: #146353;
+  --syntax-member: #37475f;
+  --syntax-parameter: #7b336c;
+  --syntax-operator: #81364d;
+  --syntax-punctuation: #4b5667;
+  --indent-guide: #cad5e4;
+  --syntax-bracket-1: #a32b6a;
+  --syntax-bracket-2: #0f687c;
+  --syntax-bracket-3: #7b5812;
+  --syntax-bracket-4: #38662b;
+  --syntax-bracket-5: #355e96;
+  --syntax-bracket-6: #674692;
+}
+.code-editor.dark-code, :root[data-theme='dark'] .git-conflict {
+  --code-canvas: #1c2127;
+  --code-ink: #dce4ec;
+  --code-gutter: #8492a0;
+  --code-gutter-surface: var(--code-canvas);
+  --code-symbol-weight: 400;
+  --code-line: #272f38;
+  --code-edge: #303a46;
+  --code-selection: #354856;
+  --code-selection-edge: #526777;
+  --syntax-key: #ff6e97;
+  --syntax-directive: #ff759b;
+  --syntax-type: #63e2eb;
+  --syntax-macro: #58dbf7;
+  --syntax-fn: #93e690;
+  --syntax-str: #d6c99e;
+  --syntax-num: #c39bff;
+  --syntax-comment: #8d99a5;
+  --syntax-doc-tag: #a1ad98;
+  --syntax-member: #a9c2ce;
+  --syntax-parameter: #d9a990;
+  --syntax-operator: #ff87a5;
+  --syntax-punctuation: #bac4cf;
+  --indent-guide: #39434e;
+  --syntax-bracket-1: #dc9aaf;
+  --syntax-bracket-2: #86c5d8;
+  --syntax-bracket-3: #c9b884;
+  --syntax-bracket-4: #8fc6a0;
+  --syntax-bracket-5: #99b8e5;
+  --syntax-bracket-6: #b9a6e0;
+}
+
+.cpp-ink-key,
+.cpp-ink-modifier {
+  color: var(--syntax-key);
+}
+.cpp-ink-parameter {
+  color: var(--syntax-parameter);
+}
+.cpp-ink-member {
+  color: var(--syntax-member);
+}
+.cpp-ink-macro {
+  color: var(--syntax-macro);
+}
+.cpp-ink-type {
+  color: var(--syntax-type);
+}
+.cpp-ink-call {
+  color: var(--syntax-fn);
+}
+.cpp-ink-directive {
+  color: var(--syntax-directive);
+}
+.cpp-ink-operator {
+  color: var(--syntax-operator);
+}
+.cpp-ink-number {
+  color: var(--syntax-num);
+}
+.cpp-ink-punctuation {
+  color: var(--syntax-punctuation, var(--text));
+}
+.cpp-ink-bracket-1 {
+  color: var(--syntax-bracket-1);
+}
+.cpp-ink-bracket-2 {
+  color: var(--syntax-bracket-2);
+}
+.cpp-ink-bracket-3 {
+  color: var(--syntax-bracket-3);
+}
+.cpp-ink-bracket-4 {
+  color: var(--syntax-bracket-4);
+}
+.cpp-ink-bracket-5 {
+  color: var(--syntax-bracket-5);
+}
+.cpp-ink-bracket-6 {
+  color: var(--syntax-bracket-6);
+}
+.cpp-ink-string {
+  color: var(--syntax-str);
+}
+.cpp-ink-comment,
+.cpp-ink-doc-tag {
+  color: var(--syntax-comment);
+}
+.cpp-ink-doc-tag {
+  color: var(--syntax-doc-tag);
+}
+.cpp-ink-text {
+  color: var(--code-ink, var(--text));
+}

@@ -18,6 +18,10 @@ enum Action {
     History,
     CommitDetails,
     Stashes,
+    Blame,
+    Worktrees,
+    Conflict,
+    ResolveConflict,
     Stage,
     Unstage,
     Discard,
@@ -55,6 +59,10 @@ struct Request {
     previous: Option<String>,
     #[serde(default)]
     offset: u32,
+    #[serde(default)]
+    line: u32,
+    contents: Option<String>,
+    expected: Option<String>,
     #[serde(default)]
     current: bool,
     #[serde(default)]
@@ -818,6 +826,289 @@ fn git_paths(root: &Path, options: &[&str], paths: &[&str]) -> Result<String, St
     git(root, &args)?.checked()
 }
 
+fn worktrees(root: &Path) -> Result<Value, String> {
+    let nul_output = git(root, &["worktree", "list", "--porcelain", "-z"])?;
+    let (output, record_separator, field_separator) =
+        if !nul_output.success && nul_output.stderr.contains("unknown switch `z'") {
+            let legacy = git(root, &["worktree", "list", "--porcelain"])?.checked()?;
+            (legacy.replace("\r\n", "\n"), "\n\n", '\n')
+        } else {
+            (nul_output.checked()?, "\0\0", '\0')
+        };
+    let current = repository_key(root);
+    let mut entries = Vec::new();
+    for record in output.split(record_separator) {
+        let mut fields = record.split_terminator(field_separator);
+        let Some(path) = fields
+            .next()
+            .and_then(|field| field.strip_prefix("worktree "))
+        else {
+            continue;
+        };
+        let mut entry =
+            json!({ "path": path, "current": repository_key(Path::new(path)) == current });
+        for field in fields {
+            let (key, value) = field.split_once(' ').unwrap_or((field, ""));
+            match key {
+                "HEAD" => entry["head"] = json!(value),
+                "branch" => {
+                    entry["branch"] = json!(value.strip_prefix("refs/heads/").unwrap_or(value))
+                }
+                "locked" | "prunable" | "bare" | "detached" => entry[key] = json!(true),
+                _ => {}
+            }
+        }
+        entries.push(entry);
+    }
+    Ok(json!(entries))
+}
+
+fn blame(root: &Path, request: &Request) -> Result<Value, String> {
+    let path = path_in_repository(&request.path)?;
+    if request.line == 0 {
+        return Err("请选择有效的文件行。".to_owned());
+    }
+    let line = format!("{},{}", request.line, request.line);
+    let mut args = vec!["blame", "--line-porcelain", "-L", &line];
+    if let Some(contents) = request.contents.as_deref() {
+        if contents.len() > COMPARE_LIMIT {
+            return Err("文件草稿超过 2 MiB，请保存后再追溯。".to_owned());
+        }
+        args.extend(["--contents", "-"]);
+    }
+    args.extend(["--", path]);
+    let output = git_with_input(root, &args, request.contents.as_deref().map(str::as_bytes))?;
+    let beyond_end = output.stderr.lines().any(|message| {
+        message
+            .strip_prefix("fatal: file ")
+            .and_then(|message| message.rsplit_once(" has only "))
+            .and_then(|(_, count)| count.split_whitespace().next())
+            .and_then(|count| count.parse::<u32>().ok())
+            .is_some_and(|count| request.line > count)
+    });
+    if !output.success
+        && (beyond_end
+            || ["no such path", "no such ref: HEAD", "bad revision 'HEAD'"]
+                .iter()
+                .any(|message| output.stderr.contains(message)))
+    {
+        return Ok(json!({ "line": request.line }));
+    }
+    let output = output.checked()?;
+    let mut lines = output.lines();
+    let mut header = lines
+        .next()
+        .ok_or("无法读取逐行追溯结果。")?
+        .split_whitespace();
+    let id = commit_hash(header.next().ok_or("逐行追溯缺少提交标识。")?)?;
+    if id.bytes().all(|byte| byte == b'0') {
+        return Ok(json!({ "line": request.line }));
+    }
+    let original_line = header.next().and_then(|value| value.parse::<u32>().ok());
+    let mut author = None;
+    let mut author_time = None;
+    let mut subject = None;
+    for line in lines {
+        if let Some(value) = line.strip_prefix("author ") {
+            author = Some(value);
+        } else if let Some(value) = line.strip_prefix("author-time ") {
+            author_time = value.parse::<i64>().ok();
+        } else if let Some(value) = line.strip_prefix("summary ") {
+            subject = Some(value);
+        }
+    }
+    Ok(json!({
+        "line": request.line, "id": id, "originalLine": original_line,
+        "author": author, "authorTime": author_time, "subject": subject,
+    }))
+}
+
+struct ConflictIndex {
+    stages: [Option<(String, String)>; 3],
+    signature: String,
+}
+
+fn conflict_index(root: &Path, path: &str) -> Result<ConflictIndex, String> {
+    let output = git(root, &["ls-files", "--unmerged", "-z", "--", path])?.checked()?;
+    if output.is_empty() {
+        return Err("此文件的冲突状态已变化，请刷新后重试。".to_owned());
+    }
+    let mut stages = [None, None, None];
+    for entry in output.split_terminator('\0') {
+        let (header, returned_path) = entry.split_once('\t').ok_or("Git 冲突索引无效。")?;
+        if returned_path != path {
+            return Err("Git 返回的冲突文件与选中路径不同。".to_owned());
+        }
+        let mut fields = header.split_whitespace();
+        let mode = fields.next().ok_or("Git 冲突缺少文件类型。")?;
+        let id = commit_hash(fields.next().ok_or("Git 冲突缺少版本。")?)?;
+        let stage = match fields.next() {
+            Some("1") => 0,
+            Some("2") => 1,
+            Some("3") => 2,
+            _ => return Err("Git 冲突版本无效。".to_owned()),
+        };
+        stages[stage] = Some((mode.to_owned(), id.to_owned()));
+    }
+    let mut hash = DefaultHasher::new();
+    output.hash(&mut hash);
+    Ok(ConflictIndex {
+        stages,
+        signature: format!("{:016x}", hash.finish()),
+    })
+}
+
+fn conflict_marker_size(root: &Path, path: &str) -> Result<usize, String> {
+    let attributes = git(
+        root,
+        &["check-attr", "-z", "conflict-marker-size", "--", path],
+    )?
+    .checked()?;
+    Ok(attributes
+        .split('\0')
+        .nth(2)
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|length| *length > 0)
+        .unwrap_or(7))
+}
+
+fn conflict_revision(
+    root: &Path,
+    path: &str,
+    entry: Option<&(String, String)>,
+) -> Result<Revision, String> {
+    let Some((mode, id)) = entry else {
+        return Ok(revision(path, None));
+    };
+    if matches!(mode.as_str(), "100644" | "100755") {
+        let size = git(root, &["cat-file", "-s", id])?
+            .checked()?
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "Git 冲突文件大小无效。")?;
+        if size <= COMPARE_LIMIT {
+            let contents = git(root, &["cat-file", "blob", id])?.checked_raw()?;
+            return Ok(revision(path, Some(&contents)));
+        }
+    }
+    Ok(Revision {
+        path: path.to_owned(),
+        text: None,
+        exists: true,
+    })
+}
+
+fn conflict_source(root: &Path, references: &[&str]) -> Result<Option<Value>, String> {
+    for reference in references {
+        let output = git(
+            root,
+            &[
+                "show",
+                "-s",
+                "--no-show-signature",
+                "--format=%H%x00%h%x00%an",
+                reference,
+                "--",
+            ],
+        )?;
+        if !output.success {
+            continue;
+        }
+        let record = output.checked()?;
+        let mut fields = record.trim_end_matches(['\r', '\n']).splitn(3, '\0');
+        let id = commit_hash(fields.next().ok_or("Git 冲突来源缺少提交标识。")?)?;
+        let short_id = fields.next().ok_or("Git 冲突来源缺少短提交号。")?;
+        let author = fields.next().ok_or("Git 冲突来源缺少提交作者。")?;
+        return Ok(Some(
+            json!({ "id": id, "shortId": short_id, "author": author }),
+        ));
+    }
+    Ok(None)
+}
+
+fn conflict(root: &Path, request: &Request) -> Result<Value, String> {
+    let path = path_in_repository(&request.path)?;
+    let index = conflict_index(root, path)?;
+    let (working, working_path) = file_revision(root, path)?;
+    let [base, current, incoming] = &index.stages;
+    Ok(json!({
+        "markerSize": conflict_marker_size(root, path)?,
+        "signature": index.signature,
+        "base": conflict_revision(root, path, base.as_ref())?,
+        "left": conflict_revision(root, path, current.as_ref())?,
+        "right": conflict_revision(root, path, incoming.as_ref())?,
+        "leftSource": conflict_source(root, &["HEAD"])?,
+        "rightSource": conflict_source(root, &["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD"])?,
+        "working": working, "workingPath": working_path,
+        "canChooseVersion": index.stages.iter().flatten().all(|(mode, _)| mode != "160000"),
+    }))
+}
+
+fn remaining_conflict_markers(text: &str, length: usize) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start_matches('\u{feff}');
+        let Some(&byte) = line.as_bytes().first() else {
+            return false;
+        };
+        if !matches!(byte, b'<' | b'>' | b'|') {
+            return false;
+        }
+        let count = line.bytes().take_while(|current| *current == byte).count();
+        count == length && (line.len() == count || line.as_bytes().get(count) == Some(&b' '))
+    })
+}
+
+fn resolve_conflict(root: &Path, request: &Request) -> Result<String, String> {
+    let path = path_in_repository(&request.path)?;
+    let index = conflict_index(root, path)?;
+    if request.expected.as_deref() != Some(&index.signature) {
+        return Err("冲突版本已更新，请重新打开此文件。".to_owned());
+    }
+    protect_dirty(root, request, &[path])?;
+    match request.text.as_str() {
+        "current" | "incoming" => {
+            let current = request.text == "current";
+            if index
+                .stages
+                .iter()
+                .flatten()
+                .any(|(mode, _)| mode == "160000")
+            {
+                return Err("请在终端处理子模块冲突。".to_owned());
+            }
+            let stage = if current { 1 } else { 2 };
+            let Some((mode, id)) = &index.stages[stage] else {
+                return git_paths(root, &["rm", "--force"], &[path]);
+            };
+            let side = if current { "--ours" } else { "--theirs" };
+            git_paths(root, &["checkout", side], &[path])?;
+            // Stage the chosen blob even when checkout filters change the working copy bytes.
+            let record = format!("{mode} {id}\t{path}\0");
+            return git_with_input(
+                root,
+                &["update-index", "-z", "--index-info"],
+                Some(record.as_bytes()),
+            )?
+            .checked();
+        }
+        "result" => {
+            let (working, working_path) = file_revision(root, path)?;
+            let (Some(text), Some(_)) = (working.text, working_path) else {
+                return Err("请先保存可编辑的合并结果，或者选择一个文件版本。".to_owned());
+            };
+            if remaining_conflict_markers(&text, conflict_marker_size(root, path)?) {
+                return Err("此文件还有未处理的冲突标记。".to_owned());
+            }
+            let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+            if request.contents.as_deref() != Some(normalized.as_str()) {
+                return Err("磁盘上的合并结果已变化，请重新打开文件核对。".to_owned());
+            }
+        }
+        _ => return Err("请选择有效的冲突处理方式。".to_owned()),
+    }
+    git_paths(root, &["add", "--all"], &[path])
+}
+
 fn operation(request: Request) -> Result<Value, String> {
     let Some(root) = repository(&request.directory)? else {
         return if request.action == Action::Status {
@@ -834,6 +1125,10 @@ fn operation(request: Request) -> Result<Value, String> {
         Action::History => return history(&root, &request),
         Action::CommitDetails => return commit_details(&root, &request),
         Action::Stashes => return Ok(json!(stashes(&root)?)),
+        Action::Worktrees => return worktrees(&root),
+        Action::Blame => return blame(&root, &request),
+        Action::Conflict => return conflict(&root, &request),
+        Action::ResolveConflict => return Ok(json!(resolve_conflict(&root, &request)?)),
         _ => {}
     }
     let state = status(&root, request.action == Action::Status)?;
@@ -847,7 +1142,11 @@ fn operation(request: Request) -> Result<Value, String> {
         | Action::Options
         | Action::History
         | Action::CommitDetails
-        | Action::Stashes => {
+        | Action::Stashes
+        | Action::Blame
+        | Action::Worktrees
+        | Action::Conflict
+        | Action::ResolveConflict => {
             return Err("Git 操作无效。".to_owned());
         }
         Action::Stage | Action::Unstage | Action::Discard | Action::CommitSelected => {

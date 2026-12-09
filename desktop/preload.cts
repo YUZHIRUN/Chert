@@ -1,13 +1,14 @@
 import { contextBridge, ipcRenderer } from 'electron'
 const methods = [
   'git',
+  'openGitWorktree',
   'openTerminal',
   'writeTerminal',
   'resizeTerminal',
   'closeTerminal',
   'acknowledgeTerminal',
-  'copyTerminalText',
-  'readTerminalClipboard',
+  'writeClipboardText',
+  'readClipboardText',
   'initial',
   'chooseRoot',
   'addRoot',

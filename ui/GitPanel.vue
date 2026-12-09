@@ -1,8 +1,9 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, Diff, Ellipsis, File, FolderOpen, GitBranchPlus, Minus, Plus, RefreshCw, Undo2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, Diff, Ellipsis, File, FolderOpen, GitBranchPlus, Minus, PanelsTopLeft, Plus, RefreshCw, TriangleAlert, Undo2 } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
 import GitHistory from './GitHistory.vue'
+import GitWorktrees from './GitWorktrees.vue'
 import PaneDivider from './PaneDivider.vue'
 import NoticeMessage from './NoticeMessage.vue'
 import { gitMark, gitProblem } from './gitWorkspace.js'
@@ -13,11 +14,12 @@ const props = defineProps({
   result: Object,
   busy: String,
   error: Object,
+  historyTarget: Object,
   refresh: { type: Function, required: true },
   run: { type: Function, required: true },
   request: { type: Function, required: true },
 })
-const emit = defineEmits(['select-root', 'diff', 'open-file', 'reveal-file', 'notification'])
+const emit = defineEmits(['select-root', 'diff', 'open-file', 'reveal-file', 'open-worktree', 'notification'])
 const historyExpanded = ref(false)
 const historyOpened = ref(false)
 const workspace = ref(null)
@@ -94,6 +96,7 @@ function toggleSection(id) {
   localStorage.setItem('chert.git.' + id + 'Expanded', String(expanded.value[id]))
 }
 
+const worktreeDialog = ref(null)
 const moreMenu = ref(null)
 const moreButton = ref(null)
 const moreOpen = ref(false)
@@ -137,15 +140,24 @@ const groups = computed(() => {
   const index = []
   const working = []
   for (const entry of repository.value?.status.entries ?? []) {
-    if (entry.index !== '.' && !entry.conflict) index.push(entry)
-    if (entry.worktree !== '.' || entry.conflict) working.push(entry)
+    if (entry.conflict) continue
+    if (entry.index !== '.') index.push(entry)
+    if (entry.worktree !== '.') working.push(entry)
   }
   return [
     { id: 'staged', label: '已暂存', staged: true, entries: index },
     { id: 'working', label: '工作区变更', staged: false, entries: working },
   ]
 })
-const conflicted = computed(() => repository.value?.status.entries.some((entry) => entry.conflict))
+const conflictEntries = computed(() => repository.value?.status.entries.filter((entry) => entry.conflict) ?? [])
+const conflicted = computed(() => conflictEntries.value.length > 0)
+
+watch([() => props.historyTarget, () => props.directory], ([target, directory]) => {
+  if (target?.directory === directory && target) {
+    historyOpened.value = true
+    historyExpanded.value = true
+  }
+}, { immediate: true })
 const hasTrackedChanges = computed(() => groups.value[1].entries.some((entry) => entry.worktree !== '?'))
 const labels = { M: '已修改', A: '已新增', D: '已删除', R: '已重命名', C: '已复制', T: '文件类型已变化', U: '有冲突', '?': '未跟踪' }
 
@@ -262,6 +274,11 @@ function toggleMore() {
   popup.focus()
 }
 
+function showWorktrees() {
+  moreMenu.value.hidePopover()
+  worktreeDialog.value.show()
+}
+
 function moreAction(action) {
   moreMenu.value.hidePopover()
   moreButton.value.focus()
@@ -328,7 +345,7 @@ watch(() => props.directory, () => {
     <div class="side-head git-heading">
       <strong>源代码管理</strong>
       <div class="git-toolbar">
-        <button class="git-icon" aria-label="提交已暂存变更" title="提交已暂存变更" :disabled="!!busy || !groups[0].entries.length" @click="openAction('commit')"><Check :size="16" /></button>
+        <button class="git-icon" aria-label="提交已暂存变更" title="提交已暂存变更" :disabled="!!busy || !groups[0].entries.length || conflicted" @click="openAction('commit')"><Check :size="16" /></button>
         <button class="git-icon" aria-label="刷新 Git 状态" title="刷新 Git 状态" :disabled="!!busy || !directory" @click="refresh([directory])"><RefreshCw :size="15" /></button>
         <button ref="moreButton" class="git-icon" aria-label="更多 Git 操作" title="更多 Git 操作"
           aria-haspopup="dialog" :aria-expanded="moreOpen" :disabled="!repository" @click="toggleMore">
@@ -347,6 +364,7 @@ watch(() => props.directory, () => {
           <hr />
           <button :disabled="!!busy || repository?.status.unborn"
             @click="openAction('createBranch')"><GitBranchPlus :size="14" />新建分支…</button>
+          <button @click="showWorktrees"><PanelsTopLeft :size="14" aria-hidden="true" />Git 工作树…</button>
           <hr />
           <button :disabled="!!busy || repository?.status.unborn || conflicted || !(hasTrackedChanges || groups[0].entries.length)"
             @click="openAction('stashTracked')"><Archive :size="14" />储藏已跟踪变更…</button>
@@ -369,6 +387,18 @@ watch(() => props.directory, () => {
     <p v-else-if="directory && !result" class="git-note" role="status">正在读取仓库…</p>
     <p v-else-if="result && !repository" class="git-note">当前工程不在 Git 仓库内。</p>
     <template v-if="repository">
+      <section v-if="conflicted" class="git-conflicts" aria-label="冲突文件">
+        <h3><TriangleAlert :size="15" />冲突文件 <small>{{ conflictEntries.length }}</small></h3>
+        <div class="git-conflict-files">
+          <button v-for="entry in conflictEntries" :key="entry.path" type="button" class="git-file"
+            :aria-label="'处理冲突 ' + entry.path" :title="entry.path"
+            @click="emit('diff', { directory, entry, staged: false })">
+            <FileGlyph :name="nameOf(entry.path)" :size="15" />
+            <span><strong>{{ nameOf(entry.path) }}</strong><small>{{ entry.path }}</small></span>
+            <i class="git-mark" data-kind="U" title="合并冲突">U</i>
+          </button>
+        </div>
+      </section>
       <div ref="workspace" class="git-workspace">
         <div id="git-change-sections" ref="sections" class="git-content"
           :class="{ 'git-content-compact': historyExpanded && !changesExpanded }"
@@ -438,12 +468,13 @@ watch(() => props.directory, () => {
           </h3>
           <div id="git-history-content" v-show="historyExpanded" class="git-history-content">
             <GitHistory v-if="historyOpened" :directory="directory" :request="request"
-              :version="historyVersion" :visible="historyExpanded"
+              :version="historyVersion" :visible="historyExpanded" :target="historyTarget"
               @diff="emit('diff', $event)" @notification="emit('notification', $event)" />
           </div>
         </section>
       </div>
     </template>
+    <GitWorktrees ref="worktreeDialog" :directory="directory" :request="request" @open="emit('open-worktree', $event)" />
     <div ref="fileMenu" class="git-more-menu git-file-menu" popover="auto" tabindex="-1" role="menu"
       aria-label="文件变更操作" @keydown="fileMenuKey">
       <p v-if="menuEntries.length > 1" class="git-menu-selection">已选中 {{ menuEntries.length }} 个文件</p>
@@ -519,6 +550,12 @@ watch(() => props.directory, () => {
 
 <style scoped>
 .git-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
+.git-conflicts { flex: none; max-height: 26%; min-height: 62px; display: flex; flex-direction: column; border-bottom: 1px solid var(--line); }
+.git-conflicts h3 { margin: 0; padding: 6px 10px; background: var(--panel); color: #905710; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+:global([data-theme='dark'] .git-conflicts h3) { color: #efbb71; }
+.git-conflicts h3 small { margin-inline-start: auto; color: var(--muted); }
+.git-conflict-files { overflow: auto; padding: 4px 8px; }
+.git-conflict-files button { width: 100%; }
 .git-heading { justify-content: space-between; min-height: 41px; flex: none; }
 .git-toolbar { display: flex; gap: 4px; }
 .git-more-menu {

@@ -52,8 +52,21 @@ function forEachSpan(packet, number, visit) {
     visit(tokens[index], tokens[index + 1], roles[tokens[index + 2] - 1], tokens[index + 3])
 }
 
+export function nextCppSyntaxEditor() {
+  return nextEditor++
+}
+
+export function cppTokenSpans(packet, number) {
+  const spans = []
+  forEachSpan(packet, number, (from, to, role, bracket) => {
+    const classes = tokenClass(role, bracket)
+    if (classes) spans.push({ from, to, classes })
+  })
+  return spans
+}
+
 export function cppTreeSitter(language, overviewEnd, publish, reportError) {
-  const editor = nextEditor++
+  const editor = nextCppSyntaxEditor()
   let retained
   let revision = 0
   let revisionDoc
@@ -105,14 +118,7 @@ export function cppTreeSitter(language, overviewEnd, publish, reportError) {
           this.overviewDoc = doc
           publish({
             doc,
-            spansAt: (number) => {
-              const spans = []
-              forEachSpan(packet, number, (from, to, role, bracket) => {
-                const classes = tokenClass(role, bracket)
-                if (from < 108 && classes) spans.push({ from, to, classes })
-              })
-              return spans
-            },
+            spansAt: (number) => cppTokenSpans(packet, number).filter(({ from }) => from < 108),
           })
         }
 

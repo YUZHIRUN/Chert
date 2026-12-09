@@ -4,6 +4,7 @@ import {
   computed,
   provide,
   shallowReactive,
+  shallowRef,
   watch,
   nextTick,
   onMounted,
@@ -40,6 +41,7 @@ import WorkbenchDialog from './WorkbenchDialog.vue'
 import WorkbenchNotifications from './WorkbenchNotifications.vue'
 import { errorText, operationFailure } from './noticeMessage.js'
 import EditorNavigation from './EditorNavigation.vue'
+import GitBlame from './GitBlame.vue'
 import MarkdownLayout from './MarkdownLayout.vue'
 import {
   editorFonts,
@@ -101,6 +103,7 @@ const workbenchDialog = ref(null)
 const pickerMode = ref('commands')
 const pos = computed(() => focusedGroup.value.position)
 const tabMenu = ref(null)
+const codeMenu = shallowRef(null)
 const switcher = ref(null)
 const switchEntries = ref([])
 const switchIndex = ref(0)
@@ -194,10 +197,13 @@ const documentFor = (tab) => tab?.gitDiff ? tab.sourceDocument : tab
 const activeDocument = computed(() => documentFor(active.value))
 const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiffView = defineAsyncComponent(() => import('./GitDiffView.vue'))
+const GitConflictView = defineAsyncComponent(() => import('./GitConflictView.vue'))
+const gitHistoryTarget = ref(null)
+const resolvingConflict = ref(false)
 const GitStatus = defineAsyncComponent(() => import('./GitStatus.vue'))
 const requestGit = (...args) => api.git(...args)
 const {
-  selected: gitProject, directory: gitDirectory, result: gitResult, repository: gitRepository,
+  selected: gitProject, directory: gitDirectory, result: gitResult, repository: gitRepository, repositoryFor: gitRepositoryFor,
   marks: gitMarks, ignored: gitIgnored, entriesFor: gitEntries, refresh: refreshGit, schedule: scheduleGit, run: executeGit,
   busy: gitBusy, error: gitFailure, feedback: gitFeedback,
 } = useGitWorkspace(roots, computed(() => active.value?.gitDiff?.directory || owningRoot(active.value?.path, roots.value)), requestGit, () => {
@@ -342,6 +348,8 @@ const languageOf = (path) =>
 const treeRevision = ref(0)
 const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
 const treeMutation = ref(false)
+const applyingRootRemoval = ref(false)
+const rootRemovalPending = ref(false)
 const fileClipboard = ref(null)
 const checking = new Set()
 let stopWatching,
@@ -527,6 +535,93 @@ function tabMenuKey(event) {
   event.stopPropagation()
   items[next]?.focus()
 }
+function showCodeMenu(event, view, group, blameTab) {
+  if (!(event.target instanceof Element) || !event.target.closest('.cm-content, .cm-scroller')) return
+  focusGroup(group)
+  menu.value = ''
+  tabMenu.value = null
+  const keyboard = event.type === 'keydown' || (!event.clientX && !event.clientY)
+  const selection = view.state.selection
+  const position = keyboard ? selection.main.head : view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+  if (!keyboard && position !== null &&
+      !selection.ranges.some((range) => !range.empty && range.from <= position && position <= range.to))
+    view.dispatch({ selection: { anchor: position } })
+  const bounds = view.coordsAtPos(view.state.selection.main.head) || view.dom.getBoundingClientRect()
+  const context = {
+    view, group, blameTab, position,
+    x: keyboard ? bounds.left : event.clientX,
+    y: keyboard ? bounds.bottom : event.clientY,
+  }
+  codeMenu.value = context
+  nextTick(() => {
+    const popup = document.querySelector('.editor-code-menu')
+    if (!popup || codeMenu.value !== context) return
+    popup.style.left = Math.max(4, Math.min(context.x, innerWidth - popup.offsetWidth - 4)) + 'px'
+    popup.style.top = Math.max(4, Math.min(context.y, innerHeight - popup.offsetHeight - 4)) + 'px'
+    popup.querySelector('button:not(:disabled)')?.focus()
+  })
+}
+
+async function editorClipboard(view, action) {
+  const { doc, selection } = view.state
+  const current = () => view.dom.isConnected && !view.state.readOnly &&
+    view.state.doc === doc && view.state.selection.eq(selection)
+  if (action === 'paste') {
+    const contents = await api.readClipboardText()
+    if (contents && current())
+      view.dispatch({ ...view.state.replaceSelection(contents), scrollIntoView: true, userEvent: 'input.paste' })
+  } else {
+    const contents = selection.ranges.filter((range) => !range.empty)
+      .map(({ from, to }) => doc.sliceString(from, to)).join(view.state.lineBreak)
+    if (!contents) return
+    await api.writeClipboardText(contents)
+    if (action === 'cut' && current())
+      view.dispatch({ ...view.state.replaceSelection(''), scrollIntoView: true, userEvent: 'delete.cut' })
+  }
+}
+
+const codeMenuRows = computed(() => {
+  const context = codeMenu.value
+  if (!context) return []
+  const { view, group, blameTab, position } = context
+  const readOnly = view.state.readOnly
+  const empty = view.state.selection.ranges.every((range) => range.empty)
+  const editor = editors.get(group.id)
+  const items = [
+    { label: '撤销', shortcut: 'Ctrl+Z', disabled: readOnly, action: () => editor?.undo() },
+    { label: '重做', shortcut: 'Ctrl+Shift+Z', disabled: readOnly, action: () => editor?.redo() },
+    { label: '剪切', shortcut: 'Ctrl+X', divider: true, disabled: readOnly || empty, action: () => editorClipboard(view, 'cut') },
+    { label: '复制', shortcut: 'Ctrl+C', disabled: empty, action: () => editorClipboard(view, 'copy') },
+    { label: '粘贴', shortcut: 'Ctrl+V', disabled: readOnly, action: () => editorClipboard(view, 'paste') },
+    { label: '全选', shortcut: 'Ctrl+A', action: () => view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }) },
+    { label: '文件内查找', shortcut: 'Ctrl+F', divider: true, action: async () => {
+      const { openSearchPanel } = await import('@codemirror/search')
+      if (view.dom.isConnected) openSearchPanel(view)
+    } },
+  ]
+  if (blameTab) {
+    items.push({ label: '跳转到定义', shortcut: 'F12',
+      disabled: !root.value || !['c', 'cpp'].includes(blameTab.language), action: definition })
+    if (blameRepository(blameTab)) items.push({
+      label: '查看提交信息', divider: true, action: () => {
+        if (position !== null && view.state.selection.main.head !== position)
+          view.dispatch({ selection: { anchor: position } })
+        group.blamePoint = { x: context.x, y: context.y }
+        group.blameTabId = blameTab.id
+      },
+    })
+  }
+  return items
+})
+
+function closeCodeMenu(action) {
+  const context = codeMenu.value
+  codeMenu.value = null
+  if (!context || !context.view.dom.isConnected) return
+  context.view.focus()
+  if (action) safe(action)
+}
+
 function openSwitcher(cycle = 0) {
   if (!tabs.length) return
   if (!switcher.value.open) {
@@ -667,14 +762,15 @@ async function openPath(path, preview = false) {
 }
 async function openGitDiff({ directory, entry, staged, revision, shortId, base }, background = false) {
   if (!background && !(await closeFragments())) return
-  const key = JSON.stringify([directory, entry.path, staged, revision, base])
+  const conflict = !revision && !!entry.conflict
+  const key = JSON.stringify([directory, entry.path, staged, revision, base, conflict])
   let tab = tabs.find((document) => document.gitDiff?.key === key)
-  const comparison = { key, directory, entry, staged, revision, shortId, base, versions: tab?.gitDiff.versions }
+  const comparison = { key, directory, entry, staged, revision, shortId, base, conflict, versions: tab?.gitDiff.versions }
   if (!tab) {
     tab = shallowReactive({
       id: String(++nextTabId),
       path: '',
-      name: fileName(entry.path) + (shortId ? '（' + shortId + '）' : staged ? '（暂存）' : '（工作区）'),
+      name: fileName(entry.path) + (conflict ? '（冲突）' : shortId ? '（' + shortId + '）' : staged ? '（暂存）' : '（工作区）'),
       text: '',
       get readOnly() { return !this.sourceDocument || this.sourceDocument.readOnly },
       get dirty() { return !!this.sourceDocument?.dirty },
@@ -686,7 +782,7 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base }
   } else tab.gitDiff = comparison
   if (!background) activate(tab)
   try {
-    const versions = await requestGit(directory, 'diff', {
+    const versions = await requestGit(directory, conflict ? 'conflict' : 'diff', {
       path: entry.path,
       staged,
       revision, base,
@@ -696,7 +792,7 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base }
     let sourceDocument = tab.sourceDocument
     let editError
     const path = versions.workingPath
-    if (!sourceDocument && path && (!versions.left.exists || versions.left.text !== null)) {
+    if (!sourceDocument && path && (conflict || !versions.left.exists || versions.left.text !== null)) {
       try {
         sourceDocument = tabs.find((candidate) => candidate.path && pathKey(candidate.path) === pathKey(path))
         if (!sourceDocument && owningRoot(path, roots.value)) {
@@ -718,11 +814,75 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base }
     tab.gitDiff = { ...comparison, versions, editError }
   } catch (error) {
     if (tabs.includes(tab) && tab.gitDiff === comparison) {
-      tab.gitDiff = { ...comparison, error: '无法加载文件差异。' }
-      notify(gitProblem(error, 'diff'))
+      tab.gitDiff = { ...comparison, error: conflict ? '无法加载冲突版本。' : '无法加载文件差异。' }
+      notify(gitProblem(error, conflict ? 'conflict' : 'diff'))
     }
   }
 }
+function openWorktree(path) {
+  if (!path) return
+  if (!roots.value.some((root) => pathKey(root) === pathKey(path))) roots.value = [...roots.value, path]
+  recent.value = [path, ...recent.value.filter((item) => item !== path)].slice(0, 8)
+  gitProject.value = roots.value.find((root) => pathKey(root) === pathKey(path))
+}
+
+function blameRepository(tab) {
+  const directory = owningRoot(tab?.path, roots.value)
+  const repository = gitRepositoryFor(directory)
+  return repository && within(tab.path, repository.root) ? { directory, repository } : null
+}
+
+async function blameLine(tab, line) {
+  const document = tab.state?.doc
+  // The editable position after a final newline is outside Git's line range.
+  if (document && (line < 1 || line > document.lines || document.line(line).from === document.length))
+    return null
+  const location = blameRepository(tab)
+  if (!location) throw Error('请先打开 Git 工程中的文件。')
+  const info = await requestGit(location.directory, 'blame', {
+    path: workspacePathLabel(tab.path, [location.repository.root]), line,
+    contents: tab.dirty ? textOf(tab) : undefined,
+  })
+  return { ...info, directory: location.directory }
+}
+
+function showBlameCommit(result) {
+  sidebar.value = 'git'
+  gitProject.value = result.directory
+  gitHistoryTarget.value = { ...result, date: result.authorTime ? new Date(result.authorTime * 1000).toISOString() : undefined }
+}
+
+function canEditConflict(tab) {
+  const document = documentFor(tab)
+  return !!document && !document.readOnly && !document.missing && !document.conflict
+}
+
+function conflictIsUnresolved(comparison) {
+  return gitEntries(comparison.directory).some((entry) => entry.path === comparison.entry.path && entry.conflict)
+}
+
+async function resolveConflict(tab, mode) {
+  const comparison = tab?.gitDiff
+  if (!comparison?.conflict || !comparison.versions || !conflictIsUnresolved(comparison) ||
+    resolvingConflict.value || gitBusy.value) return
+  const document = documentFor(tab)
+  resolvingConflict.value = true
+  try {
+    let contents
+    if (mode === 'result') {
+      if (!canEditConflict(tab) || document.saving) throw Error('请核对并保存当前合并结果。')
+      if (document.dirty) await save(false, document)
+      if (document.dirty || document.saving) throw Error('合并结果有未保存的修改，请保存后重试。')
+      contents = textOf(document)
+    }
+    await runGit('resolveConflict', {
+      path: comparison.entry.path, text: mode, contents, expected: comparison.versions.signature,
+    }, false, comparison.directory)
+  } finally {
+    resolvingConflict.value = false
+  }
+}
+
 function canStageComparison(comparison) {
   return !gitBusy.value && gitEntries(comparison.directory).some((entry) =>
     entry.path === comparison.entry.path && entry.worktree !== '.' && !entry.conflict)
@@ -731,9 +891,9 @@ function canStageComparison(comparison) {
 async function runGit(action, options = {}, inline = false, folder = gitDirectory.value) {
   const completed = await executeGit(action, options, inline, folder)
   if (completed && ['stage', 'unstage', 'stageAll', 'stageTracked', 'unstageAll', 'discard',
-    'commit', 'commitSelected', 'switch', 'pull', 'stashTracked', 'stashAll', 'applyStash'].includes(action)) {
+    'commit', 'commitSelected', 'switch', 'pull', 'stashTracked', 'stashAll', 'applyStash', 'resolveConflict'].includes(action)) {
     const entries = gitEntries(folder)
-    await Promise.all(tabs.filter((tab) => tab.gitDiff?.directory === folder && !tab.gitDiff.revision).map((tab) => {
+    await Promise.all(tabs.filter((tab) => tab.gitDiff?.directory === folder && !tab.gitDiff.revision && !tab.gitDiff.conflict).map((tab) => {
       const comparison = tab.gitDiff
       const entry = entries.find((candidate) => candidate.path === comparison.entry.path &&
         (comparison.staged ? candidate.index !== '.' : candidate.worktree !== '.'))
@@ -763,10 +923,46 @@ async function addRoot() {
   if (path) sidebar.value = 'files'
 }
 async function removeRoot(path) {
-  if (!(await closeFragments())) return
+  if (rootRemovalPending.value) return
+  const project = roots.value.find((candidate) => pathKey(candidate) === pathKey(path))
+  if (!project) return
   if (treeMutation.value) throw Error('请等待当前文件操作完成。')
-  roots.value = await api.removeRoot(path)
-  fileClipboard.value = null
+  rootRemovalPending.value = true
+  try {
+    if (!(await closeFragments())) return
+    const ownsTab = (tab) => tab.gitDiff
+      ? pathKey(tab.gitDiff.directory) === pathKey(project)
+      : owningRoot(tab.path, roots.value) === project
+    const selections = editorGroups.flatMap((group) =>
+      layout.visible(group).filter(ownsTab).map((tab) => [group, tab]),
+    )
+    if (selections.some(([, tab]) => documentFor(tab)?.saving))
+      throw Error('请等待此工程的文件保存完成。')
+    const closed = await closeTabs(selections, {
+      confirmDiscard: (unsaved) => workbenchDialog.value.show({
+        title: '移除工程并放弃未保存的修改？',
+        detail: '「' + workspacePathLabel(project, roots.value) + '」中的' +
+          (unsaved.length === 1 ? '「' + unsaved[0].name + '」' : unsaved.length + ' 个文件') +
+          '有未保存的修改。继续将关闭该工程的标签并放弃这些修改。',
+        cancelLabel: '取消',
+        confirmLabel: '放弃修改并移除',
+      }),
+      beforeDetach: async () => {
+        if (treeMutation.value) throw Error('请等待当前文件操作完成。')
+        applyingRootRemoval.value = true
+        roots.value = await api.removeRoot(project)
+        fileClipboard.value = null
+      },
+    })
+    if (!closed && applyingRootRemoval.value)
+      notify({ tone: 'warning', title: '已保留标签', description: '移除工程期间编辑内容发生变化，相关标签已保留。' })
+  } finally {
+    rootRemovalPending.value = false
+    if (applyingRootRemoval.value) {
+      applyingRootRemoval.value = false
+      nextTick(() => pane.value?.focus())
+    }
+  }
 }
 function closeTab(tab, group = focusedGroup.value, everywhere = false) {
   if (!tab) return
@@ -777,14 +973,14 @@ function closeGroup(group = focusedGroup.value) {
   if (editorGroups.length < 2) return
   return closeTabs(layout.visible(group).map((tab) => [group, tab]))
 }
-async function closeTabs(selections) {
+async function closeTabs(selections, { confirmDiscard, beforeDetach } = {}) {
   const documents = new Map()
   for (const [group, tab] of selections) {
     if (!editorGroups.includes(group) || !group.ids.includes(tab.id)) continue
     if (!documents.has(tab)) documents.set(tab, new Set())
     documents.get(tab).add(group)
   }
-  if (!documents.size || [...documents.keys()].some((tab) => tab.saving)) return
+  if (!documents.size && !beforeDetach) return false
   const edited = new Set([...documents.keys()].map(documentFor).filter(Boolean))
   const lastView = (source) => !editorGroups.some((group) => group.ids.some((id) => {
     const tab = byId(id)
@@ -795,16 +991,24 @@ async function closeTabs(selections) {
   for (const source of edited) {
     if (source.dirty && lastView(source)) dirty.set(source, snapshot(source))
   }
-  if (dirty.size && !(await api.discard(dirty.size === 1 ? dirty.keys().next().value.name : undefined)))
-    return
-  for (const [tab, removing] of documents) {
-    if ([...removing].some((group) => !editorGroups.includes(group) || !group.ids.includes(tab.id)))
-      return
+  const isClosingReady = () =>
+    [...documents].every(([tab, removing]) => [...removing].every((group) =>
+      editorGroups.includes(group) && group.ids.includes(tab.id),
+    )) && [...edited].every((source) => !source.saving &&
+      (!source.dirty || !lastView(source) || dirty.get(source) === snapshot(source)))
+
+  if (!isClosingReady()) return false
+  if (dirty.size) {
+    const unsaved = [...dirty.keys()]
+    const confirmed = confirmDiscard ? await confirmDiscard(unsaved) :
+      await api.discard(unsaved.length === 1 ? unsaved[0].name : undefined)
+    if (!confirmed || !isClosingReady()) return false
   }
-  for (const source of edited) {
-    if (source.saving || (source.dirty && lastView(source) && dirty.get(source) !== snapshot(source)))
-      return
+  if (beforeDetach) {
+    await beforeDetach()
+    if (!isClosingReady()) return false
   }
+  if (!documents.size) return true
 
   ++navGeneration
   pendingJump = null
@@ -814,7 +1018,8 @@ async function closeTabs(selections) {
   }
   layout.dropEmptyGroups()
   await Promise.all([...documents.keys()].map(retire))
-  nextTick(() => pane.value?.focus())
+  if (!applyingRootRemoval.value) nextTick(() => pane.value?.focus())
+  return true
 }
 async function save(asNew = false, tab = activeDocument.value) {
   if (!tab || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
@@ -1265,6 +1470,7 @@ function menuKey(event) {
 }
 function hotkey(event) {
   if (
+    applyingRootRemoval.value ||
     event.isComposing ||
     event.keyCode === 229 ||
     document.querySelector('dialog[open]:not(.tab-switcher)')
@@ -1277,6 +1483,18 @@ function hotkey(event) {
       else if (event.key === 'Escape') switcher.value.close()
       else moveSwitch(event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey) ? -1 : 1)
     }
+    return
+  }
+  if (event.key === 'Escape' && codeMenu.value) {
+    closeCodeMenu()
+    event.preventDefault()
+    return
+  }
+  if (event.key === 'Escape' && activeId.value && focusedGroup.value.blameTabId === activeId.value &&
+      blameRepository(active.value) && !menu.value && !tabMenu.value) {
+    focusedGroup.value.blameTabId = null
+    pane.value?.focus()
+    event.preventDefault()
     return
   }
   if (tabMenu.value && event.key === 'Escape') {
@@ -1342,6 +1560,7 @@ watch(
   () => [
     autoSave.value,
     treeMutation.value,
+    rootRemovalPending.value,
     ...tabs.flatMap((tab) => [
       tab.path,
       tab.dirty,
@@ -1353,10 +1572,10 @@ watch(
   ],
   () => {
     clearTimeout(saveTimer)
-    if (!autoSave.value || treeMutation.value) return
+    if (!autoSave.value || treeMutation.value || rootRemovalPending.value) return
     saveTimer = setTimeout(async () => {
       for (const tab of tabs) {
-        if (!autoSave.value) break
+        if (!autoSave.value || rootRemovalPending.value) break
         if (!tab.path || !tab.dirty || tab.readOnly || tab.conflict || tab.missing || tab.saving)
           continue
         if (tab.failedAutoSave && tab.failedAutoSave === tab.state?.doc) continue
@@ -1514,6 +1733,7 @@ function systemChange(e) {
 }
 function outside(e) {
   if (!e.target.closest('.editor-tab-menu')) tabMenu.value = null
+  if (!e.target.closest('.editor-code-menu')) codeMenu.value = null
   if (!e.target.closest('.menus, .theme-control')) menu.value = ''
 }
 onMounted(async () => {
@@ -1564,6 +1784,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="shell"
+    :inert="applyingRootRemoval"
     :class="{ 'without-status': !showStatusBar }"
     :data-file-icons="iconTheme"
     :style="{ '--code-size': fontSize + 'px' }"
@@ -1719,6 +1940,8 @@ onBeforeUnmount(() => {
           :request="requestGit"
           :busy="gitBusy"
           :error="gitFailure"
+          :history-target="gitHistoryTarget"
+          @open-worktree="openWorktree"
           @notification="notify"
           @select-root="gitProject = $event"
           @diff="(request) => safe(() => openGitDiff(request))"
@@ -1794,11 +2017,42 @@ onBeforeUnmount(() => {
             >
               <template #actions><div :id="'git-diff-tools-' + group.id"></div></template>
             </DocumentTabs>
-            <GitDiffView v-if="byId(group.activeId)?.gitDiff"
+            <GitConflictView v-if="byId(group.activeId)?.gitDiff?.conflict"
+              :key="group.activeId"
+              :comparison="byId(group.activeId).gitDiff"
+              :text="documentFor(byId(group.activeId)) ? textOf(documentFor(byId(group.activeId))) : ''"
+              :editable="canEditConflict(byId(group.activeId))"
+              :language="documentFor(byId(group.activeId))?.language"
+              :cpp-highlighting="cppHighlighting"
+              :unresolved="conflictIsUnresolved(byId(group.activeId).gitDiff)"
+              :busy="resolvingConflict || !!gitBusy"
+              @edit="(change) => safe(() => editors.get(group.id)?.applyConflictEdit(change))"
+              @jump="(line) => editors.get(group.id)?.jump(line, 0)"
+              @resolve="(mode) => safe(() => resolveConflict(byId(group.activeId), mode))"
+              @error="fail"
+              v-slot="{ decorations }"
+            >
+              <CodePane
+                :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
+                v-bind="editorOptions(group, documentFor(byId(group.activeId)), true)"
+                :view-id="group.activeId"
+                content-label="合并结果编辑区"
+                :conflict-decorations="decorations"
+                @context="(event, view) => showCodeMenu(event, view, group)"
+                @vim-save="(tab) => safe(() => save(false, tab))"
+                @vim-status="group.vimStatus = $event"
+                @position="group.position = $event"
+                @changed="editorChanged"
+                @view-change="scheduleSession"
+                @error="fail"
+              />
+            </GitConflictView>
+            <GitDiffView v-else-if="byId(group.activeId)?.gitDiff"
               :comparison="byId(group.activeId).gitDiff"
               :document="documentFor(byId(group.activeId))"
               :toolbar="'#git-diff-tools-' + group.id"
               :can-stage="canStageComparison(byId(group.activeId).gitDiff)"
+              @context="(event, view) => showCodeMenu(event, view, group)"
               @stage="runGit('stage', { path: $event.path }, false, $event.directory)"
             >
               <template #default="{ mountMerge, contentLabel }">
@@ -1809,6 +2063,7 @@ onBeforeUnmount(() => {
                   :view-id="group.activeId"
                   :mount-merge="mountMerge"
                   :content-label="contentLabel"
+                  @context="(event, view) => showCodeMenu(event, view, group)"
                   @vim-save="(tab) => safe(() => save(false, tab))"
                   @vim-status="group.vimStatus = $event"
                   @position="group.position = $event"
@@ -1831,8 +2086,19 @@ onBeforeUnmount(() => {
                 "
                 @jump="({ line, column }) => jumpOutline(group, line, column)"
               >
-                <template v-if="byId(group.activeId).language === 'markdown'" #actions>
-                  <div class="markdown-tools" role="group" aria-label="Markdown 显示方式">
+                <template #actions>
+                  <GitBlame v-if="markdownMode(group) !== 'preview' && blameRepository(byId(group.activeId))" :key="group.activeId"
+                    :line="group.position?.line || 1"
+                    :column="group.position?.column || 1"
+                    :pointer="group.blamePoint"
+                    :caret="() => editors.get(group.id)?.cursorBounds()"
+                    :opened="group.blameTabId === group.activeId && focusedId === group.id && markdownMode(group) !== 'preview'"
+                    :revision="byId(group.activeId).state?.doc"
+                    :repository="blameRepository(byId(group.activeId)).repository"
+                    :request="(line) => blameLine(byId(group.activeId), line)"
+                    @toggle="(opened) => { group.blamePoint = null; group.blameTabId = opened ? group.activeId : null; editors.get(group.id)?.focus() }"
+                    @commit="showBlameCommit" @error="(error) => notify(gitProblem(error, 'blame'))" />
+                  <div v-if="byId(group.activeId).language === 'markdown'" class="markdown-tools" role="group" aria-label="Markdown 显示方式">
                     <button
                       v-for="{ mode, label, icon } in markdownActions"
                       :key="mode"
@@ -1877,13 +2143,14 @@ onBeforeUnmount(() => {
                 <CodePane
                   :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
                   v-bind="editorOptions(group, byId(group.activeId))"
+                  @context="(event, view) => showCodeMenu(event, view, group, byId(group.activeId))"
                   @vim-save="(tab) => safe(() => save(false, tab))"
                   @vim-status="
                     (mode) => {
                       group.vimStatus = mode
                     }
                   "
-                  @position="group.position = $event"
+                  @position="(position) => { group.position = position; group.blamePoint = null }"
                   @changed="editorChanged"
                   @view-change="scheduleSession"
                   @error="fail"
@@ -2009,6 +2276,15 @@ onBeforeUnmount(() => {
         <hr v-if="row.divider" />
         <button role="menuitem" :disabled="row.disabled" @click="runTabMenu(row.action)">
           {{ row.label }}
+        </button>
+      </template>
+    </div>
+    <div v-if="codeMenu" class="editor-code-menu menu-list" role="menu" aria-label="代码编辑操作"
+      :style="{ left: codeMenu.x + 'px', top: codeMenu.y + 'px' }" @keydown="tabMenuKey">
+      <template v-for="row in codeMenuRows" :key="row.label">
+        <hr v-if="row.divider" />
+        <button role="menuitem" :disabled="row.disabled" @click="closeCodeMenu(row.action)">
+          <span>{{ row.label }}</span><kbd v-if="row.shortcut">{{ row.shortcut }}</kbd>
         </button>
       </template>
     </div>
@@ -2150,13 +2426,15 @@ onBeforeUnmount(() => {
   color: var(--accent-text);
   background: var(--hover);
 }
-.editor-tab-menu.menu-list {
+.editor-tab-menu.menu-list, .editor-code-menu.menu-list {
   position: fixed;
   z-index: 12;
   min-width: 176px;
   max-height: calc(100vh - 8px);
   overflow: auto;
 }
+.editor-code-menu.menu-list { min-width: 220px; }
+.editor-code-menu button { justify-content: space-between; gap: 16px; }
 .tab-switcher {
   padding: 12px;
   width: min(420px, 86vw);
