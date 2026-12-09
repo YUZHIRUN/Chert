@@ -32,9 +32,14 @@ const article = [
   '- 编辑代码和 Markdown。',
   '- 从搜索结果定位文件。',
   '',
-  '| 项目 | 状态 |',
-  '| --- | --- |',
-  '| 文档 | 可编辑 |',
+  '| # | 目标 | 出口 | 备注 |',
+  '| --- | --- | --- | ---: |',
+  '| **V1.0.0** | 产品达到内部工程交付成熟度 | 全部 M0–M26 与下表条件 | 唯一当前发布目标，里程碑通过后仍需检查是否符合发布条件 |',
+  '| `V2.0.0` | 文档 | 待定 | 可编辑 |',
+  '',
+  '| CHERT_BUILD_CONFIGURATION_IDENTIFIER | CHERT_GENERATED_HEADER_OUTPUT_DIRECTORY | CHERT_CLANGD_COMPILATION_DATABASE_SOURCE |',
+  '| --- | --- | --- |',
+  '| 构建配置 | 生成目录 | 编译数据库 |',
   '',
   ...Array.from({ length: 48 }, (_, index) => '第 ' + (index + 1) + ' 段说明\n'),
   '## 页面末尾',
@@ -185,6 +190,31 @@ try {
   await page.keyboard.press('Escape')
   await findField.waitFor({ state: 'hidden' })
   await viewer.getByRole('cell', { name: '可编辑' }).waitFor()
+  await viewer.evaluate((preview) => { preview.style.maxWidth = '320px' })
+  try {
+    const versions = viewer.getByRole('cell', { name: /^V[12]\.0\.0$/ })
+    assert.deepEqual(await versions.evaluateAll((cells) => cells.map((cell) => {
+      const range = document.createRange()
+      range.selectNodeContents(cell.firstElementChild)
+      return new Set(Array.from(range.getClientRects(), ({ top }) => top)).size
+    })), [1, 1], '窄预览中粗体和行内代码的版本号保持完整')
+    const description = viewer.getByRole('cell', { name: /唯一当前发布目标/ })
+    assert.ok(await description.evaluate((cell) => {
+      const range = document.createRange()
+      range.selectNodeContents(cell)
+      return new Set(Array.from(range.getClientRects(), ({ top }) => top)).size > 1
+    }), '长说明可自然换行')
+    const wideTable = viewer.getByRole('table').filter({ hasText: 'CHERT_BUILD_CONFIGURATION_IDENTIFIER' })
+    assert.ok(await wideTable.evaluate((table) => {
+      const scrollArea = table.parentElement
+      scrollArea.scrollLeft = 50
+      return scrollArea.scrollLeft > 0
+    }), '宽表格可独立横向滚动')
+    assert.ok(await viewer.evaluate((preview) => preview.scrollWidth === preview.clientWidth),
+      '宽表格不会把预览页面撑宽')
+  } finally {
+    await viewer.evaluate((preview) => { preview.style.maxWidth = '' })
+  }
   await viewer.getByRole('img', { name: '工程图片' }).waitFor()
   await page.waitForFunction(
     () => document.querySelector('.markdown-content img')?.naturalWidth > 0,

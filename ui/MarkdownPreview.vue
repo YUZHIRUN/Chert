@@ -11,6 +11,10 @@ const oversized = computed(() => props.document.length > limit)
 const markdown = new MarkdownIt({ html: false })
 const defaultLink = markdown.renderer.rules.link_open
 const defaultImage = markdown.renderer.rules.image
+markdown.renderer.rules.table_open = (tokens, index, options, _env, renderer) =>
+  '<div class="markdown-table-scroll">\n' + renderer.renderToken(tokens, index, options)
+markdown.renderer.rules.table_close = (tokens, index, options, _env, renderer) =>
+  renderer.renderToken(tokens, index, options) + '</div>\n'
 function retainTarget(token, attribute) {
   const index = token.attrIndex(attribute)
   if (index >= 0) token.attrs[index][0] = 'data-markdown-target'
@@ -226,17 +230,29 @@ onBeforeUnmount(() => {
   padding-inline-start: 14px;
   color: var(--muted);
 }
+.markdown-content :deep(.markdown-table-scroll) {
+  margin-block: 1em;
+  overflow-x: auto;
+}
 .markdown-content :deep(table) {
   border-collapse: collapse;
+  /* Emergency breaks should not shrink the minimum width of a column. */
+  overflow-wrap: break-word;
+  font-variant-numeric: tabular-nums;
 }
 .markdown-content :deep(th),
 .markdown-content :deep(td) {
-  padding: 4px 10px;
+  padding: 6px 12px;
   border: 1px solid var(--line);
+  vertical-align: top;
 }
 .markdown-content :deep(th) {
   background: var(--panel);
   color: var(--title);
+  text-align: start;
+}
+.markdown-content :deep(tbody tr:nth-child(even)) {
+  background: var(--surface);
 }
 .markdown-content :deep(hr) {
   border: 0;

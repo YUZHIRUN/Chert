@@ -105,7 +105,7 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     let info = fs::metadata(path).map_err(|e| e.to_string())?;
     if !info.is_file() || info.len() > EDITABLE_FILE_LIMIT {
-        return Err("请选择不超过 32 MiB 的普通文本文件。".into());
+        return Err("请选择不超过 32 MiB 的普通文件。".into());
     }
     fs::read(path).map_err(|e| format!("读取失败。{e}"))
 }
@@ -159,7 +159,27 @@ fn persist_checked(
     Ok(())
 }
 
+fn image_format(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("PNG"),
+        "jpg" | "jpeg" => Some("JPEG"),
+        "gif" => Some("GIF"),
+        "webp" => Some("WebP"),
+        "avif" => Some("AVIF"),
+        "svg" => Some("SVG"),
+        "bmp" => Some("BMP"),
+        "ico" => Some("ICO"),
+        _ => None,
+    }
+}
+
 fn document(path: &Path, bytes: &[u8]) -> Result<Value> {
+    let image = image_format(path);
+    if let Some(format) = image
+        && format != "SVG"
+    {
+        return Ok(json!({"path":path,"image":format,"readOnly":true,"version":version(bytes)}));
+    }
     let (text, crlf, mixed) = decode(bytes)?;
     let eol = if mixed {
         "混合"
@@ -172,7 +192,7 @@ fn document(path: &Path, bytes: &[u8]) -> Result<Value> {
         .map_err(|error| error.to_string())?
         .permissions();
     Ok(
-        json!({"path":path,"text":text.replace("\r\n","\n"),"eol":eol,"version":version(bytes),"readOnly":mixed || permissions.readonly()}),
+        json!({"path":path,"text":text.replace("\r\n","\n"),"eol":eol,"version":version(bytes),"readOnly":mixed || permissions.readonly(),"image":image}),
     )
 }
 
@@ -270,6 +290,9 @@ impl Workspace {
             "save" => {
                 let path = absolute(&req.path)?;
                 let previous = self.opened.get(&path).ok_or("请先打开文件。")?;
+                if image_format(&path).is_some_and(|format| format != "SVG") {
+                    return Err("图片文件以只读方式打开。".into());
+                }
                 if !req.version.is_empty() && req.version != version(previous) {
                     return Err("文件已被其他程序修改。请保留当前编辑并另存为。".into());
                 }

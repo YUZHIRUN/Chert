@@ -285,7 +285,11 @@ defineExpose({ showOutline })
     <span v-else-if="externalDirectory" class="external-directory" :title="externalDirectory">{{
       externalDirectory
     }}</span>
+    <span v-if="tab.image && !tab.imageSource" class="crumb-file" :title="tab.path">
+      <FileGlyph :name="tab.name" :size="13" /><span>{{ tab.name }}</span>
+    </span>
     <button
+      v-else
       ref="fileButton"
       class="crumb-file"
       type="button"
@@ -423,6 +427,7 @@ defineExpose({ showOutline })
 }
 .crumb-trail,
 .crumb-segment,
+.crumb-file,
 .editor-navigation button {
   display: flex;
   align-items: center;
@@ -449,6 +454,7 @@ defineExpose({ showOutline })
   color: var(--muted);
 }
 .editor-navigation button span,
+.crumb-file > span,
 .external-directory,
 .navigation-name,
 .navigation-context {
@@ -462,6 +468,7 @@ defineExpose({ showOutline })
   background: var(--hover);
 }
 .editor-navigation .crumb-file {
+  gap: 5px;
   min-width: 44px;
   max-width: 60%;
   flex: 0 1 auto;
@@ -470,7 +477,7 @@ defineExpose({ showOutline })
 .crumb-file svg {
   flex-shrink: 0;
 }
-.crumb-file svg:last-child {
+button.crumb-file svg:last-child {
   color: var(--muted);
 }
 .external-directory {

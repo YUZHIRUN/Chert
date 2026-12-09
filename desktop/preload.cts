@@ -21,6 +21,7 @@ const methods = [
   'chooseCompileDatabase',
   'markdownLink',
   'markdownImage',
+  'imagePreview',
   'list',
   'findFile',
   'findContent',

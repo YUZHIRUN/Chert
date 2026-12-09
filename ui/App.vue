@@ -62,9 +62,10 @@ import ResizableSidebar from './ResizableSidebar.vue'
 import { useEditorGroups } from './editorGroups.js'
 import { useClangdTokens } from './useClangdTokens.js'
 import { owningRoot, workspacePathLabel, pathKey, within } from './workspacePaths.js'
-import { fileGlyphAppearance } from './fileIcons.js'
+import { fileBadge, fileGlyphAppearance } from './fileIcons.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
+const ImagePreview = defineAsyncComponent(() => import('./ImagePreview.vue'))
 const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
 const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'))
 const terminalVisible = ref(false)
@@ -195,6 +196,8 @@ provide(fileGlyphAppearance, iconTheme)
 const active = computed(() => tabs.find((tab) => tab.id === activeId.value))
 const documentFor = (tab) => tab?.gitDiff ? tab.sourceDocument : tab
 const activeDocument = computed(() => documentFor(active.value))
+const showingImage = (tab) => !!tab?.image && !tab.imageSource
+const bitmap = (tab) => !!tab?.image && tab.image !== 'SVG'
 const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiffView = defineAsyncComponent(() => import('./GitDiffView.vue'))
 const GitConflictView = defineAsyncComponent(() => import('./GitConflictView.vue'))
@@ -442,6 +445,8 @@ function activate(tab, group = focusedGroup.value, preview = false) {
       const editor = editors.get(group.id)
       if (editor) editor.focus()
       else document.getElementById('editor-group-' + group.id)?.querySelector('.git-diff')?.focus()
+    } else if (showingImage(tab)) {
+      document.getElementById('editor-group-' + group.id)?.querySelector('.tab-current button')?.focus()
     } else if (markdownMode(group) === 'preview') {
       document
         .getElementById('editor-group-' + group.id)
@@ -659,7 +664,8 @@ function switchKeyUp(event) {
     pickSwitch()
 }
 function place(tab, line, column, match) {
-  if (activeId.value !== tab.id) return
+  if (activeId.value !== tab.id || bitmap(tab)) return
+  if (tab.image === 'SVG') tab.imageSource = true
   if (markdownMode(focusedGroup.value) === 'preview') setMarkdownMode(focusedGroup.value, 'split')
   pendingJump = { id: tab.id, line, column, match }
   nextTick(flushJump)
@@ -678,7 +684,7 @@ watch([activeId, focusedId], async () => {
 })
 watch(pane, flushJump, { flush: 'post' })
 function showLineBar() {
-  if (!active.value) return
+  if (!active.value || showingImage(active.value)) return
   lineInput.value = String(pos.value.line)
   lineError.value = ''
   lineBar.value = true
@@ -727,6 +733,8 @@ function documentFrom(data) {
       text: data.text ?? '',
       eol: data.eol || 'LF',
       version: data.version,
+      image: data.image,
+      imageSource: false,
       fileRevision: 0,
       conflict: false,
       failedAutoSave: null,
@@ -1022,7 +1030,7 @@ async function closeTabs(selections, { confirmDiscard, beforeDetach } = {}) {
   return true
 }
 async function save(asNew = false, tab = activeDocument.value) {
-  if (!tab || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
+  if (!tab || bitmap(tab) || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
   if (!asNew && (tab.missing || tab.conflict)) {
     throw Error('文件已被其他程序修改或移除。请保留当前编辑并另存为。')
   }
@@ -1057,8 +1065,12 @@ function related(path, parent) {
 function remapTabs(from, target) {
   for (const tab of tabs) {
     if (!related(tab.path, from)) continue
+    const previousName = tab.name
     tab.path = target + tab.path.slice(from.length)
     tab.name = fileName(tab.path)
+    if ((fileBadge(previousName).kind === 'image' || fileBadge(tab.name).kind === 'image') &&
+        previousName.split('.').at(-1)?.toLowerCase() !== tab.name.split('.').at(-1)?.toLowerCase())
+      tab.imageTypeChanged = true
     const language = languageOf(tab.path)
     if (language !== tab.language) {
       tab.highlighted = false
@@ -1072,7 +1084,7 @@ async function syncFile(tab) {
   const version = tab.version
   checking.add(tab)
   try {
-    const data = await api.refreshFile(path, version)
+    const data = await api.refreshFile(path, tab.imageTypeChanged ? '' : version)
     if (
       !tabs.includes(tab) ||
       tab.path !== path ||
@@ -1084,7 +1096,7 @@ async function syncFile(tab) {
     if (data?.missing) {
       if (!tab.missing) notify({
         tone: 'warning', title: '磁盘文件已移除或移动',
-        description: tab.name + ' 的当前内容可另存为。',
+        description: tab.name + (bitmap(tab) ? ' 已从磁盘移除。' : ' 的当前内容可另存为。'),
       })
       tab.missing = true
       return
@@ -1103,7 +1115,10 @@ async function syncFile(tab) {
     tab.version = data.version
     tab.eol = data.eol
     tab.readOnly = !!data.readOnly
-    tab.text = data.text
+    if (tab.image !== data.image) tab.imageSource = false
+    tab.image = data.image
+    tab.imageTypeChanged = false
+    tab.text = data.text ?? ''
     tab.pendingHistory = null
     tab.baselineText = null
     tab.state = null
@@ -1270,6 +1285,7 @@ function setMarkdownMode(group, mode) {
   scheduleSession()
 }
 async function searchCurrentFile(replace = false) {
+  if (showingImage(active.value)) return
   const group = focusedGroup.value
   if (markdownMode(group) === 'preview') {
     setMarkdownMode(group, 'split')
@@ -1321,7 +1337,9 @@ async function openPicker(mode = 'commands') {
 }
 const openCommands = () => openPicker('commands')
 const openSnippets = () => openPicker('snippets')
-const openOutline = () => navigation.get(focusedId.value)?.showOutline()
+const openOutline = () => {
+  if (!showingImage(active.value)) navigation.get(focusedId.value)?.showOutline()
+}
 function editorMenuRows(edits) {
   return editorCommands
     .filter((command) => Boolean(command.edits) === edits)
@@ -1342,7 +1360,7 @@ const menuItems = computed(() => ({
     ['打开工程…', 'Ctrl+Shift+O', () => changeRoot()],
     ['将文件夹添加到工作区…', '', addRoot],
     ['保存', 'Ctrl+S', () => save(), !activeDocument.value || activeDocument.value.readOnly],
-    ['另存为新文件…', 'Ctrl+Shift+S', () => save(true), !activeDocument.value],
+    ['另存为新文件…', 'Ctrl+Shift+S', () => save(true), !activeDocument.value || bitmap(activeDocument.value)],
     ['关闭标签', 'Ctrl+W', () => closeTab(active.value), !active.value],
   ],
   编辑: [
@@ -1350,8 +1368,8 @@ const menuItems = computed(() => ({
     ['重做', 'Ctrl+Shift+Z', () => pane.value?.redo(), !active.value],
     ['在工程中搜索…', 'Ctrl+Shift+F', () => openSearch('content')],
     ['在工程中替换…', 'Ctrl+Shift+H', () => openSearch('content', true)],
-    ['文件内查找', 'Ctrl+F', () => searchCurrentFile(), !active.value],
-    ['文件内替换', 'Ctrl+H', () => searchCurrentFile(true), !active.value || active.value.readOnly],
+    ['文件内查找', 'Ctrl+F', () => searchCurrentFile(), !active.value || showingImage(active.value)],
+    ['文件内替换', 'Ctrl+H', () => searchCurrentFile(true), !active.value || active.value.readOnly || showingImage(active.value)],
     ...editorMenuRows(true),
     [
       '插入代码片段…',
@@ -1402,9 +1420,9 @@ const menuItems = computed(() => ({
     ],
   ],
   转到: [
-    ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value],
-    ['跳转到行…', 'Ctrl+G', showLineBar, !active.value],
-    ['跳转到定义', 'F12', definition, !active.value || !root.value],
+    ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value || showingImage(active.value)],
+    ['跳转到行…', 'Ctrl+G', showLineBar, !active.value || showingImage(active.value)],
+    ['跳转到定义', 'F12', definition, !active.value || !root.value || showingImage(active.value)],
   ],
 }))
 const pickerEntries = computed(() => {
@@ -1648,7 +1666,7 @@ async function flushSession() {
       dirty: tab.dirty,
       missing: tab.missing,
       conflict: tab.conflict,
-      ...(tab.dirty || !tab.path || tab.missing ? { text: textOf(tab) } : {}),
+      ...(!bitmap(tab) && (tab.dirty || !tab.path || tab.missing) ? { text: textOf(tab) } : {}),
     })),
     groups: layout.exportGroups(),
   })
@@ -2087,7 +2105,7 @@ onBeforeUnmount(() => {
                 @jump="({ line, column }) => jumpOutline(group, line, column)"
               >
                 <template #actions>
-                  <GitBlame v-if="markdownMode(group) !== 'preview' && blameRepository(byId(group.activeId))" :key="group.activeId"
+                  <GitBlame v-if="!showingImage(byId(group.activeId)) && markdownMode(group) !== 'preview' && blameRepository(byId(group.activeId))" :key="group.activeId"
                     :line="group.position?.line || 1"
                     :column="group.position?.column || 1"
                     :pointer="group.blamePoint"
@@ -2098,6 +2116,15 @@ onBeforeUnmount(() => {
                     :request="(line) => blameLine(byId(group.activeId), line)"
                     @toggle="(opened) => { group.blamePoint = null; group.blameTabId = opened ? group.activeId : null; editors.get(group.id)?.focus() }"
                     @commit="showBlameCommit" @error="(error) => notify(gitProblem(error, 'blame'))" />
+                  <div v-if="byId(group.activeId).image === 'SVG'" class="markdown-tools">
+                    <button type="button"
+                      aria-label="SVG 图片预览"
+                      :aria-pressed="showingImage(byId(group.activeId))"
+                      :title="showingImage(byId(group.activeId)) ? '查看 SVG 源码' : '预览 SVG 图片'"
+                      @click="byId(group.activeId).imageSource = !byId(group.activeId).imageSource">
+                      <Eye :size="15" aria-hidden="true" />
+                    </button>
+                  </div>
                   <div v-if="byId(group.activeId).language === 'markdown'" class="markdown-tools" role="group" aria-label="Markdown 显示方式">
                     <button
                       v-for="{ mode, label, icon } in markdownActions"
@@ -2139,7 +2166,18 @@ onBeforeUnmount(() => {
                   <X :size="15" />
                 </button>
               </form>
-              <MarkdownLayout :mode="markdownMode(group)" :controls="'markdown-source-' + group.id">
+              <ImagePreview
+                v-if="showingImage(byId(group.activeId))"
+                :key="group.activeId"
+                :path="byId(group.activeId).path"
+                :name="byId(group.activeId).name"
+                :format="byId(group.activeId).image"
+                :revision="byId(group.activeId).fileRevision"
+                :missing="byId(group.activeId).missing"
+                :draft="byId(group.activeId).image === 'SVG' && byId(group.activeId).dirty
+                  ? textOf(byId(group.activeId)) : null"
+              />
+              <MarkdownLayout v-else :mode="markdownMode(group)" :controls="'markdown-source-' + group.id">
                 <CodePane
                   :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
                   v-bind="editorOptions(group, byId(group.activeId))"
@@ -2244,10 +2282,11 @@ onBeforeUnmount(() => {
         @notification="notify"
       />
       <div class="spacer"></div>
-      <span v-if="activeDocument && vimMode && focusedGroup.vimStatus"
+      <span v-if="activeDocument && !showingImage(activeDocument) && vimMode && focusedGroup.vimStatus"
         >Vim · {{ focusedGroup.vimStatus }}</span
       >
-      <template v-if="activeDocument"
+      <span v-if="showingImage(activeDocument)">{{ activeDocument.image }} · 图片</span>
+      <template v-else-if="activeDocument"
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
         ><span>{{ activeDocument.eol }}</span
         ><span>UTF-8</span><span>{{ names[activeDocument.language] }}</span>

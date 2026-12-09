@@ -264,7 +264,7 @@ handle('markdownLink', async (state, source: string, link: string) => {
   )
 })
 
-const markdownImageTypes = new Map([
+const imageTypes = new Map([
   ['.png', 'image/png'],
   ['.jpg', 'image/jpeg'],
   ['.jpeg', 'image/jpeg'],
@@ -273,16 +273,16 @@ const markdownImageTypes = new Map([
   ['.avif', 'image/avif'],
   ['.svg', 'image/svg+xml'],
   ['.bmp', 'image/bmp'],
+  ['.ico', 'image/x-icon'],
 ])
-const markdownImageLimit = 8 * 1024 * 1024
-handle('markdownImage', async (state, source: string, link: string) => {
-  const path = await markdownTarget(state, source, link)
-  const type = markdownImageTypes.get(extname(path).toLowerCase())
+async function readImage(path: string, limitMiB: number) {
+  const type = imageTypes.get(extname(path).toLowerCase())
   if (!type) throw Error('无法预览此图片格式。')
   const handle = await openHandle(path, 'r')
   try {
     const stat = await handle.stat()
-    if (!stat.isFile() || stat.size > markdownImageLimit) throw Error('图片不可用或超过 8 MiB。')
+    if (!stat.isFile() || stat.size > limitMiB * 1024 * 1024)
+      throw Error('图片不可用或超过 ' + limitMiB + ' MiB。')
     const contents = Buffer.allocUnsafe(stat.size)
     let offset = 0
     while (offset < contents.length) {
@@ -290,10 +290,18 @@ handle('markdownImage', async (state, source: string, link: string) => {
       if (bytesRead === 0) break
       offset += bytesRead
     }
-    return 'data:' + type + ';base64,' + contents.subarray(0, offset).toString('base64')
+    return { url: 'data:' + type + ';base64,' + contents.subarray(0, offset).toString('base64'), size: offset }
   } finally {
     await handle.close()
   }
+}
+handle('markdownImage', async (state, source: string, link: string) =>
+  (await readImage(await markdownTarget(state, source, link), 8)).url,
+)
+handle('imagePreview', async (state, path: string) => {
+  if (!state.workspace.opened.has(path) || relative(path, await realpath(path)) !== '')
+    throw Error('请先打开图片文件。')
+  return readImage(path, 32)
 })
 
 handle('restoreFile', async (state, path: string) => {

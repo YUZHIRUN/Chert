@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
-    "test:desktop": "node checks/cpp-highlighting.mjs && node checks/workbench.mjs && node checks/workspace.mjs && node checks/semantic-tabs.mjs && node checks/compile-databases.mjs && node checks/search.mjs && node checks/replace.mjs && node checks/outline.mjs && node checks/editing.mjs && node checks/documents.mjs && node checks/terminal.mjs && node checks/git.mjs && node checks/git-r10.mjs"
+    "test:desktop": "node checks/cpp-highlighting.mjs && node checks/workbench.mjs && node checks/workspace.mjs && node checks/semantic-tabs.mjs && node checks/compile-databases.mjs && node checks/search.mjs && node checks/replace.mjs && node checks/outline.mjs && node checks/editing.mjs && node checks/documents.mjs && node checks/images.mjs && node checks/terminal.mjs && node checks/git.mjs && node checks/git-r10.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
