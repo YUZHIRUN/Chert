@@ -10,19 +10,21 @@ import {
   FileCode2,
   FolderOpen,
   RotateCw,
+  Check,
   Minus,
   Plus,
 } from '@lucide/vue'
 
 import { editorFonts, interfaceFonts, iconThemes, panelSides } from './workbenchPreferences.js'
 import PreferenceChoices from './PreferenceChoices.vue'
+import IarTargetList from './IarTargetList.vue'
 import { pathKey, workspacePathLabel, workspaceRootLabels } from './workspacePaths.js'
 
 defineProps({
   compileProjects: { type: Array, default: () => [] },
   choosingDatabase: String,
 })
-const emit = defineEmits(['choose-database', 'set-database', 'reload-database'])
+const emit = defineEmits(['choose-database', 'set-database', 'reload-database', 'select-iar'])
 
 function databaseChoices(project) {
   const directories = project.known.map((path) => path.replaceAll('\\', '/').replace(/\/compile_commands\.json$/, ''))
@@ -32,6 +34,14 @@ function databaseChoices(project) {
     const local = workspacePathLabel(folder, [project.root])
     return { path, label: local === folder ? labels.get(folder) || folder : local }
   })
+}
+
+function indexLabel(index) {
+  if (index?.status === 'complete') return '后台索引完成'
+  if (index?.status === 'started') return '后台索引已启动'
+  if (index?.status === 'indexing')
+    return '正在后台索引' + (index.percentage == null ? '' : ' · ' + index.percentage + '%')
+  return '正在启动 clangd…'
 }
 
 const appearance = defineModel('appearance', { required: true })
@@ -104,10 +114,10 @@ const modes = [
   ['dark', '深色', Moon, '始终使用深色界面'],
 ]
 let opener
-function showModal(trigger = document.activeElement) {
+function showModal(trigger = document.activeElement, initialPanel = 'appearance') {
   if (dialog.value.open) return
   opener = trigger
-  panel.value = 'appearance'
+  panel.value = initialPanel
   dialog.value.showModal()
   opened.value = true
   heading.value.focus()
@@ -321,7 +331,8 @@ defineExpose({ showModal, opened })
             aria-labelledby="tab-cpp"
           >
             <h3>编译数据库</h3>
-            <p v-if="!compileProjects.length" class="compile-help">打开工程后，可以在这里选择它的编译数据库。</p>
+            <p class="compile-help">用工程的编译参数查找头文件、跳转定义和识别代码类型。</p>
+            <p v-if="!compileProjects.length" class="compile-help">打开工程后可查看它的编译配置。</p>
             <div
               v-for="project in compileProjects"
               :key="project.root"
@@ -329,51 +340,124 @@ defineExpose({ showModal, opened })
               role="group"
               :aria-label="project.name"
             >
-              <div class="compile-project-head">
-                <h4>{{ project.name }}</h4>
-                <small :title="project.root">{{ project.root }}</small>
-              </div>
-              <div class="compile-actions">
-                <div class="preference-options" role="group" aria-label="编译数据库来源">
-                  <button
-                    :aria-pressed="project.selected === null"
-                    :disabled="Boolean(choosingDatabase)"
-                    @click="emit('set-database', project.root, null)"
-                  >自动查找</button>
-                  <button
-                    :disabled="Boolean(choosingDatabase)"
-                    @click="emit('choose-database', project.root)"
-                  ><FolderOpen :size="14" />选择编译数据库…</button>
+              <header class="compile-project-head">
+                <span class="compile-project-icon"><FolderOpen :size="18" aria-hidden="true" /></span>
+                <div>
+                  <h4>{{ project.name }}</h4>
+                  <p :title="project.root">{{ project.root }}</p>
                 </div>
-                <button
-                  class="compile-reload"
-                  :disabled="Boolean(choosingDatabase)"
-                  @click="emit('reload-database', project.root)"
-                ><RotateCw :size="14" />重新加载</button>
-              </div>
-              <ul v-if="project.known.length" class="compile-choices" aria-label="构建目标">
-                <li v-for="{ path, label } in databaseChoices(project)" :key="path">
-                  <button
-                    :title="path"
-                    :aria-label="path"
-                    :aria-pressed="Boolean(project.selected && pathKey(project.selected) === pathKey(path))"
-                    :disabled="Boolean(choosingDatabase)"
-                    @click="emit('set-database', project.root, path)"
-                  ><FileCode2 :size="14" /><span>{{ label }}</span></button>
-                </li>
-              </ul>
-              <div class="compile-result" aria-live="polite">
-                <p v-if="project.error" class="compile-error">{{ project.error }}</p>
-                <template v-if="project.compilation?.status === 'loaded'">
-                  <strong>clangd 已加载</strong>
-                  <code v-for="path in project.compilation.files" :key="path">{{ path }}</code>
-                </template>
-                <p v-else-if="project.compilation?.status === 'fallback'">
-                  未找到可用的编译数据库。clangd 正在使用默认编译参数。
-                </p>
-                <p v-else-if="project.compilation?.status === 'unknown'">clangd 正在运行，暂未确认数据库路径。</p>
-                <p v-else-if="!project.error">打开此工程中的 C/C++ 文件后可查看加载结果。</p>
-              </div>
+              </header>
+
+              <section v-if="project.iar?.targets.length" class="compile-section">
+                <h5>IAR 构建配置</h5>
+                <IarTargetList
+                  :targets="project.iar.targets"
+                  :selected="project.selected === null ? project.iar.selected ?? null : null"
+                  @choose="emit('select-iar', project.root, $event)"
+                />
+              </section>
+
+              <section class="compile-section">
+                <div class="compile-source-actions">
+                  <h5>数据库来源</h5>
+                  <div class="compile-actions" role="group" aria-label="编译数据库来源">
+                    <button type="button" class="compile-action"
+                      :aria-pressed="project.selected === null"
+                      :disabled="Boolean(choosingDatabase)"
+                      @click="emit('set-database', project.root, null)"
+                    >自动查找</button>
+                    <button type="button" class="compile-action"
+                      :disabled="Boolean(choosingDatabase)"
+                      @click="emit('choose-database', project.root)"
+                    ><FolderOpen :size="14" aria-hidden="true" />选择编译数据库…</button>
+                    <button type="button" class="compile-action compile-reload"
+                      :disabled="Boolean(choosingDatabase)"
+                      @click="emit('reload-database', project.root)"
+                    ><RotateCw :size="14" aria-hidden="true" />重新加载</button>
+                  </div>
+                </div>
+                <ul v-if="project.known.length" class="compile-choices" aria-label="构建目标">
+                  <li v-for="{ path, label } in databaseChoices(project)" :key="path">
+                    <button type="button" class="compile-action"
+                      :title="path" :aria-label="path"
+                      :aria-pressed="Boolean(project.selected && pathKey(project.selected) === pathKey(path))"
+                      :disabled="Boolean(choosingDatabase)"
+                      @click="emit('set-database', project.root, path)"
+                    ><FileCode2 :size="14" aria-hidden="true" /><span>{{ label }}</span></button>
+                  </li>
+                </ul>
+              </section>
+
+              <section class="compile-section compile-result">
+                <h5>分析状态</h5>
+                <div class="compile-status-box">
+                  <p v-if="project.iar?.error" class="compile-error" role="status">{{ project.iar.error }}</p>
+                  <p v-if="project.error && project.error !== project.iar?.error" class="compile-error" role="status">
+                    {{ project.error }}
+                  </p>
+                  <p v-if="project.iar?.generating" role="status">正在生成 IAR 编译数据库…</p>
+                  <p v-else-if="project.iar?.targets.length && !project.iar.selected && !project.selected">
+                    选择一个构建配置后，Chert 会按工程记住并自动索引。
+                  </p>
+                  <template v-else-if="project.iar?.database && !project.selected">
+                    <div class="compile-index-summary" role="status">
+                      <strong>
+                        <Check v-if="project.iar.index?.status === 'complete'" :size="15" aria-hidden="true" />
+                        {{ indexLabel(project.iar.index) }}
+                      </strong>
+                      <span>{{ project.iar.count }} 个源文件</span>
+                    </div>
+                    <code :title="project.iar.database">{{ project.iar.database }}</code>
+                    <p v-if="project.compilation?.status === 'fallback'">
+                      当前文件使用 clangd 默认编译参数。
+                    </p>
+                  </template>
+                  <template v-else-if="project.compilation?.status === 'loaded'">
+                    <strong class="compile-index-title" role="status">clangd 已加载</strong>
+                    <code v-for="path in project.compilation.files" :key="path" :title="path">{{ path }}</code>
+                  </template>
+                  <p v-else-if="project.compilation?.status === 'fallback'" role="status">
+                    未找到可用的编译数据库。clangd 正在使用默认编译参数。
+                  </p>
+                  <p v-else-if="project.compilation?.status === 'unknown'" role="status">
+                    clangd 正在运行，暂未确认数据库路径。
+                  </p>
+                  <p v-else-if="!project.error && !project.iar?.error">打开工程中的 C/C++ 文件后可查看分析状态。</p>
+
+                  <p v-if="project.compilation?.inferredFrom">
+                    当前文件的编译参数由 clangd 根据其他文件推断。
+                  </p>
+                  <details v-if="project.analyzedFile || (project.iar?.database && !project.selected)" class="compile-details">
+                    <summary>分析详情</summary>
+                    <dl>
+                      <template v-if="project.iar?.database && !project.selected">
+                        <dt>生成方式</dt>
+                        <dd>{{ project.iar.origin === 'iarbuild' ? 'IAR 导出' : 'IAR 构建记录' }}</dd>
+                        <template v-if="project.iar.skipped">
+                          <dt>跳过记录</dt>
+                          <dd>{{ project.iar.skipped }} 条无效或重复记录</dd>
+                        </template>
+                      </template>
+                      <template v-if="project.analyzedFile">
+                        <dt>当前文件</dt>
+                        <dd :title="project.analyzedFile">{{ workspacePathLabel(project.analyzedFile, [project.root]) }}</dd>
+                      </template>
+                      <template v-if="project.compilation?.inferredFrom">
+                        <dt>参数来源</dt>
+                        <dd :title="project.compilation.inferredFrom">{{ workspacePathLabel(project.compilation.inferredFrom, [project.root]) }}</dd>
+                      </template>
+                    </dl>
+                  </details>
+                  <details v-if="project.compilation?.missingHeaders?.length" class="compile-details compile-headers">
+                    <summary>找不到 {{ project.compilation.missingHeaders.length }} 个头文件</summary>
+                    <ul>
+                      <li v-for="({ line, message }, index) in project.compilation.missingHeaders" :key="index">
+                        第 {{ line + 1 }} 行 · {{ message }}
+                      </li>
+                    </ul>
+                  </details>
+                </div>
+              </section>
             </div>
           </section>
           <section

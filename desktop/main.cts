@@ -14,6 +14,7 @@ import { writeFile, rename, mkdir, realpath, stat, open as openHandle } from 'no
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gitRequest } from './git.cjs'
+import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from './iar.cjs'
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
@@ -27,6 +28,8 @@ class WindowState {
   session: WindowSession
   dirty: boolean
   dirtyPaths = new Set<string>()
+  iarEntries = new Map<string, string>()
+  iarChoices = new Map<string, IarTarget[]>()
   listening = false
   allowClose = false
   closing = false
@@ -44,7 +47,14 @@ class WindowState {
     this.terminals = new WindowTerminals(win)
     this.session = new WindowSession(record)
     this.dirty = record.dirty
-    const saved = record.snapshot as { documents?: { path?: string; dirty?: boolean }[] } | null
+    const saved = record.snapshot as {
+      documents?: { path?: string; dirty?: boolean }[]
+      iarEntries?: Record<string, unknown>
+    } | null
+    for (const [root, entry] of Object.entries(saved?.iarEntries ?? {})) {
+      if (record.roots.includes(root) && typeof entry === 'string' && within(root, entry) && isIarProject(entry))
+        this.iarEntries.set(root, entry)
+    }
     for (const document of saved?.documents ?? []) {
       if (document.dirty && document.path) this.dirtyPaths.add(fileKey(document.path))
     }
@@ -88,7 +98,11 @@ function remember(folder: string) {
 }
 
 async function openRoot(state: WindowState, path: string, append = false) {
-  const folder = await state.workspace.root(path, append)
+  const entry = isIarProject(path) && (await stat(path)).isFile() ? await realpath(path) : undefined
+  const folder = await state.workspace.root(entry ? dirname(entry) : path, append)
+  if (entry) state.iarEntries.set(folder, entry)
+  else state.iarEntries.delete(folder)
+  state.iarChoices.delete(folder)
   remember(folder)
   return folder
 }
@@ -181,7 +195,7 @@ handle('initial', async (state) => {
     }
     for (const path of state.paths) {
       try {
-        if (statSync(path).isDirectory()) await openRoot(state, path, true)
+        if (statSync(path).isDirectory() || isIarProject(path)) await openRoot(state, path, true)
         else files.push(await state.workspace.open(path, true))
       } catch (error) {
         warnings.push('无法打开 ' + path + '。' + String(error))
@@ -208,7 +222,11 @@ function chooseRoot(state: WindowState, append: boolean) {
 }
 handle('chooseRoot', (state) => chooseRoot(state, false))
 handle('addRoot', (state) => chooseRoot(state, true))
-handle('removeRoot', (state, path: string) => state.workspace.removeRoot(path))
+handle('removeRoot', (state, path: string) => {
+  state.iarEntries.delete(path)
+  state.iarChoices.delete(path)
+  return state.workspace.removeRoot(path)
+})
 handle('recent', (state, path: string) => {
   if (!recent.includes(path)) throw new Error('工程不在最近列表中。')
   return openRoot(state, path)
@@ -218,7 +236,22 @@ handle('chooseFile', async (state) => {
     title: '打开文件',
     properties: ['openFile'],
   })
-  return choice.canceled ? null : state.workspace.open(choice.filePaths[0], true)
+  if (choice.canceled) return null
+  const path = choice.filePaths[0]
+  return isIarProject(path) ? { root: await openRoot(state, path) } : state.workspace.open(path, true)
+})
+handle('iarTargets', async (state, root: string) => {
+  if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
+  const targets = await iarTargets(root, state.iarEntries.get(root))
+  if (state.workspace.roots.includes(root)) state.iarChoices.set(root, targets)
+  return targets.map(({ id, project, name }) => ({ id, project, name }))
+})
+handle('generateIarDatabase', async (state, root: string, id: string) => {
+  if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
+  const targets = state.iarChoices.get(root) ?? []
+  const target = targets.find(item => item.id === id)
+  if (!target) throw Error('这个 IAR 构建配置已不可用。请重新加载。')
+  return generateIarDatabase(root, target, new Set(targets.map(item => item.project)).size > 1)
 })
 handle('chooseCompileDatabase', async (state, root: string, current?: string) => {
   if (!state.workspace.roots.includes(root)) throw Error('请先打开工程。')
@@ -520,28 +553,36 @@ handle('create', async (state, text: string, name: string) => {
   return created
 })
 type CompilationOptions = { database?: string; generation?: number }
-handle(
-  'definition',
-  (
-    state,
-    path: string,
-    line: number,
-    column: number,
-    documents: Record<string, string>,
-    files: string[],
-    compilation?: CompilationOptions,
-  ) => state.workspace.backend.request('definition', { path, line, column, documents, files, compilation }),
-)
-handle(
-  'semanticTokens',
-  (
-    state,
-    path: string,
-    documents: Record<string, string>,
-    files: string[],
-    compilation?: CompilationOptions,
-  ) => state.workspace.backend.request('semanticTokens', { path, documents, files, compilation }),
-)
+for (const method of ['indexCompilation', 'indexProgress', 'stopIndexing']) {
+  handle(method, (state, root: string, path: string, compilation?: CompilationOptions) => {
+    if (!state.workspace.roots.includes(root) || !within(root, path)) throw Error('请先打开对应工程。')
+    return state.workspace.backend.request(method, { target: root, path, compilation })
+  })
+}
+for (const method of ['definition', 'hover', 'references'])
+  handle(
+    method,
+    (
+      state,
+      path: string,
+      line: number,
+      column: number,
+      documents: Record<string, string>,
+      files: string[],
+      compilation?: CompilationOptions,
+    ) => state.workspace.backend.request(method, { path, line, column, documents, files, compilation }),
+  )
+for (const method of ['semanticTokens', 'compilationStatus'])
+  handle(
+    method,
+    (
+      state,
+      path: string,
+      documents: Record<string, string>,
+      files: string[],
+      compilation?: CompilationOptions,
+    ) => state.workspace.backend.request(method, { path, documents, files, compilation }),
+  )
 type Confirmation = {
   title: string
   detail: string
@@ -598,7 +639,13 @@ handle('setDirty', (state, value: boolean, paths: string[] = []) => {
   state.dirtyPaths = new Set(paths.map(fileKey))
 })
 handle('saveSession', (state, snapshot: unknown) =>
-  state.session.save(snapshot, state.workspace.roots, state.workspace.opened, state.dirty),
+  state.session.save({
+    ...(snapshot as object),
+    iarEntries: Object.fromEntries(state.workspace.roots.flatMap(root => {
+      const entry = state.iarEntries.get(root)
+      return entry ? [[root, entry]] : []
+    })),
+  }, state.workspace.roots, state.workspace.opened, state.dirty),
 )
 handle('newWindow', () => {
   makeWindow(blankWindow(), [])
@@ -716,6 +763,12 @@ function makeWindow(record: SavedWindow, paths: string[]) {
     state.listening = false
     finishConfirmation(state, false)
     state.flush?.reject(Error('编辑区已停止响应。'))
+  })
+  win.on('app-command', (event, command) => {
+    if (command !== 'browser-backward' && command !== 'browser-forward') return
+    event.preventDefault()
+    if (!state.closing && win.webContents.getURL() === pathToFileURL(resource).href)
+      win.webContents.send('chert:codeHistory', command === 'browser-backward' ? -1 : 1)
   })
   win.on('focus', () => {
     state.session.record.lastFocused = Date.now()

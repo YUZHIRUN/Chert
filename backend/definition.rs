@@ -1,5 +1,5 @@
-use super::{Request, Result};
-use serde::Deserialize;
+use super::{Request, Result, absolute, decode, read_bytes};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -20,7 +20,32 @@ pub struct CompilationOptions {
 #[derive(Default)]
 struct CompilationLog {
     databases: BTreeSet<String>,
-    commands: HashMap<String, bool>,
+    commands: HashMap<String, CompilationCommand>,
+    diagnostics: HashMap<String, IncludeDiagnostics>,
+    index_progress: Option<Value>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CompilationCommand {
+    Database,
+    Inferred(String),
+    Fallback,
+}
+
+#[derive(Serialize)]
+struct MissingHeader {
+    line: u64,
+    message: String,
+}
+
+struct IncludeDiagnostics {
+    version: Option<u64>,
+    missing: Vec<MissingHeader>,
+}
+
+struct OpenDocument {
+    text: String,
+    version: u64,
 }
 
 fn log_path_key(path: &str) -> String {
@@ -32,6 +57,48 @@ fn log_path_key(path: &str) -> String {
 }
 
 impl CompilationLog {
+    fn record_diagnostics(&mut self, message: &Value) -> bool {
+        let Some(params) = message.get("params") else {
+            return false;
+        };
+        let Some(path) = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .and_then(|uri| Url::parse(uri).ok())
+            .and_then(|uri| uri.to_file_path().ok())
+        else {
+            return false;
+        };
+        let missing = params
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|item| {
+                matches!(
+                    item.get("code").and_then(Value::as_str),
+                    Some("pp_file_not_found" | "err_pp_file_not_found" | "file_not_found")
+                )
+            })
+            .filter_map(|item| {
+                Some(MissingHeader {
+                    line: item.pointer("/range/start/line")?.as_u64()?,
+                    message: item.get("message")?.as_str()?.to_owned(),
+                })
+            })
+            .collect();
+        let key = log_path_key(&path.to_string_lossy());
+        let version = params.get("version").and_then(Value::as_u64);
+        if self.diagnostics.get(&key).is_some_and(|previous| {
+            matches!((previous.version, version), (Some(previous), Some(current)) if previous > current)
+        }) {
+            return false;
+        }
+        self.diagnostics
+            .insert(key, IncludeDiagnostics { version, missing });
+        true
+    }
+
     fn record(&mut self, line: &str) -> bool {
         let Some(message) = line.split_once("] ").map(|(_, message)| message) else {
             return false;
@@ -48,12 +115,19 @@ impl CompilationLog {
                     .map(|(path, _)| (path, command.trim()))
             })
         {
-            self.commands
-                .insert(log_path_key(path), command.starts_with("clangd fallback"));
+            let command = if command.starts_with("clangd fallback") {
+                CompilationCommand::Fallback
+            } else if let Some(source) = command.strip_prefix("inferred from ") {
+                CompilationCommand::Inferred(source.trim_end_matches(':').trim_end().to_owned())
+            } else {
+                CompilationCommand::Database
+            };
+            self.commands.insert(log_path_key(path), command);
             return true;
         }
         if let Some(path) = message.strip_prefix("Failed to find compilation database for ") {
-            self.commands.insert(log_path_key(path.trim()), true);
+            self.commands
+                .insert(log_path_key(path.trim()), CompilationCommand::Fallback);
             return true;
         }
         false
@@ -62,48 +136,125 @@ impl CompilationLog {
 
 type CompilationObserver = Arc<(Mutex<CompilationLog>, Condvar)>;
 
+fn should_log_clangd_error(line: &str, unresolved_includes: &mut BTreeSet<String>) -> bool {
+    let Some((_, message)) = line
+        .strip_prefix("E[")
+        .and_then(|line| line.split_once("] "))
+    else {
+        return false;
+    };
+    let message = message.trim_end();
+    if !message
+        .starts_with("IncludeCleaner: Failed to get an entry for resolved path '' from include ")
+    {
+        return true;
+    }
+    // AUTOSAR headers can be included many times per translation unit.
+    if unresolved_includes.contains(message) {
+        return false;
+    }
+    if unresolved_includes.len() < 128 {
+        unresolved_includes.insert(message.to_owned());
+    }
+    true
+}
+
+const REFERENCE_LIMIT: usize = 2000;
+const REFERENCE_PREVIEW_BUDGET: u64 = 16 * 1024 * 1024;
+const REFERENCE_PREVIEW_FILE_LIMIT: u64 = 2 * 1024 * 1024;
+
 #[derive(Default)]
-pub struct Service(Option<Client>);
+pub struct Service {
+    editor: Option<Client>,
+    indexes: HashMap<PathBuf, Client>,
+}
 
 impl Service {
     pub fn request(&mut self, root: PathBuf, request: Request) -> Result<Value> {
+        match request.method.as_str() {
+            "stopIndexing" => {
+                self.indexes.remove(&root);
+                return Ok(Value::Null);
+            }
+            "indexProgress" => {
+                return self
+                    .indexes
+                    .get_mut(&root)
+                    .filter(|client| client.compilation == request.compilation)
+                    .ok_or("当前编译配置的后台索引已停止。".into())
+                    .and_then(|client| client.index_status());
+            }
+            "indexCompilation" => {
+                if self
+                    .indexes
+                    .get(&root)
+                    .is_none_or(|client| client.compilation != request.compilation)
+                {
+                    let mut client = Client::start(root.clone(), request.compilation)?;
+                    client.warm_index(request.path, request.text)?;
+                    self.indexes.insert(root.clone(), client);
+                    if self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|client| client.root == root)
+                    {
+                        self.editor = None;
+                    }
+                }
+                return self
+                    .indexes
+                    .get_mut(&root)
+                    .ok_or("语言服务尚未启动。".into())
+                    .and_then(|client| client.index_status());
+            }
+            _ => {}
+        }
+        if let Some(client) = self.indexes.get_mut(&root)
+            && client.compilation == request.compilation
+        {
+            return client.request(request);
+        }
         if self
-            .0
+            .editor
             .as_ref()
             .is_none_or(|client| client.root != root || client.compilation != request.compilation)
         {
-            self.0 = Some(Client::start(root, request.compilation.clone())?);
+            self.editor = Some(Client::start(root, request.compilation.clone())?);
         }
         let result = self
-            .0
+            .editor
             .as_mut()
             .ok_or("语言服务尚未启动。")?
             .request(request);
         if result.is_err() {
-            self.0 = None;
+            self.editor = None;
         }
         result
     }
 
+    pub fn retain_roots(&mut self, roots: &[PathBuf]) {
+        self.indexes.retain(|root, _| roots.contains(root));
+    }
+
     pub fn close(&mut self, path: &Path) -> Result<()> {
-        if let Some(client) = &mut self.0
-            && client.documents.contains_key(path)
-        {
-            client.close(path)?;
+        for client in self.editor.iter_mut().chain(self.indexes.values_mut()) {
+            if client.documents.contains_key(path) {
+                client.close(path)?;
+            }
         }
         Ok(())
     }
 
     pub fn saved(&mut self, path: PathBuf, text: String) -> Result<()> {
-        if let Some(client) = &mut self.0
-            && client.documents.contains_key(&path)
-        {
-            let file_uri = uri(&path)?;
-            client.update_document(path, text)?;
-            client.notify(
-                "textDocument/didSave",
-                json!({"textDocument":{"uri":file_uri}}),
-            )?;
+        for client in self.editor.iter_mut().chain(self.indexes.values_mut()) {
+            if client.documents.contains_key(&path) {
+                let file_uri = uri(&path)?;
+                client.update_document(path.clone(), text.clone())?;
+                client.notify(
+                    "textDocument/didSave",
+                    json!({"textDocument":{"uri":file_uri}}),
+                )?;
+            }
         }
         Ok(())
     }
@@ -114,7 +265,7 @@ struct Client {
     input: ChildStdin,
     messages: Receiver<Result<Value>>,
     root: PathBuf,
-    documents: HashMap<PathBuf, String>,
+    documents: HashMap<PathBuf, OpenDocument>,
     serial: u64,
     document_version: u64,
     semantic_legend: Option<Value>,
@@ -170,7 +321,8 @@ impl Client {
         let mut command = Command::new(executable);
         command
             .current_dir(&root)
-            .args(["--background-index", "--log=info"]);
+            .args(["--background-index", "--log=info"])
+            .arg(format!("--limit-references={}", REFERENCE_LIMIT + 1));
         if let Some(file) = &compilation.database {
             if !file.is_absolute()
                 || file
@@ -210,6 +362,7 @@ impl Client {
             move || {
                 let (log, signal) = compilation_observer.as_ref();
                 let mut reader = BufReader::new(stderr);
+                let mut unresolved_includes = BTreeSet::new();
                 let mut bytes = Vec::new();
                 loop {
                     bytes.clear();
@@ -222,7 +375,7 @@ impl Client {
                             {
                                 signal.notify_all();
                             }
-                            if line.starts_with("E[") {
+                            if should_log_clangd_error(&line, &mut unresolved_includes) {
                                 eprint!("{line}");
                             }
                         }
@@ -235,13 +388,41 @@ impl Client {
             }
         });
         let (sender, messages) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let result = read_message(&mut reader);
-                let finished = result.is_err();
-                if sender.send(result).is_err() || finished {
-                    break;
+        std::thread::spawn({
+            let compilation_observer = compilation_observer.clone();
+            move || {
+                let (log, signal) = compilation_observer.as_ref();
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    let result = read_message(&mut reader);
+                    if let Ok(message) = &result
+                        && message.get("method").and_then(Value::as_str)
+                            == Some("textDocument/publishDiagnostics")
+                    {
+                        if let Ok(mut log) = log.lock()
+                            && log.record_diagnostics(message)
+                        {
+                            signal.notify_all();
+                        }
+                        continue;
+                    }
+                    if let Ok(message) = &result
+                        && message.get("method").and_then(Value::as_str) == Some("$/progress")
+                    {
+                        let index = message
+                            .pointer("/params/token")
+                            .and_then(Value::as_str)
+                            .is_some_and(|token| token == "backgroundIndexProgress");
+                        if index && let Ok(mut log) = log.lock() {
+                            log.index_progress = message.pointer("/params/value").cloned();
+                            signal.notify_all();
+                        }
+                        continue;
+                    }
+                    let finished = result.is_err();
+                    if sender.send(result).is_err() || finished {
+                        break;
+                    }
                 }
             }
         });
@@ -265,7 +446,12 @@ impl Client {
                 "rootUri": root_uri,
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-16"]},
-                    "textDocument": {"semanticTokens": {
+                    "window": {"workDoneProgress": true, "implicitWorkDoneProgressCreate": true},
+                    "textDocument": {
+                        "definition": {"linkSupport": true},
+                        "hover": {"contentFormat": ["markdown", "plaintext"]},
+                        "publishDiagnostics": {"versionSupport": true},
+                        "semanticTokens": {
                         "requests": {"full": true},
                         "tokenTypes": [
                             "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
@@ -328,7 +514,13 @@ impl Client {
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| "语言服务器连接中断或响应超时。")??;
             if let (Some(remote_id), Some(_)) = (response.get("id"), response.get("method")) {
-                self.write(json!({"jsonrpc":"2.0","id":remote_id,"error":{"code":-32601,"message":"Method not supported"}}))?;
+                if response.get("method").and_then(Value::as_str)
+                    == Some("window/workDoneProgress/create")
+                {
+                    self.write(json!({"jsonrpc":"2.0","id":remote_id,"result":null}))?;
+                } else {
+                    self.write(json!({"jsonrpc":"2.0","id":remote_id,"error":{"code":-32601,"message":"Method not supported"}}))?;
+                }
             } else if response.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(error) = response.pointer("/error/message").and_then(Value::as_str) {
                     return Err(format!("语言服务器报告错误。{error}"));
@@ -344,7 +536,48 @@ impl Client {
             json!({"textDocument":{"uri":uri(path)?}}),
         )?;
         self.documents.remove(path);
+        if let Ok(mut log) = self.compilation_observer.0.lock() {
+            log.diagnostics
+                .remove(&log_path_key(&path.to_string_lossy()));
+        }
         Ok(())
+    }
+
+    fn warm_index(&mut self, path: PathBuf, text: String) -> Result<()> {
+        self.update_document(path.clone(), text)?;
+        // This request lets clangd load the selected database and queues the background work.
+        self.call(
+            "textDocument/documentSymbol",
+            json!({"textDocument":{"uri":uri(&path)?}}),
+        )?;
+        self.close(&path)
+    }
+
+    fn index_status(&mut self) -> Result<Value> {
+        if let Some(status) = self.child.try_wait().map_err(|error| error.to_string())? {
+            return Err(format!("clangd 已退出。{status}"));
+        }
+        let log = self
+            .compilation_observer
+            .0
+            .lock()
+            .map_err(|error| error.to_string())?;
+        let status = match log
+            .index_progress
+            .as_ref()
+            .and_then(|progress| progress.get("kind"))
+            .and_then(Value::as_str)
+        {
+            Some("end") => "complete",
+            Some("begin" | "report") => "indexing",
+            _ if !log.databases.is_empty() => "started",
+            _ => "waiting",
+        };
+        Ok(json!({
+            "status": status,
+            "percentage": log.index_progress.as_ref().and_then(|progress| progress.get("percentage")),
+            "files": log.databases,
+        }))
     }
 
     fn synchronize(&mut self, documents: HashMap<PathBuf, String>, target: &Path) -> Result<()> {
@@ -368,12 +601,16 @@ impl Client {
 
     fn update_document(&mut self, path: PathBuf, text: String) -> Result<()> {
         let previous = self.documents.get(&path);
-        if previous == Some(&text) {
+        if previous.is_some_and(|previous| previous.text == text) {
             return Ok(());
         }
         let file_uri = uri(&path)?;
         self.document_version += 1;
         let version = self.document_version;
+        if let Ok(mut log) = self.compilation_observer.0.lock() {
+            log.diagnostics
+                .remove(&log_path_key(&path.to_string_lossy()));
+        }
         if previous.is_some() {
             self.notify("textDocument/didChange",
                 json!({"textDocument":{"uri":file_uri,"version":version},"contentChanges":[{"text":text}]}))?;
@@ -386,12 +623,17 @@ impl Client {
             self.notify("textDocument/didOpen",
                 json!({"textDocument":{"uri":file_uri,"languageId":language,"version":version,"text":text}}))?;
         }
-        self.documents.insert(path, text);
+        self.documents.insert(path, OpenDocument { text, version });
         Ok(())
     }
 
-    fn request(&mut self, request: Request) -> Result<Value> {
-        self.synchronize(request.documents, &request.path)?;
+    fn request(&mut self, mut request: Request) -> Result<Value> {
+        self.synchronize(std::mem::take(&mut request.documents), &request.path)?;
+        if request.method == "compilationStatus" {
+            // Hover waits for the current AST without computing semantic decorations.
+            self.symbol_request("textDocument/hover", &request)?;
+            return Ok(json!({"compilation": self.compilation_status(&request.path)}));
+        }
         if request.method == "semanticTokens" {
             let legend = self
                 .semantic_legend
@@ -415,59 +657,245 @@ impl Client {
                 "compilation": self.compilation_status(&request.path),
             }));
         }
-        self.definition(&request.path, request.line, request.column)
+        match request.method.as_str() {
+            "definition" => self.definition(&request),
+            "hover" => self.symbol_request("textDocument/hover", &request),
+            "references" => self.references(&request),
+            _ => Err("不支持此语言服务操作。".into()),
+        }
     }
 
     fn compilation_status(&self, path: &Path) -> Value {
         let key = log_path_key(&path.to_string_lossy());
+        let version = self.documents.get(path).map(|document| document.version);
+        let current_diagnostics = |diagnostics: &IncludeDiagnostics| {
+            diagnostics.version.is_none() || diagnostics.version == version
+        };
         let (log, signal) = self.compilation_observer.as_ref();
         let Ok(log) = log.lock() else {
             return json!({"files":[],"status":"unknown"});
         };
-        // clangd logs the compile command before answering the semantic request, but the
-        // stderr reader can be scheduled after the stdout reader.
-        let Ok((log, _)) = signal.wait_timeout_while(log, Duration::from_millis(100), |log| {
+        // Compilation logs and diagnostics may arrive on either stream after the AST response.
+        let Ok((log, _)) = signal.wait_timeout_while(log, Duration::from_millis(180), |log| {
             !log.commands.contains_key(&key)
+                || !log.diagnostics.get(&key).is_some_and(current_diagnostics)
         }) else {
             return json!({"files":[],"status":"unknown"});
         };
-        match log.commands.get(&key) {
-            Some(true) => json!({"files":[],"status":"fallback"}),
-            Some(false) if !log.databases.is_empty() => {
-                json!({"files":log.databases,"status":"loaded"})
+        let missing = log
+            .diagnostics
+            .get(&key)
+            .filter(|diagnostics| current_diagnostics(diagnostics))
+            .map_or(&[][..], |diagnostics| diagnostics.missing.as_slice());
+        let command = log.commands.get(&key);
+        let inferred_from = match command {
+            Some(CompilationCommand::Inferred(source)) => Some(source),
+            _ => None,
+        };
+        match command {
+            Some(CompilationCommand::Fallback) => {
+                json!({"files":[],"status":"fallback","missingHeaders":missing})
             }
-            _ => json!({"files":[],"status":"unknown"}),
+            Some(_) if !log.databases.is_empty() => json!({
+                "files": log.databases, "status": "loaded",
+                "missingHeaders": missing, "inferredFrom": inferred_from,
+            }),
+            _ => json!({
+                "files": [], "status": "unknown",
+                "missingHeaders": missing, "inferredFrom": inferred_from,
+            }),
         }
     }
 
-    fn definition(&mut self, path: &Path, line: usize, column: usize) -> Result<Value> {
-        let found = self.call(
-            "textDocument/definition",
-            json!({"textDocument":{"uri":uri(path)?},
-            "position":{"line":line,"character":column}}),
-        )?;
-        let Some(location) = found
-            .as_array()
-            .and_then(|a| a.first())
-            .or_else(|| found.as_object().map(|_| &found))
-        else {
+    fn symbol_request(&mut self, method: &str, request: &Request) -> Result<Value> {
+        let mut params = json!({
+            "textDocument":{"uri":uri(&request.path)?},
+            "position":{"line":request.line,"character":request.column}
+        });
+        if method == "textDocument/references" {
+            params["context"] = json!({"includeDeclaration":true});
+        }
+        self.call(method, params)
+    }
+
+    fn references(&mut self, request: &Request) -> Result<Value> {
+        let found = self.symbol_request("textDocument/references", request)?;
+        let reported = found.as_array().map_or(0, Vec::len);
+        let mut locations = symbol_locations(&found);
+        locations.retain(|location| location.in_workspace(&request.navigation_roots));
+        locations.sort_by(|left, right| {
+            (left.path != request.path, left).cmp(&(right.path != request.path, right))
+        });
+        let truncated = reported > REFERENCE_LIMIT || locations.len() > REFERENCE_LIMIT;
+        locations.truncate(REFERENCE_LIMIT);
+        let mut references = Vec::with_capacity(locations.len());
+        let mut preview_budget = REFERENCE_PREVIEW_BUDGET;
+        for file_locations in locations.chunk_by(|left, right| left.path == right.path) {
+            let Some(first) = file_locations.first() else {
+                continue;
+            };
+            let contents = self
+                .documents
+                .get(&first.path)
+                .map(|document| document.text.as_str());
+            let disk = if contents.is_none() {
+                reference_preview_bytes(&first.path, &request.navigation_roots, &mut preview_budget)
+            } else {
+                None
+            };
+            let contents = contents.or_else(|| {
+                disk.as_deref()
+                    .and_then(|bytes| decode(bytes).ok().map(|(text, _, _)| text))
+            });
+            let mut lines = contents.unwrap_or_default().lines();
+            let mut next_line = 0;
+            let mut current_line = Vec::new();
+            for location in file_locations {
+                let line = location.line as usize;
+                if line >= next_line {
+                    current_line = lines
+                        .nth(line - next_line)
+                        .unwrap_or_default()
+                        .encode_utf16()
+                        .collect();
+                    next_line = line.saturating_add(1);
+                }
+                let preview = location.preview(&current_line);
+                references.push(json!({
+                    "path": location.path,
+                    "line": location.line,
+                    "column": location.column,
+                    "preview": preview,
+                }));
+            }
+        }
+        let indexing = self.compilation_observer.0.lock().ok().is_some_and(|log| {
+            matches!(
+                log.index_progress
+                    .as_ref()
+                    .and_then(|progress| progress.get("kind"))
+                    .and_then(Value::as_str),
+                Some("begin" | "report")
+            )
+        });
+        Ok(json!({"locations": references, "truncated": truncated, "indexing": indexing}))
+    }
+
+    fn definition(&mut self, request: &Request) -> Result<Value> {
+        let found = self.symbol_request("textDocument/definition", request)?;
+        let locations = symbol_locations(&found);
+        let available: Vec<_> = locations
+            .iter()
+            .filter(|location| location.in_workspace(&request.navigation_roots))
+            .collect();
+        let Some(primary) = available.first().copied().or_else(|| locations.first()) else {
             return Ok(Value::Null);
         };
-        let file = location
-            .get("uri")
-            .or_else(|| location.get("targetUri"))
-            .and_then(Value::as_str)
-            .ok_or("定义缺少文件地址。")?;
-        let position = location
-            .pointer("/range/start")
-            .or_else(|| location.pointer("/targetSelectionRange/start"))
-            .ok_or("定义缺少行列。")?;
-        let path = Url::parse(file)
-            .map_err(|e| e.to_string())?
-            .to_file_path()
-            .map_err(|_| "当前位置不是本地文件。")?;
-        Ok(json!({"path":path,"line":position["line"],"column":position["character"]}))
+        Ok(
+            json!({"path":primary.path,"line":primary.line,"column":primary.column,"locations":available}),
+        )
     }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct SymbolLocation {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    #[serde(skip)]
+    end_column: Option<u32>,
+}
+
+impl SymbolLocation {
+    fn in_workspace(&self, roots: &[PathBuf]) -> bool {
+        roots.iter().any(|root| self.path.starts_with(root))
+            || (cfg!(windows)
+                && roots.iter().any(|root| {
+                    let root = log_path_key(&root.to_string_lossy());
+                    log_path_key(&self.path.to_string_lossy())
+                        .strip_prefix(root.trim_end_matches('/'))
+                        .is_some_and(|rest| rest.starts_with('/'))
+                }))
+    }
+
+    fn preview(&self, line: &[u16]) -> Option<Value> {
+        let start = self.column as usize;
+        if start >= line.len() {
+            return None;
+        }
+        let end = (self.end_column.unwrap_or(self.column.saturating_add(1)) as usize)
+            .clamp(start + 1, line.len());
+        let first = start.saturating_sub(64);
+        let last = line.len().min(end + 100);
+        let prefix = if first > 0 { "…" } else { "" };
+        let suffix = if last < line.len() { "…" } else { "" };
+        Some(json!({
+            "before": format!("{prefix}{}", String::from_utf16_lossy(&line[first..start])),
+            "match": String::from_utf16_lossy(&line[start..end]),
+            "after": format!("{}{suffix}", String::from_utf16_lossy(&line[end..last])),
+        }))
+    }
+}
+
+fn symbol_locations(reply: &Value) -> Vec<SymbolLocation> {
+    let items = reply
+        .as_array()
+        .map(Vec::as_slice)
+        .or_else(|| reply.is_object().then(|| std::slice::from_ref(reply)))
+        .unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    items
+        .iter()
+        .filter_map(document_location)
+        .filter(|location| {
+            seen.insert((
+                log_path_key(&location.path.to_string_lossy()),
+                location.line,
+                location.column,
+            ))
+        })
+        .collect()
+}
+
+fn reference_preview_bytes(path: &Path, roots: &[PathBuf], budget: &mut u64) -> Option<Vec<u8>> {
+    let path = absolute(path).ok()?;
+    if !roots.iter().any(|root| path.starts_with(root)) {
+        return None;
+    }
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > (*budget).min(REFERENCE_PREVIEW_FILE_LIMIT) {
+        return None;
+    }
+    let bytes = read_bytes(&path).ok()?;
+    *budget = budget.saturating_sub(bytes.len() as u64);
+    Some(bytes)
+}
+
+fn document_location(location: &Value) -> Option<SymbolLocation> {
+    let file = location
+        .get("uri")
+        .or_else(|| location.get("targetUri"))?
+        .as_str()?;
+    let path = Url::parse(file).ok()?.to_file_path().ok()?;
+    let range = location
+        .get("targetSelectionRange")
+        .or_else(|| location.get("range"))?;
+    let line = u32::try_from(range.pointer("/start/line")?.as_u64()?).ok()?;
+    let column = u32::try_from(range.pointer("/start/character")?.as_u64()?).ok()?;
+    let end_column = (range.pointer("/end/line")?.as_u64()? == u64::from(line))
+        .then(|| {
+            range
+                .pointer("/end/character")?
+                .as_u64()
+                .and_then(|column| u32::try_from(column).ok())
+        })
+        .flatten();
+    Some(SymbolLocation {
+        path,
+        line,
+        column,
+        end_column,
+    })
 }
 
 impl Drop for Client {

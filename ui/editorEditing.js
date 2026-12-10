@@ -271,10 +271,21 @@ const continuationNodes = new Set([
 ])
 const blockNodes = new Set(['CompoundStatement', 'Block', 'Body', 'FieldDeclarationList'])
 
-function continuationIndent(tree, doc, line, tabSize, width) {
+function blockCommentIndent(tree, doc, comment, tabSize) {
+  const openingLine = doc.lineAt(comment.from)
+  const contentStart = openingLine.from + /^[\t ]*/.exec(openingLine.text)[0].length
+  let anchor = contentStart
+  // A trailing comment can start on the last line of a multiline statement.
+  for (let node = tree.resolveInner(contentStart, 1); node && node.to <= comment.from; node = node.parent)
+    anchor = node.from
+  return indentation(doc.lineAt(anchor).text, tabSize) ?? 0
+}
+
+function indentationLimit(tree, doc, line, tabSize, width) {
   const offset = /^[\t ]*/.exec(line.text)[0].length
   for (let node = tree.resolveInner(line.from + offset, 1); node; node = node.parent) {
     if (node.from >= line.from) continue
+    if (node.name === 'BlockComment') return blockCommentIndent(tree, doc, node, tabSize)
     if (blockNodes.has(node.name)) break
     if (continuationNodes.has(node.name)) {
       const openingLine = doc.lineAt(node.from)
@@ -293,6 +304,11 @@ function guideDecorations(view, width) {
   const decorations = []
   let lastNumber = 0
 
+  function guideIndent(line) {
+    const columns = indentation(line.text, tabSize)
+    return columns >= width ? Math.min(columns, indentationLimit(tree, doc, line, tabSize, width)) : columns
+  }
+
   function blankIndent(number) {
     if (blanks.has(number)) return blanks.get(number)
     let first = number
@@ -301,7 +317,7 @@ function guideDecorations(view, width) {
     let after = 0
     for (let offset = 1; offset <= blankLineLookaround && number - offset >= 1; offset++) {
       const previous = number - offset
-      const columns = indentation(doc.line(previous).text, tabSize)
+      const columns = guideIndent(doc.line(previous))
       if (columns !== null) {
         before = columns
         break
@@ -310,7 +326,7 @@ function guideDecorations(view, width) {
     }
     for (let offset = 1; offset <= blankLineLookaround && number + offset <= doc.lines; offset++) {
       const next = number + offset
-      const columns = indentation(doc.line(next).text, tabSize)
+      const columns = guideIndent(doc.line(next))
       if (columns !== null) {
         after = columns
         break
@@ -328,11 +344,8 @@ function guideDecorations(view, width) {
     const last = doc.lineAt(Math.max(from, to - 1)).number
     for (let number = first; number <= last; number++) {
       const line = doc.line(number)
-      const leading = indentation(line.text, tabSize)
-      const columns = leading ?? blankIndent(number)
-      // The padding aligning a continued expression is not a stack of nested blocks.
-      const limit = leading > width ? continuationIndent(tree, doc, line, tabSize, width) : Infinity
-      const extent = Math.floor(Math.min(columns, indentColumnLimit, limit) / width) * width
+      const columns = guideIndent(line) ?? blankIndent(number)
+      const extent = Math.floor(Math.min(columns, indentColumnLimit) / width) * width
       if (extent < width) continue
       let mark = marks.get(extent)
       if (!mark) {

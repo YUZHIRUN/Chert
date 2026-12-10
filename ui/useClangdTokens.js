@@ -28,12 +28,13 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
 
   function schedule(delay = 180) {
     clearTimeout(timer)
-    if (!closed && enabled.value && !pending) timer = setTimeout(update, delay)
+    if (!closed && !pending) timer = setTimeout(update, delay)
   }
 
   async function update() {
-    if (closed || !enabled.value || pending) return
+    if (closed || pending) return
     const generation = epoch
+    const coloring = enabled.value
     const visible = [...new Set(visibleTabs())].filter((tab) =>
       tab?.path && !tab.missing && tab.state?.doc && (tab.language === 'c' || tab.language === 'cpp'),
     )
@@ -55,13 +56,11 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
         const previous = results.value.get(tab.id)
         if (previous?.generation === generation && previous.doc === doc && !previous.error) continue
         try {
-          tokenModule ??= import('./clangdTokens.js')
-          const [packet, { clangdDecorations, decodeClangdTokens }] = await Promise.all([
-            request(path, documents, files),
-            tokenModule,
-          ])
+          const packetPromise = request(path, documents, files, coloring)
+          if (coloring) tokenModule ??= import('./clangdTokens.js')
+          const [packet, tokens] = await Promise.all([packetPromise, coloring ? tokenModule : null])
           if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) break
-          const ranges = clangdDecorations(decodeClangdTokens(doc, packet))
+          const ranges = tokens?.clangdDecorations(tokens.decodeClangdTokens(doc, packet))
           results.value = new Map(results.value).set(tab.id, {
             doc, path, ranges, compilation: packet.compilation, generation,
           })

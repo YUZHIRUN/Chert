@@ -47,10 +47,7 @@ struct Request {
     regex: bool,
     #[serde(default)]
     include: String,
-    #[serde(
-        default = "default_respect_ignore_files",
-        rename = "respectIgnoreFiles"
-    )]
+    #[serde(default, rename = "respectIgnoreFiles")]
     respect_ignore_files: bool,
     #[serde(default)]
     exclude: String,
@@ -75,10 +72,8 @@ struct Request {
     syntax: Option<syntax::Request>,
     #[serde(default)]
     compilation: definition::CompilationOptions,
-}
-
-fn default_respect_ignore_files() -> bool {
-    true
+    #[serde(skip)]
+    navigation_roots: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -364,6 +359,7 @@ fn main() -> io::Result<()> {
         Request(PathBuf, Request),
         Close(PathBuf),
         Save(PathBuf, String),
+        Roots(Vec<PathBuf>),
     }
     let (send, receive) = mpsc::channel::<LanguageTask>();
     let worker = std::thread::spawn(move || {
@@ -377,6 +373,7 @@ fn main() -> io::Result<()> {
                         break;
                     }
                 }
+                LanguageTask::Roots(roots) => service.retain_roots(&roots),
                 LanguageTask::Close(path) => {
                     if let Err(error) = service.close(&path) {
                         eprintln!("关闭语言服务文档：{error}");
@@ -477,13 +474,42 @@ fn main() -> io::Result<()> {
             } else {
                 reply(id, Err("请先打开工程。".into()))?;
             }
-        } else if matches!(request.method.as_str(), "definition" | "semanticTokens") {
-            let semantic = request.method == "semanticTokens";
+        } else if matches!(
+            request.method.as_str(),
+            "indexCompilation" | "indexProgress" | "stopIndexing"
+        ) {
+            let root = request.target.clone();
+            let setup = (|| {
+                if !workspace.roots.contains(&root) || !request.path.starts_with(&root) {
+                    return Err("请先打开对应工程。".into());
+                }
+                if request.method == "indexCompilation" {
+                    request.path = absolute(&request.path)?;
+                    if !request.path.starts_with(&root) || !definition::supports(&request.path) {
+                        return Err("找不到此编译配置中的 C/C++ 源文件。".into());
+                    }
+                    request.text.clear();
+                }
+                send.send(LanguageTask::Request(root, request))
+                    .map_err(|_| String::from("语言服务已退出。"))?;
+                Ok(())
+            })();
+            if let Err(error) = setup {
+                reply(id, Err(error))?;
+            }
+        } else if matches!(
+            request.method.as_str(),
+            "definition" | "hover" | "references" | "semanticTokens" | "compilationStatus"
+        ) {
+            let file_analysis = matches!(
+                request.method.as_str(),
+                "semanticTokens" | "compilationStatus"
+            );
             let root = workspace
                 .containing_root(&request.path)
                 .cloned()
                 .or_else(|| {
-                    semantic
+                    file_analysis
                         .then(|| request.path.parent().map(Path::to_path_buf))
                         .flatten()
                 });
@@ -498,7 +524,7 @@ fn main() -> io::Result<()> {
                             .all(|p| {
                                 workspace.opened.contains_key(p)
                                     && definition::supports(p)
-                                    && (semantic || workspace.in_root(p))
+                                    && (file_analysis || workspace.in_root(p))
                             }) =>
                 {
                     let owning_root = workspace.containing_root(path);
@@ -509,6 +535,7 @@ fn main() -> io::Result<()> {
                             file.starts_with(&root) && workspace.containing_root(file).is_none()
                         }
                     };
+                    request.navigation_roots = workspace.roots.clone();
                     request.files.retain(|file| belongs(file));
                     request.documents.retain(|file, _| belongs(file));
                     for path in request.files.iter().chain(std::iter::once(&request.path)) {
@@ -543,7 +570,16 @@ fn main() -> io::Result<()> {
             }
             reply(id, workspace.execute(request))?;
         } else {
-            reply(id, workspace.execute(request))?;
+            let roots_changed =
+                matches!(request.method.as_str(), "root" | "addRoot" | "removeRoot");
+            let result = workspace.execute(request);
+            if roots_changed
+                && result.is_ok()
+                && let Err(error) = send.send(LanguageTask::Roots(workspace.roots.clone()))
+            {
+                eprintln!("同步语言服务工程：{error}");
+            }
+            reply(id, result)?;
         }
     }
     drop(syntax_send);

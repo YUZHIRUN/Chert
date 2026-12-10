@@ -36,6 +36,7 @@ import {
   GitBranch,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
+import IarTargetPrompt from './IarTargetPrompt.vue'
 import CommandPicker from './CommandPicker.vue'
 import WorkbenchDialog from './WorkbenchDialog.vue'
 import WorkbenchNotifications from './WorkbenchNotifications.vue'
@@ -93,6 +94,10 @@ const activeId = computed(() => focusedGroup.value.activeId)
 const editors = shallowReactive(new Map())
 const pane = computed(() => editors.get(focusedId.value))
 const navigation = new Map()
+const codeBack = shallowRef([])
+const codeForward = shallowRef([])
+let codeHistoryTask = Promise.resolve()
+let lastHistoryInput
 const fragmentRequest = shallowReactive({ current: null })
 const fragmentView = ref(null)
 const markdownActions = [
@@ -120,8 +125,7 @@ const notificationPreview = computed(() => notifications.value.find((item) => it
 const unreadNotice = computed(() => notifications.value.some((item) => item.id > lastReadNotice.value))
 let nextNoticeId = 0
 const settings = ref(null),
-  searchPanel = ref(null),
-  finding = ref(false)
+  searchPanel = ref(null)
 const searchMode = ref('content')
 const searchOptions = ref({
   include: '',
@@ -131,7 +135,7 @@ const searchOptions = ref({
   caseSensitive: false,
   wholeWord: false,
   regex: false,
-  respectIgnoreFiles: true,
+  respectIgnoreFiles: false,
 })
 const textQuery = ref(''),
   fileQuery = ref('')
@@ -218,27 +222,129 @@ watch(gitFeedback, (feedback) => {
 })
 const fileName = (path) => (path || '').split(/[\\/]/).pop() || path || ''
 const textOf = (tab) => (tab.state ? tab.state.doc.toString() : tab.text)
-const { projects: compileDatabases, select: saveCompileDatabase } = useProjectCompileDatabases()
+const {
+  projects: compileDatabases, select: saveCompileDatabase, selectIar: saveIarTarget,
+} = useProjectCompileDatabases()
+const iarProjects = shallowRef(new Map())
+const dismissedIarPrompts = shallowRef(new Set())
+const requestedIarPrompt = ref(null)
+const iarRequests = new Map()
+const iarRefreshTimers = new Map()
+let iarGeneration = 0
+
+function setIarState(project, value) {
+  iarProjects.value = new Map(iarProjects.value).set(project, value)
+}
+
+async function refreshIar(project, reload = false) {
+  const request = Symbol()
+  iarRequests.set(project, request)
+  const current = () => iarRequests.get(project) === request && roots.value.includes(project)
+  const previous = iarProjects.value.get(project)
+  let targets = previous?.targets || []
+  let selected = previous?.selected
+  try {
+    targets = await api.iarTargets(project)
+    if (!current()) return
+    if (!targets.length) {
+      if (previous) setIarState(project, null)
+      if (previous?.database) await api.stopIndexing(project, previous.source)
+      return
+    }
+    const saved = compileDatabases.value[pathKey(project)]
+    const target = targets.find(item => item.id === saved?.iarTarget) ??
+      (targets.length === 1 ? targets[0] : null)
+    selected = target?.id
+    if (saved?.selected || !target) {
+      setIarState(project, { targets, selected })
+      if (previous?.database) await api.stopIndexing(project, previous.source)
+      return
+    }
+    if (previous?.selected !== selected || reload) {
+      setIarState(project, { targets, selected, generating: true })
+      if (previous?.database) await api.stopIndexing(project, previous.source)
+    }
+    if (!current()) return
+    const generated = await api.generateIarDatabase(project, selected)
+    if (!current()) return
+    if (!reload && !previous?.error && previous?.revision === generated.revision && previous.database === generated.database)
+      return
+    const generation = ++iarGeneration
+    const compilation = { database: generated.database, generation }
+    const result = { targets, selected, generation, ...generated }
+    setIarState(project, { ...result, index: { status: 'waiting' } })
+    const indexing = () => roots.value.includes(project) && iarProjects.value.get(project)?.generation === generation
+    let index = await api.indexCompilation(project, generated.source, compilation)
+    while (indexing()) {
+      setIarState(project, { ...result, index })
+      if (index.status === 'complete') break
+      await new Promise(resolve => setTimeout(resolve, 1000))
+      if (!indexing()) break
+      index = await api.indexProgress(project, generated.source, compilation)
+    }
+  } catch (error) {
+    if (current()) setIarState(project, {
+      targets, selected, ...(iarProjects.value.get(project)?.database
+        ? iarProjects.value.get(project)
+        : {}),
+      generating: false, error: errorText(error),
+    })
+  }
+}
+
+watch(roots, (projects, previous = []) => {
+  for (const project of previous) {
+    if (projects.includes(project)) continue
+    iarRequests.delete(project)
+    clearTimeout(iarRefreshTimers.get(project))
+    iarRefreshTimers.delete(project)
+    const values = new Map(iarProjects.value)
+    values.delete(project)
+    iarProjects.value = values
+  }
+  for (const project of projects) {
+    if (!previous.includes(project)) refreshIar(project)
+  }
+})
+
+function selectIarCompilation(project, target) {
+  dismissIarPrompt(project)
+  saveIarTarget(project, target)
+  refreshIar(project)
+}
 const compilationGeneration = ref(0)
-const compilationChange = computed(() => [compileDatabases.value, compilationGeneration.value])
+const iarCompilationOptions = computed((previous) => {
+  const entries = [...iarProjects.value].flatMap(([project, value]) =>
+    value?.database ? [[project, value.database, value.generation]] : [],
+  )
+  if (previous?.length === entries.length && entries.every((entry, index) =>
+    entry.every((value, part) => value === previous[index][part]),
+  )) return previous
+  return entries
+})
+const compilationChange = computed(() => [
+  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value,
+])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
 function compilationOptions(path) {
   const project = owningRoot(path, roots.value)
-  return {
-    database: project ? compileDatabases.value[pathKey(project)]?.selected ?? undefined : undefined,
-    generation: compilationGeneration.value,
-  }
+  const manual = project && compileDatabases.value[pathKey(project)]?.selected
+  const iar = iarProjects.value.get(project)
+  if (!manual && iar?.database) return { database: iar.database, generation: iar.generation }
+  return { database: manual || undefined, generation: compilationGeneration.value }
 }
 const clangdTokens = useClangdTokens(
   cppHighlighting, roots, tabs, () => editorGroups.map((group) => documentFor(byId(group.activeId))),
   compilationChange,
-  (path, documents, files) => api.semanticTokens(path, documents, files, compilationOptions(path)),
+  (path, documents, files, coloring) =>
+    api[coloring ? 'semanticTokens' : 'compilationStatus'](path, documents, files, compilationOptions(path)),
 )
 const activeSemantic = computed(() => clangdTokens.value.get(activeDocument.value?.id))
 function editorOptions(group, tab, comparing = false) {
   return {
     group, tab, dark: dark.value, focused: focusedId.value === group.id,
+    definitionEnabled: !comparing && canLocateDefinition(tab),
     lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
     showMinimap: !comparing && showMinimap.value, cppHighlighting: cppHighlighting.value,
     semantic: clangdTokens.value.get(tab.id), fontFamily: editorFont.value,
@@ -251,6 +357,7 @@ function editorChanged(tab) {
 }
 const compileProjects = computed(() => roots.value.map((project) => {
   const saved = compileDatabases.value[pathKey(project)]
+  const iar = iarProjects.value.get(project)
   const belongs = (entry) => owningRoot(entry?.path, roots.value) === project
   const analysis = belongs(activeSemantic.value)
     ? activeSemantic.value
@@ -259,21 +366,58 @@ const compileProjects = computed(() => roots.value.map((project) => {
     root: project,
     name: fileName(project),
     selected: saved?.selected ?? null,
+    iar,
     known: [...new Map(
       [...(saved?.known ?? []), ...(analysis?.compilation?.files ?? [])]
-        .filter((path) => fileName(path) === 'compile_commands.json')
+        .filter((path) => fileName(path) === 'compile_commands.json' && pathKey(path) !== pathKey(iar?.database ?? ''))
         .map((path) => [pathKey(path), path]),
     ).values()],
     compilation: analysis?.compilation,
+    analyzedFile: analysis?.path,
     error: (compileDatabaseError.value?.root === project && compileDatabaseError.value.detail) ||
       analysis?.error,
   }
 }))
+const pendingIarProjects = computed(() => compileProjects.value.filter(project =>
+  !project.selected && !project.iar?.selected && project.iar?.targets.length > 1,
+))
+const iarPrompt = computed(() =>
+  pendingIarProjects.value.find(project => project.root === requestedIarPrompt.value) ??
+  pendingIarProjects.value.find(project => !dismissedIarPrompts.value.has(project.root)),
+)
+const iarStatusProject = computed(() => {
+  const document = activeDocument.value
+  const project = document?.path ? owningRoot(document.path, roots.value) : root.value
+  return pendingIarProjects.value.find(item => item.root === project) ??
+    (document ? undefined : pendingIarProjects.value[0])
+})
+function dismissIarPrompt(project) {
+  dismissedIarPrompts.value = new Set([...dismissedIarPrompts.value, project])
+  if (requestedIarPrompt.value === project) requestedIarPrompt.value = null
+}
+function openCompilationStatus(event) {
+  if (!iarStatusProject.value) return showCppSettings(event)
+  requestedIarPrompt.value = iarStatusProject.value.root
+}
 const compileStatus = computed(() => {
+  if (iarStatusProject.value)
+    return { label: '选择 IAR 构建配置', title: '选择用于 C/C++ 分析的 IAR 构建配置。' }
+  const project = owningRoot(activeDocument.value?.path, roots.value)
+  const iar = iarProjects.value.get(project)
+  if (iar?.generating && canLocateDefinition(activeDocument.value))
+    return { label: '正在生成 IAR 编译数据库', title: 'Chert 正在读取此构建配置的编译参数。' }
   const entry = activeSemantic.value
-  if (!entry) return null
-  if (entry.error) return { label: '语法着色', title: entry.error }
-  const { status, files } = entry.compilation ?? {}
+  if (!entry) return canLocateDefinition(activeDocument.value)
+    ? { label: '正在分析 C/C++', title: 'clangd 正在检查此文件的编译配置。' }
+    : null
+  if (entry.error) return { label: 'clangd 不可用', title: entry.error, warning: true }
+  const { status, files, inferredFrom } = entry.compilation ?? {}
+  if (inferredFrom && /\.(?:c|cc|cpp|cxx|c\+\+)$/i.test(entry.path))
+    return {
+      label: '当前文件使用推断参数',
+      title: 'clangd 借用了此文件的编译参数：' + inferredFrom,
+      warning: true,
+    }
   if (status === 'loaded' && files?.length) {
     const folder = files[0].replaceAll('\\', '/').split('/').at(-2)
     return {
@@ -285,16 +429,25 @@ const compileStatus = computed(() => {
     return {
       label: '编译数据库未找到',
       title: 'clangd 正在使用默认编译参数。可在工作台设置的 C/C++ 页面选择工程的编译数据库。',
+      warning: true,
     }
-  return { label: '语义着色', title: 'clangd 语义着色已连接，未确认数据库路径。' }
+  return { label: 'clangd 已连接', title: '暂未确认数据库路径。' }
 })
-function reloadCompileDatabase() {
+const missingHeaders = computed(() => activeSemantic.value?.compilation?.missingHeaders ?? [])
+const missingHeaderTitle = computed(() =>
+  missingHeaders.value.map(({ line, message }) => '第 ' + (line + 1) + ' 行 · ' + message).join('\n'),
+)
+function showCppSettings(event) {
+  settings.value?.showModal(event.currentTarget, 'cpp')
+}
+function reloadCompileDatabase(project) {
   compileDatabaseError.value = null
   compilationGeneration.value += 1
+  if (project) refreshIar(project, true)
 }
 function setCompileDatabase(project, file) {
   saveCompileDatabase(project, file)
-  reloadCompileDatabase()
+  reloadCompileDatabase(project)
 }
 async function browseCompileDatabase(project) {
   if (choosingDatabase.value) return
@@ -355,13 +508,15 @@ const applyingRootRemoval = ref(false)
 const rootRemovalPending = ref(false)
 const fileClipboard = ref(null)
 const checking = new Set()
-let stopWatching,
+let stopCodeHistory,
+  stopWatching,
   stopWorkbenchDialog,
   watchOutside,
   saveTimer,
   nextTabId = 0
 let untitled = 0,
-  navGeneration = 0
+  navGeneration = 0,
+  definitionRequest = 0
 let previewTimeout
 function notify(notice) {
   const latest = notifications.value[0]
@@ -605,8 +760,14 @@ const codeMenuRows = computed(() => {
     } },
   ]
   if (blameTab) {
-    items.push({ label: '跳转到定义', shortcut: 'F12',
-      disabled: !root.value || !['c', 'cpp'].includes(blameTab.language), action: definition })
+    const symbolPosition = position == null ? pos.value : (() => {
+      const row = view.state.doc.lineAt(position)
+      return { line: row.number, column: position - row.from + 1 }
+    })()
+    items.push(
+      { label: '跳转到定义', shortcut: 'F12', disabled: !canLocateDefinition(blameTab), action: () => definition(symbolPosition, undefined, group, blameTab) },
+      { label: '查找引用…', shortcut: 'Shift+F12', disabled: !canLocateDefinition(blameTab), action: () => showReferences(symbolPosition, group, blameTab) },
+    )
     if (blameRepository(blameTab)) items.push({
       label: '查看提交信息', divider: true, action: () => {
         if (position !== null && view.state.selection.main.head !== position)
@@ -663,18 +824,18 @@ function switchKeyUp(event) {
   if (releaseToSwitch && switcher.value?.open && ['Control', 'Meta'].includes(event.key))
     pickSwitch()
 }
-function place(tab, line, column, match) {
+function place(tab, line, column, match, viewport) {
   if (activeId.value !== tab.id || bitmap(tab)) return
   if (tab.image === 'SVG') tab.imageSource = true
   if (markdownMode(focusedGroup.value) === 'preview') setMarkdownMode(focusedGroup.value, 'split')
-  pendingJump = { id: tab.id, line, column, match }
+  pendingJump = { id: tab.id, line, column, match, viewport }
   nextTick(flushJump)
 }
 function flushJump() {
   if (!pane.value || pendingJump?.id !== activeId.value) return
   const point = pendingJump
   pendingJump = null
-  pane.value.jump(point.line, point.column, point.match)
+  pane.value.jump(point.line, point.column, point.match, point.viewport)
 }
 watch([activeId, focusedId], async () => {
   await nextTick()
@@ -915,14 +1076,17 @@ async function changeRoot(path) {
   if (!(await closeFragments())) return
   if (treeMutation.value) throw Error('请等待当前文件操作完成。')
   const result = path ? await api.recent(path) : await api.chooseRoot()
-  if (result) {
-    if (root.value !== result) fileClipboard.value = null
-    roots.value = [result]
-    recent.value = [result, ...recent.value.filter((v) => v !== result)].slice(0, 8)
-    sidebar.value = 'files'
-    textQuery.value = ''
-    fileQuery.value = ''
-  }
+  applyRoot(result)
+}
+function applyRoot(result) {
+  if (!result) return
+  if (root.value !== result) fileClipboard.value = null
+  if (roots.value.includes(result)) refreshIar(result)
+  roots.value = [result]
+  recent.value = [result, ...recent.value.filter((v) => v !== result)].slice(0, 8)
+  sidebar.value = 'files'
+  textQuery.value = ''
+  fileQuery.value = ''
 }
 async function addRoot() {
   if (treeMutation.value) throw Error('请等待当前文件操作完成。')
@@ -1131,6 +1295,14 @@ async function syncFile(tab) {
   }
 }
 function filesChanged(change) {
+  for (const project of roots.value) {
+    if (!change.paths?.some(path => inProject(path, project) && /\.(ewp|eww|xcl)$/i.test(path))) continue
+    clearTimeout(iarRefreshTimers.get(project))
+    iarRefreshTimers.set(project, setTimeout(() => {
+      iarRefreshTimers.delete(project)
+      refreshIar(project)
+    }, 500))
+  }
   if (change.error) {
     fail(change.error)
     return
@@ -1199,48 +1371,180 @@ async function fileOperation(operation, ...args) {
     syncOpenFiles()
   }
 }
-async function definition() {
-  const tab = active.value
-  if (!tab || !root.value || finding.value) return
-  if (!['c', 'cpp'].includes(tab.language)) {
-    notify({ tone: 'info', title: '定义跳转', description: '当前支持 C/C++。' })
+function canLocateDefinition(tab) {
+  return !!tab && !tab.missing && ['c', 'cpp'].includes(tab.language) &&
+    !!owningRoot(tab.path, roots.value)
+}
+async function requestCppSymbol(method, tab, position) {
+  if (!position || !canLocateDefinition(tab)) return null
+  const { line, column } = position
+  const path = tab.path
+  const document = tab.state?.doc
+  const revision = tab.fileRevision
+  const project = owningRoot(path, roots.value)
+  const sourceTabs = tabs.filter((candidate) =>
+    canLocateDefinition(candidate) && owningRoot(candidate.path, roots.value) === project,
+  )
+  const openDocuments = sourceTabs.map((source) => ({
+    source, path: source.path, dirty: source.dirty, doc: source.state?.doc ?? source.text,
+  }))
+  const documents = Object.fromEntries(
+    openDocuments.filter(({ dirty }) => dirty).map(({ path, doc }) => [path, doc.toString()]),
+  )
+  const compilation = compilationOptions(path)
+  const result = await api[method](
+    path,
+    line - 1,
+    column - 1,
+    documents,
+    sourceTabs.map((source) => source.path),
+    compilation,
+  )
+  const current = compilationOptions(path)
+  if (!tabs.includes(tab) || tab.path !== path || tab.state?.doc !== document ||
+      tab.fileRevision !== revision || owningRoot(path, roots.value) !== project ||
+      current.database !== compilation.database || current.generation !== compilation.generation ||
+      openDocuments.some(({ source, path, dirty, doc }) =>
+        source.path !== path || source.dirty !== dirty || (source.state?.doc ?? source.text) !== doc,
+      ))
+    return
+  return result
+}
+async function findDefinition(tab, position) {
+  const result = await requestCppSymbol('definition', tab, position)
+  return result && { ...result, label: workspacePathLabel(result.path, roots.value) }
+}
+const hoverCppSymbol = (tab, position) => requestCppSymbol('hover', tab, position)
+function showReferences(position = pos.value, group = focusedGroup.value, tab = active.value) {
+  if (!canLocateDefinition(tab)) return
+  return navigation.get(group.id)?.showReferences(() => requestCppSymbol('references', tab, position), codePosition(group))
+}
+function codePosition(group) {
+  const tab = byId(group.activeId)
+  if (!tab?.path || tab.missing || tab.gitDiff || showingImage(tab)) return null
+  const position = editors.get(group.id)?.navigationPosition(tab)
+  return position && { ...position, group: group.id, path: tab.path }
+}
+function sameCodePosition(left, right) {
+  return left && right && left.group === right.group && pathKey(left.path) === pathKey(right.path) &&
+    left.line === right.line && left.column === right.column
+}
+function pushCodePosition(history, position) {
+  if (!position) return
+  const entries = history.value
+  const previous = sameCodePosition(position, entries.at(-1)) ? entries.slice(0, -1) : entries
+  history.value = [...previous.slice(-79), position]
+}
+async function jumpSymbolLocation(group, location, origin = codePosition(group)) {
+  focusGroup(group)
+  const target = await openPath(location.path)
+  if (!target) return
+  const destination = { path: target.path, group: group.id, line: location.line, column: location.column }
+  if (origin && !sameCodePosition(origin, destination)) {
+    pushCodePosition(codeBack, origin)
+    codeForward.value = []
+  }
+  place(target, location.line, location.column)
+}
+async function navigateCodeHistory(direction) {
+  if (applyingRootRemoval.value) return
+  if (direction < 0 && navigation.get(focusedId.value)?.dismissLocations()) {
+    pane.value?.focus()
     return
   }
-  finding.value = true
-  const source = tab.id
-  const sourceTabs = tabs.filter(
-    (tab) =>
-      ['c', 'cpp'].includes(tab.language) &&
-      roots.value.some((folder) => inProject(tab.path, folder)),
-  )
-  const documents = Object.fromEntries(
-    sourceTabs.filter((t) => t.dirty).map((t) => [t.path, textOf(t)]),
-  )
-  const compilation = compilationOptions(tab.path)
-  try {
-    const result = await api.definition(
-      tab.path,
-      pos.value.line - 1,
-      pos.value.column - 1,
-      documents,
-      sourceTabs.map((t) => t.path),
-      compilation,
+  if (document.querySelector('dialog[open]')) return
+  const history = direction < 0 ? codeBack : codeForward
+  const opposite = direction < 0 ? codeForward : codeBack
+  const origin = codePosition(focusedGroup.value)
+  while (history.value.length) {
+    const entry = history.value.at(-1)
+    const permitted = owningRoot(entry.path, roots.value) || tabs.some((tab) =>
+      tab.path && !tab.missing && pathKey(tab.path) === pathKey(entry.path),
     )
-    const current = compilationOptions(tab.path)
-    if (
-      activeId.value !== source ||
-      current.database !== compilation.database ||
-      current.generation !== compilation.generation
-    ) return
-    if (!result) {
-      notify({ tone: 'info', title: '此位置没有可跳转的定义' })
-      return
+    const atEntry = sameCodePosition(origin, entry) && origin.viewport.top === entry.viewport.top &&
+      origin.viewport.left === entry.viewport.left
+    if (!permitted || atEntry) {
+      history.value = history.value.slice(0, -1)
+      continue
     }
-    const target = await openPath(result.path)
-    if (target) place(target, result.line, result.column)
-  } finally {
-    finding.value = false
+    const group = editorGroups.find((candidate) => candidate.id === entry.group) || focusedGroup.value
+    focusGroup(group)
+    let target
+    try {
+      target = await openPath(entry.path)
+    } catch (error) {
+      history.value = history.value.filter((position) => position !== entry)
+      throw error
+    }
+    if (!target) return
+    history.value = history.value.filter((position) => position !== entry)
+    pushCodePosition(opposite, origin)
+    place(target, entry.line, entry.column, undefined, entry.viewport)
+    await nextTick()
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    return
   }
+}
+function queueCodeHistory(direction, source) {
+  if (source) {
+    const now = performance.now()
+    // Some mouse drivers report the same gesture to both Electron and the renderer.
+    if (lastHistoryInput?.direction === direction && lastHistoryInput.source !== source &&
+      now - lastHistoryInput.time < 150) return
+    lastHistoryInput = { direction, source, time: now }
+  }
+  menu.value = ''
+  codeHistoryTask = codeHistoryTask.then(() => navigateCodeHistory(direction)).catch(fail)
+}
+function codeHistoryMouse(event) {
+  if (event.button !== 3 && event.button !== 4) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.type === 'mouseup') queueCodeHistory(event.button === 3 ? -1 : 1, 'mouse')
+}
+async function definition(position = pos.value, prefetched, group = focusedGroup.value, tab = active.value) {
+  if (!tab || !root.value || !position) return
+  if (!canLocateDefinition(tab)) {
+    notify({ tone: 'info', title: '定义跳转', description: '请打开工程中的 C/C++ 文件。' })
+    return
+  }
+  focusGroup(group)
+  const request = ++definitionRequest
+  const generation = navGeneration
+  const current = () => request === definitionRequest && generation === navGeneration && active.value === tab
+  let result
+  try {
+    result = await prefetched
+  } catch {
+    // A hover query can fail while clangd starts; a deliberate jump can retry it.
+  }
+  if (!current()) return
+  try {
+    result ??= await findDefinition(tab, position)
+  } catch (error) {
+    if (current()) throw error
+    return
+  }
+  if (result === undefined || !current()) return
+  if (!result) {
+    const project = owningRoot(tab.path, roots.value)
+    const index = iarProjects.value.get(project)?.index
+    notify(index && index.status !== 'complete'
+      ? { tone: 'info', title: '此位置暂时没有可跳转的定义', description: '工程仍在后台索引。' }
+      : { tone: 'info', title: '此位置没有可跳转的定义' })
+    return
+  }
+  if (!owningRoot(result.path, roots.value) && !tabs.some(item => item.path && pathKey(item.path) === pathKey(result.path))) {
+    notify({
+      tone: 'info', title: '定义位于当前工作区外',
+      description: '可通过「打开文件」查看 ' + fileName(result.path) + '。', detail: result.path,
+    })
+    return
+  }
+  const navigator = navigation.get(group.id)
+  if (result.locations?.length > 1 && navigator)
+    return navigator.showDefinitions(result.locations, codePosition(group))
+  return jumpSymbolLocation(group, result)
 }
 async function prepareReplacement(request) {
   const replace = await import('./projectReplace.js')
@@ -1328,7 +1632,10 @@ async function newFile() {
   if (await closeFragments()) addFile({ text: '' })
 }
 async function openFile() {
-  if (await closeFragments()) addFile(await api.chooseFile())
+  if (!(await closeFragments())) return
+  const selected = await api.chooseFile()
+  if (selected?.root) applyRoot(selected.root)
+  else addFile(selected)
 }
 async function openPicker(mode = 'commands') {
   pickerMode.value = mode
@@ -1420,9 +1727,12 @@ const menuItems = computed(() => ({
     ],
   ],
   转到: [
+    ['返回上一个代码位置', 'Alt+←', () => queueCodeHistory(-1), !codeBack.value.length],
+    ['前进到下一个代码位置', 'Alt+→', () => queueCodeHistory(1), !codeForward.value.length],
     ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value || showingImage(active.value)],
     ['跳转到行…', 'Ctrl+G', showLineBar, !active.value || showingImage(active.value)],
     ['跳转到定义', 'F12', definition, !active.value || !root.value || showingImage(active.value)],
+    ['查找引用…', 'Shift+F12', showReferences, !canLocateDefinition(active.value)],
   ],
 }))
 const pickerEntries = computed(() => {
@@ -1487,6 +1797,15 @@ function menuKey(event) {
   }
 }
 function hotkey(event) {
+  const browserKey = event.key === 'BrowserBack' || event.key === 'BrowserForward'
+  const historyShortcut = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+    ['ArrowLeft', 'ArrowRight'].includes(event.key) && !event.target?.closest?.('.terminal-host')
+  if (!event.isComposing && (browserKey || historyShortcut)) {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) queueCodeHistory(['BrowserBack', 'ArrowLeft'].includes(event.key) ? -1 : 1, 'keyboard')
+    return
+  }
   if (
     applyingRootRemoval.value ||
     event.isComposing ||
@@ -1561,8 +1880,10 @@ function hotkey(event) {
       action = () => searchCurrentFile(true)
   }
   if (key === 'f1' && !mod && !event.altKey && !event.shiftKey) action = openCommands
-  if (key === 'f12' && !event.altKey && !event.shiftKey && active.value)
-    action = mod ? openOutline : definition
+  if (key === 'f12' && !event.altKey && active.value) {
+    if (!mod && event.shiftKey && canLocateDefinition(active.value)) action = showReferences
+    else if (!event.shiftKey) action = mod ? openOutline : definition
+  }
   if (action) {
     event.preventDefault()
     safe(action)
@@ -1757,6 +2078,9 @@ function outside(e) {
 onMounted(async () => {
   stopWorkbenchDialog = api.onWorkbenchDialog((request) => workbenchDialog.value.show(request))
   stopWatching = api.onFileChanges(filesChanged)
+  stopCodeHistory = api.onCodeHistory((direction) => queueCodeHistory(direction, 'system'))
+  window.addEventListener('mouseup', codeHistoryMouse, true)
+  window.addEventListener('auxclick', codeHistoryMouse, true)
   window.addEventListener('focus', syncOpenFiles)
   window.addEventListener('keydown', hotkey, true)
   window.addEventListener('keyup', switchKeyUp, true)
@@ -1785,11 +2109,16 @@ onMounted(async () => {
   }
 })
 onBeforeUnmount(() => {
+  iarRequests.clear()
+  for (const timer of iarRefreshTimers.values()) clearTimeout(timer)
   stopWorkbenchDialog?.()
   stopSessionFlush?.()
   clearTimeout(sessionTimer)
   clearTimeout(previewTimeout)
   stopWatching?.()
+  stopCodeHistory?.()
+  window.removeEventListener('mouseup', codeHistoryMouse, true)
+  window.removeEventListener('auxclick', codeHistoryMouse, true)
   clearTimeout(saveTimer)
   window.removeEventListener('focus', syncOpenFiles)
   window.removeEventListener('keydown', hotkey, true)
@@ -2103,6 +2432,8 @@ onBeforeUnmount(() => {
                   }
                 "
                 @jump="({ line, column }) => jumpOutline(group, line, column)"
+                :index-status="iarProjects.get(owningRoot(byId(group.activeId)?.path, roots))?.index?.status"
+                @location="(location, origin) => safe(() => jumpSymbolLocation(group, location, origin))"
               >
                 <template #actions>
                   <GitBlame v-if="!showingImage(byId(group.activeId)) && markdownMode(group) !== 'preview' && blameRepository(byId(group.activeId))" :key="group.activeId"
@@ -2181,6 +2512,9 @@ onBeforeUnmount(() => {
                 <CodePane
                   :ref="(el) => (el ? editors.set(group.id, el) : editors.delete(group.id))"
                   v-bind="editorOptions(group, byId(group.activeId))"
+                  :find-definition="findDefinition"
+                  :hover-symbol="hoverCppSymbol"
+                  @definition="(position, pending) => safe(() => definition(position, pending, group, byId(group.activeId)))"
                   @context="(event, view) => showCodeMenu(event, view, group, byId(group.activeId))"
                   @vim-save="(tab) => safe(() => save(false, tab))"
                   @vim-status="
@@ -2290,9 +2624,15 @@ onBeforeUnmount(() => {
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
         ><span>{{ activeDocument.eol }}</span
         ><span>UTF-8</span><span>{{ names[activeDocument.language] }}</span>
-        <span v-if="compileStatus" class="compilation-status" :title="compileStatus.title" role="status">{{ compileStatus.label }}</span>
-      </template
-      >
+      </template>
+      <button v-if="compileStatus" type="button" class="compilation-status"
+        :class="{ 'compilation-warning': compileStatus.warning }" :title="compileStatus.title"
+        :aria-label="iarStatusProject ? compileStatus.label : '查看 C/C++ 编译配置'"
+        @click="openCompilationStatus">
+        <span role="status">{{ compileStatus.label }}</span>
+      </button>
+      <button v-if="missingHeaders.length" type="button" class="compilation-status compilation-warning"
+        :title="missingHeaderTitle" @click="showCppSettings">缺少头文件 · {{ missingHeaders.length }}</button>
       <button ref="notificationButton" type="button" class="notifications-trigger" title="通知" aria-label="通知"
         :aria-expanded="notificationsOpen" aria-controls="workbench-notifications" @click="toggleNotifications">
         <Bell :size="14" aria-hidden="true" />
@@ -2303,6 +2643,14 @@ onBeforeUnmount(() => {
       :open="notificationsOpen" :status-bar="showStatusBar"
       @close="toggleNotifications" @hide-preview="hideNotification"
       @remove="removeNotification" @clear="clearNotifications" />
+    <IarTargetPrompt
+      v-if="iarPrompt"
+      :key="iarPrompt.root"
+      :project="iarPrompt"
+      :direct="requestedIarPrompt === iarPrompt.root"
+      @choose="selectIarCompilation(iarPrompt.root, $event)"
+      @dismiss="dismissIarPrompt(iarPrompt.root)"
+    />
     <div
       v-if="tabMenu"
       class="editor-tab-menu menu-list"
@@ -2384,6 +2732,7 @@ onBeforeUnmount(() => {
       :compile-projects="compileProjects"
       :choosing-database="choosingDatabase"
       @choose-database="browseCompileDatabase"
+      @select-iar="selectIarCompilation"
       @set-database="setCompileDatabase"
       @reload-database="reloadCompileDatabase"
       v-model:editor-font="editorFont"

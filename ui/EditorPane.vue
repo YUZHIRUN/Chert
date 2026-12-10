@@ -38,6 +38,7 @@ import {
   foldGutter,
 } from '@codemirror/language'
 import { fileSearch, openReplacePanel } from './FileFind'
+import { definitionLinks } from './editorDefinitionLinks.js'
 import { javascriptDialect } from './javascriptDialect.js'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
@@ -69,11 +70,14 @@ const props = defineProps({
   showMinimap: Boolean,
   cppHighlighting: Boolean,
   semantic: Object,
+  definitionEnabled: Boolean,
+  findDefinition: Function,
+  hoverSymbol: Function,
   fontFamily: String,
   showRuler: Boolean,
   rulerColumn: { type: Number, default: 80 },
 })
-const emit = defineEmits(['position', 'changed', 'view-change', 'error', 'vim-status', 'vim-save', 'context'])
+const emit = defineEmits(['position', 'changed', 'view-change', 'error', 'vim-status', 'vim-save', 'context', 'definition'])
 const host = ref(null)
 const minimapSyntax = shallowRef(null)
 const minimapCppSyntax = shallowRef(null)
@@ -119,6 +123,12 @@ async function syncVim() {
 }
 const commandContext = shallowRef(null)
 let view, current, slot
+const definitionNavigation = definitionLinks({
+  enabled: () => !!props.findDefinition && props.definitionEnabled && current === props.tab,
+  find: (position) => props.findDefinition(current, position),
+  hover: (position) => props.hoverSymbol?.(current, position),
+  navigate: (position, pending) => emit('definition', position, pending),
+})
 function updateCommandContext() {
   if (!view || !current) return
   const lineComment = canRun(view, 'lineComment')
@@ -336,6 +346,16 @@ function revealFromMinimap(line) {
     effects: EditorView.scrollIntoView(doc.line(Math.min(doc.lines, line)).from, { y: 'center' }),
   })
 }
+function navigationPosition(tab) {
+  if (!view || current !== tab) return null
+  const { doc, selection } = view.state
+  const cursor = doc.lineAt(selection.main.head)
+  return {
+    line: cursor.number - 1,
+    column: selection.main.head - cursor.from,
+    viewport: { top: view.scrollDOM.scrollTop, left: view.scrollDOM.scrollLeft },
+  }
+}
 function rememberScroll() {
   updateMinimap()
   if (!current || !view || restoringScroll || !props.group.ids.includes(current.id)) return
@@ -440,6 +460,7 @@ function show(tab) {
         }),
         foldControls,
         semanticMarks,
+        definitionNavigation,
         fileSearch,
         historyEvents,
         editorContextEvents((event, editor) => emit('context', event, editor)),
@@ -617,7 +638,7 @@ function currentMatch(doc, row, position, match) {
   }
   return hash >>> 0 === match.matchHash
 }
-function jump(line, column, match) {
+function jump(line, column, match, viewport) {
   if (!view) return
   const doc = view.state.doc
   const row = doc.line(Math.min(Math.max(1, line + 1), doc.lines))
@@ -632,9 +653,21 @@ function jump(line, column, match) {
   const length = match ? (match.matchLength ?? match.matched.length) : 0
   view.dispatch({
     selection: { anchor: pos + length, head: pos },
-    effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+    effects: viewport ? [] : EditorView.scrollIntoView(pos, { y: 'center' }),
   })
   view.focus()
+  if (viewport) {
+    const editor = view
+    const tab = current
+    // A newly activated file may still have a pending CodeMirror viewport measurement.
+    requestAnimationFrame(() => {
+      if (view !== editor || current !== tab || editor.state.doc !== doc ||
+          editor.state.selection.main.head !== pos) return
+      editor.scrollDOM.scrollTop = viewport.top
+      editor.scrollDOM.scrollLeft = viewport.left
+      rememberScroll()
+    })
+  }
   report()
 }
 watch(
@@ -722,6 +755,7 @@ defineExpose({
     return view?.coordsAtPos(view.state.selection.main.head)
   },
   jump,
+  navigationPosition,
   applyConflictEdit({ from, to, insert, expected }) {
     if (!view || view.state.readOnly || from < 0 || to > view.state.doc.length ||
       view.state.sliceDoc(from, to) !== expected)

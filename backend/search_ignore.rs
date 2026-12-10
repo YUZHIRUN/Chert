@@ -45,7 +45,8 @@ impl Root {
             .unwrap_or_default();
         let rules = if inherited.hidden {
             inherited
-        } else if inherited.ignores(directory, true) {
+        } else if !self.path.starts_with(directory) && inherited.ignores(directory, true) {
+            // An ignored ancestor cannot hide an explicitly opened project.
             Arc::new(DirectoryRules {
                 hidden: true,
                 matchers: Vec::new(),
@@ -140,7 +141,7 @@ impl SearchIgnores {
             return true;
         };
         // All ancestors must be visited before a negation in a descendant .gitignore can apply.
-        if path == root.boundary {
+        if path == root.path {
             return false;
         }
         path.parent()
@@ -262,7 +263,8 @@ mod tests {
             standalone_child,
         ];
         let mut request: Request = serde_json::from_value(json!({
-            "id": 67, "method": "findContent", "text": "needle", "details": true
+            "id": 67, "method": "findContent", "text": "needle", "details": true,
+            "respectIgnoreFiles": true
         }))?;
         for path in [
             &dirty,
@@ -313,6 +315,46 @@ mod tests {
     }
 
     #[test]
+    fn explicitly_opened_root_is_searchable_even_when_its_parent_ignores_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let repo = temp.path();
+        let root = repo.join("sample-board/IAR");
+        fs::create_dir_all(repo.join(".git"))?;
+        fs::create_dir_all(&root)?;
+        fs::write(repo.join(".gitignore"), "sample*/\n*.generated\n")?;
+        fs::write(root.join(".gitignore"), "*.local\n")?;
+        let source = root.join("needle.c");
+        let parent_ignored = root.join("needle.generated");
+        let locally_ignored = root.join("needle.local");
+        for file in [&source, &parent_ignored, &locally_ignored] {
+            fs::write(file, "needle")?;
+        }
+        let roots = [root];
+        for method in ["findContent", "findFile"] {
+            let mut request: Request = serde_json::from_value(json!({
+                "id": 4, "method": method, "text": "needle", "details": true
+            }))?;
+            assert!(!request.respect_ignore_files);
+            let matches = results(&roots, &request)?
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                matches,
+                BTreeSet::from([
+                    source.clone(),
+                    parent_ignored.clone(),
+                    locally_ignored.clone()
+                ])
+            );
+
+            request.respect_ignore_files = true;
+            assert_eq!(results(&roots, &request)?, [source.clone()]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ignored_files_are_excluded_before_opening_and_counting()
     -> Result<(), Box<dyn std::error::Error>> {
         let temp = tempfile::tempdir()?;
@@ -327,7 +369,7 @@ mod tests {
         let visible = root.join("needle.rs");
         fs::write(&visible, "needle")?;
         let mut request: Request = serde_json::from_value(
-            json!({"id":4,"method":"findContent","text":"needle","details":true}),
+            json!({"id":4,"method":"findContent","text":"needle","details":true,"respectIgnoreFiles":true}),
         )?;
         request
             .documents

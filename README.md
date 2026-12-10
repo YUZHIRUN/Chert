@@ -9,6 +9,8 @@
 
 打开工程和 C/C++ 文件后，clangd 会自动寻找编译数据库。可在「工作台设置 → C/C++」中选择构建生成的 compile_commands.json，按工程切换或记住配置。设置页显示 clangd 实际加载的文件路径，状态栏显示当前分析结果。
 
+使用「打开文件」打开 IAR 的 `.ewp`、`.eww`，或使用「打开工程」选择包含它们的目录。首次发现多个构建配置时，工作台会询问是否现在选择配置。可以稍后从状态栏或 C/C++ 设置选择。选定后按工程记住，也可随时在 C/C++ 设置中切换。Chert 从 IAR 编译数据库导出或所选配置的现有 BrowseInfo 构建记录生成 `.chert/compile/<配置>/compile_commands.json`，并启动 clangd 后台索引。多个 IAR 项目共享目录时各自使用独立子目录。旧版 IAR 如没有对应构建记录，请先在 IAR 中构建一次所选配置。
+
 本轮覆盖欢迎页、文件树、文件标签、深浅外观和跟随系统、32 MiB 以内的 UTF-8 文本编辑与安全保存（混合换行只读），以及 C/C++ 跨文件跳转。Git、终端、Codex 聊天和更多语言的深入集成见[主计划](CHERT_DEVELOPMENT_PLAN.md)。
 
 构建后可运行 `npm run test:desktop` 复验真实窗口。该检查使用独立配置与临时工程，需要 clangd；设置 `CHERT_TEST_NO_CLANGD=1` 可验证缺失提示。截图和采样数据保存在 `artifacts/windows-preview`。

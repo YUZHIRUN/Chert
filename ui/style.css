@@ -1082,10 +1082,15 @@ footer {
 }
 .compilation-status {
   max-width: min(260px, 32vw);
+  padding: 2px 4px;
+  border-radius: 4px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.compilation-status:hover { background: var(--hover); color: var(--accent-text); }
+.compilation-warning { color: #815a19; }
+[data-theme='dark'] .compilation-warning { color: #ecc37a; }
 .spacer {
   flex: 1;
 }

@@ -19,6 +19,11 @@ const methods = [
   'recent',
   'chooseFile',
   'chooseCompileDatabase',
+  'iarTargets',
+  'generateIarDatabase',
+  'indexCompilation',
+  'indexProgress',
+  'stopIndexing',
   'markdownLink',
   'markdownImage',
   'imagePreview',
@@ -40,7 +45,10 @@ const methods = [
   'refreshFile',
   'closeFile',
   'definition',
+  'hover',
+  'references',
   'semanticTokens',
+  'compilationStatus',
   'syntaxTokens',
   'discard',
   'setDirty',
@@ -103,6 +111,14 @@ contextBridge.exposeInMainWorld('chert', {
     const onBatch = (_event: Electron.IpcRendererEvent, batch: unknown) => listener(batch)
     ipcRenderer.on('chert:searchBatch', onBatch)
     return () => ipcRenderer.removeListener('chert:searchBatch', onBatch)
+  },
+  onCodeHistory(listener: (direction: -1 | 1) => void) {
+    if (typeof listener !== 'function') throw new TypeError('需要代码导航处理函数。')
+    const receive = (_event: Electron.IpcRendererEvent, direction: unknown) => {
+      if (direction === -1 || direction === 1) listener(direction)
+    }
+    ipcRenderer.on('chert:codeHistory', receive)
+    return () => ipcRenderer.removeListener('chert:codeHistory', receive)
   },
   onFileChanges(listener: (change: unknown) => void) {
     if (typeof listener !== 'function') throw new TypeError('需要文件变化处理函数。')

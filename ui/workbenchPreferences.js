@@ -31,6 +31,7 @@ export function useProjectCompileDatabases() {
       const value = JSON.parse(localStorage.getItem(storageKey) || '{}')
       return Object.fromEntries(Object.entries(value).filter(([, entry]) =>
         entry && (entry.selected === null || typeof entry.selected === 'string') &&
+        (entry.iarTarget === undefined || typeof entry.iarTarget === 'string') &&
         Array.isArray(entry.known) && entry.known.every((path) => typeof path === 'string'),
       ))
     } catch {
@@ -43,9 +44,17 @@ export function useProjectCompileDatabases() {
     const saved = read()
     const previous = saved[key]?.known || []
     saved[key] = {
+      ...saved[key],
       selected: file ?? null,
       known: file ? [file, ...previous.filter((path) => pathKey(path) !== pathKey(file))] : previous,
     }
+    localStorage.setItem(storageKey, JSON.stringify(saved))
+    projects.value = saved
+  }
+  function selectIar(root, iarTarget) {
+    const key = pathKey(root)
+    const saved = read()
+    saved[key] = { ...saved[key], selected: null, known: saved[key]?.known ?? [], iarTarget }
     localStorage.setItem(storageKey, JSON.stringify(saved))
     projects.value = saved
   }
@@ -54,5 +63,5 @@ export function useProjectCompileDatabases() {
   }
   window.addEventListener('storage', synchronize)
   onScopeDispose(() => window.removeEventListener('storage', synchronize))
-  return { projects, select }
+  return { projects, select, selectIar }
 }

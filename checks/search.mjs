@@ -203,7 +203,7 @@ async function checkMatchOptions(page, field, complete, expand, editor) {
   const respect = page.getByRole('switch', { name: '遵循 .gitignore', exact: true })
   for (const control of [sensitive, whole, regex])
     assert.equal(await control.getAttribute('aria-pressed'), 'false')
-  assert.ok(await respect.isChecked())
+  assert.equal(await respect.isChecked(), false)
   async function expectMarks(values) {
     const message = await complete()
     assert.ok(message.includes(values.length + ' 处匹配'), message)
@@ -263,6 +263,8 @@ async function checkMatchOptions(page, field, complete, expand, editor) {
 
   await include.fill('./src/detection/ignore-check/**')
   await field.fill('scopedneedle')
+  assert.match(await complete(), /5 个文件，5 处匹配/)
+  await respect.click()
   assert.match(await complete(), /2 个文件，2 处匹配/)
   await respect.click()
   assert.match(await complete(), /5 个文件，5 处匹配/)

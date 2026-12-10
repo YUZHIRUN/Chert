@@ -94,10 +94,18 @@ await writeFile(
     '    {',
     '\t\tReason += 1u;',
     '',
+    '        /* Nested comment:',
+    ' '.repeat(40) + '* nested comment alignment',
+    ' '.repeat(40) + '*/',
     '        return Reason;',
     '    }',
     '    return 0u;',
     '}',
+    'static const int values[] = { 0,',
+    '  1 };                                 /* Referenced by:',
+    ' '.repeat(40) + '* top-level comment alignment',
+    '',
+    ' '.repeat(40) + '*/',
     '/** @brief 描述一个字段。 */',
     'unsigned read_field(struct Record* record) {',
     '    return record->Value;',
@@ -532,6 +540,14 @@ try {
       }
     }),
     { width: '4ch', extent: '8ch', blank: '8ch', gradient: true },
+  )
+  const nestedComment = editor().locator('.cm-line').filter({ hasText: 'nested comment alignment' })
+  assert.equal(await nestedComment.evaluate((line) => line.style.getPropertyValue('--chert-indent-end')), '8ch')
+  const topLevelComment = editor().locator('.cm-line').filter({ hasText: 'top-level comment alignment' })
+  assert.deepEqual(
+    await topLevelComment.evaluate((line) => [line, line.nextElementSibling, line.nextElementSibling.nextElementSibling]
+      .map((row) => row.classList.contains('cm-chert-indent'))),
+    [false, false, false],
   )
   await editor().focus()
   await page.keyboard.press('Control+Home')

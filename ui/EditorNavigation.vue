@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import FileGlyph from './FileGlyph.vue'
+import { errorText } from './noticeMessage.js'
 import {
   Braces,
   ChevronLeft,
@@ -19,8 +20,9 @@ import { owningRoot, pathKey, workspacePathLabel, workspaceRootLabels } from './
 const props = defineProps({
   tab: { type: Object, required: true },
   roots: { type: Array, required: true },
+  indexStatus: String,
 })
-const emit = defineEmits(['open', 'jump'])
+const emit = defineEmits(['open', 'jump', 'location'])
 const dialog = ref(null)
 const finder = ref(null)
 const fileButton = ref(null)
@@ -37,6 +39,9 @@ const geometry = ref({})
 const perPage = 80
 let generation = 0
 let timer
+let referenceQuery
+let locationOrigin
+let refreshAfterIndex = false
 
 const root = computed(() => owningRoot(props.tab.path, props.roots))
 const directoryCrumbs = computed(() => {
@@ -68,15 +73,28 @@ const visible = computed(() => {
     ? entries.value.filter(
         (item) =>
           item.name.toLocaleLowerCase().includes(query) ||
-          item.scope?.toLocaleLowerCase().includes(query),
+          item.scope?.toLocaleLowerCase().includes(query) ||
+          (item.preview && (item.preview.before + item.preview.match + item.preview.after)
+            .toLocaleLowerCase().includes(query)),
       )
     : entries.value
 })
 const page = computed(() => Math.floor(active.value / perPage))
 const pageCount = computed(() => Math.ceil(visible.value.length / perPage))
 const shown = computed(() => visible.value.slice(page.value * perPage, (page.value + 1) * perPage))
-const caption = computed(() => (mode.value === 'outline' ? '当前文件大纲' : '浏览目录'))
-const inputCaption = computed(() => (mode.value === 'outline' ? '筛选文件符号' : '筛选目录内容'))
+const captions = {
+  outline: ['当前文件大纲', '筛选文件符号', '文件符号'],
+  directory: ['浏览目录', '筛选目录内容', '目录内容'],
+  references: ['查找引用', '筛选文件或代码', '引用位置'],
+  definitions: ['跳转到定义', '筛选定义位置', '定义位置'],
+}
+const caption = computed(() => captions[mode.value]?.[0] ?? '')
+const inputCaption = computed(() => captions[mode.value]?.[1] ?? '')
+const listCaption = computed(() => captions[mode.value]?.[2] ?? '')
+const referenceLimit = ref(false)
+const referenceIndexing = ref(false)
+const referenceFileCount = computed(() => new Set(visible.value.map((item) => item.path)).size)
+const symbolLocations = computed(() => mode.value === 'references' || mode.value === 'definitions')
 const listId = useId()
 watch(
   filter,
@@ -89,8 +107,9 @@ watch(
 function align() {
   if (!dialog.value?.open || !anchor.value) return
   const rect = anchor.value.getBoundingClientRect()
-  const width = Math.min(380, Math.max(0, window.innerWidth - 16))
-  const height = Math.min(398, Math.max(120, window.innerHeight - 16))
+  const referenceMode = symbolLocations.value
+  const width = Math.min(referenceMode ? 620 : 380, Math.max(0, window.innerWidth - 16))
+  const height = Math.min(referenceMode ? 480 : 398, Math.max(120, window.innerHeight - 16))
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
   const below = window.innerHeight - rect.bottom - 12
   const above = rect.top - 12
@@ -107,6 +126,8 @@ function align() {
 function close() {
   generation++
   clearTimeout(timer)
+  referenceQuery = undefined
+  locationOrigin = undefined
   mode.value = ''
   entries.value = []
   if (dialog.value?.open) dialog.value.close()
@@ -160,6 +181,59 @@ function refreshOutline(delay = 0) {
 async function showOutline() {
   if (await open('outline', fileButton.value)) refreshOutline()
 }
+async function showReferences(find, origin) {
+  if (!(await open('references', fileButton.value))) return
+  referenceQuery = find
+  locationOrigin = origin
+  refreshAfterIndex = indexInProgress(props.indexStatus)
+  referenceLimit.value = false
+  referenceIndexing.value = false
+  await refreshReferences()
+}
+async function showDefinitions(locations, origin) {
+  if (!(await open('definitions', fileButton.value))) return
+  locationOrigin = origin
+  entries.value = locations.map(symbolEntry)
+  busy.value = false
+}
+function symbolEntry(location) {
+  return { ...location, name: workspacePathLabel(location.path, props.roots) }
+}
+async function refreshReferences() {
+  if (!referenceQuery || mode.value !== 'references') return
+  const token = ++generation
+  busy.value = true
+  message.value = ''
+  try {
+    const result = await referenceQuery()
+    if (token !== generation) return
+    if (!result) {
+      message.value = '文档或编译配置已变化，请重新查找。'
+      return
+    }
+    entries.value = result.locations.map(symbolEntry)
+    active.value = Math.min(active.value, Math.max(0, visible.value.length - 1))
+    referenceLimit.value = result.truncated
+    referenceIndexing.value = result.indexing || indexInProgress(props.indexStatus)
+    if (!entries.value.length) message.value = referenceIndexing.value
+      ? '索引完成后可重新查找此符号。' : '当前工作区没有找到此符号的引用。'
+  } catch (error) {
+    if (token === generation) message.value = errorText(error)
+  } finally {
+    if (token === generation) busy.value = false
+  }
+}
+function indexInProgress(status) {
+  return ['waiting', 'started', 'indexing'].includes(status)
+}
+watch([() => props.indexStatus, referenceIndexing], ([status, indexing]) => {
+  if (mode.value !== 'references') return
+  if (indexInProgress(status)) refreshAfterIndex = true
+  else if (status === 'complete' && indexing && refreshAfterIndex) {
+    refreshAfterIndex = false
+    refreshReferences()
+  }
+})
 async function loadDirectory(path) {
   const token = ++generation
   directory.value = path
@@ -194,10 +268,14 @@ function parentDirectory() {
   finder.value?.focus()
 }
 function select(item) {
-  if (busy.value || !item) return
+  if (!item || (busy.value && mode.value !== 'references')) return
   if (mode.value === 'outline') {
     close()
     emit('jump', { line: item.line, column: item.column })
+  } else if (symbolLocations.value) {
+    const origin = locationOrigin
+    close()
+    emit('location', item, origin)
   } else if (item.directory) {
     loadDirectory(item.path)
     finder.value?.focus()
@@ -257,11 +335,17 @@ watch(
   () => [props.tab.state?.doc ?? props.tab.text, props.tab.language],
   () => {
     if (mode.value === 'outline') refreshOutline(75)
+    else if (symbolLocations.value) close()
   },
   { flush: 'sync' },
 )
 onBeforeUnmount(close)
-defineExpose({ showOutline })
+function dismissLocations() {
+  if (!symbolLocations.value || !dialog.value?.open) return false
+  close()
+  return true
+}
+defineExpose({ showOutline, showReferences, showDefinitions, dismissLocations })
 </script>
 
 <template>
@@ -326,9 +410,14 @@ defineExpose({ showOutline })
           <ChevronLeft :size="15" />
         </button>
         <ListTree v-else-if="mode === 'outline'" :size="15" />
+        <Search v-else-if="symbolLocations" :size="15" />
         <FolderOpen v-else :size="15" />
         <strong>{{ caption }}</strong>
-        <span class="navigation-context" :title="mode === 'outline' ? tab.path : directory">{{
+        <span v-if="symbolLocations" class="navigation-context" role="status">
+          {{ busy ? '正在查找…' : (mode === 'references' && referenceLimit ? '前 ' : '') +
+            visible.length + ' 处 · ' + referenceFileCount + ' 个文件' }}
+        </span>
+        <span v-else class="navigation-context" :title="mode === 'outline' ? tab.path : directory">{{
           mode === 'outline' ? tab.name : workspacePathLabel(directory, roots)
         }}</span>
         <button
@@ -355,43 +444,63 @@ defineExpose({ showOutline })
           spellcheck="false"
         />
       </label>
+      <div v-if="mode === 'references' && referenceIndexing" class="reference-status">
+        <span>工程仍在索引，当前结果可能不完整。</span>
+        <button type="button" :disabled="busy" @click="refreshReferences">重新查找</button>
+      </div>
       <div
         :id="listId"
         class="navigation-results"
         role="listbox"
-        :aria-label="mode === 'outline' ? '文件符号' : '目录内容'"
+        :aria-label="listCaption"
         :aria-busy="busy"
       >
-        <button
-          v-for="(item, index) in shown"
-          :id="listId + '-' + (page * perPage + index)"
-          :key="page * perPage + index"
-          role="option"
-          tabindex="-1"
-          :aria-label="item.name"
-          :aria-selected="page * perPage + index === active"
-          :title="
-            mode === 'outline' ? [item.scope, item.name].filter(Boolean).join(' › ') : item.path
-          "
-          :style="{ '--depth': Math.min(item.depth || 0, 4) }"
-          @click="select(item)"
-        >
-          <FileGlyph
-            v-if="mode === 'directory'"
-            :name="item.name"
-            :folder="item.directory"
-            :fallback="item.directory ? Folder : FileText"
-            :size="14"
-          />
-          <component
-            v-else
-            :is="item.kind === '标题' ? Hash : item.kind === '键' ? Braces : Code2"
-            :size="14"
-          />
-          <span class="navigation-name">{{ item.name }}</span>
-          <small v-if="mode === 'outline'">{{ item.kind }} · {{ item.line + 1 }}</small>
-          <ChevronRight v-else-if="item.directory" :size="12" />
-        </button>
+        <template v-for="(item, index) in shown" :key="page * perPage + index">
+          <div v-if="mode === 'references' && item.path !== shown[index - 1]?.path"
+            class="reference-file" role="presentation" :title="item.path">
+            <FileGlyph :name="item.name" :size="14" />
+            <span>{{ item.name }}</span>
+          </div>
+          <button
+            :id="listId + '-' + (page * perPage + index)"
+            role="option"
+            tabindex="-1"
+            :class="{ 'reference-row': mode === 'references' }"
+            :aria-label="symbolLocations
+              ? item.name + ' · 第 ' + (item.line + 1) + ' 行 · 第 ' + (item.column + 1) + ' 列' +
+                (item.preview ? ' · ' + (item.preview.before + item.preview.match + item.preview.after).trim() : '')
+              : item.name"
+            :aria-selected="page * perPage + index === active"
+            :title="mode === 'outline' ? [item.scope, item.name].filter(Boolean).join(' › ') : item.path"
+            :style="{ '--depth': Math.min(item.depth || 0, 4) }"
+            @click="select(item)"
+          >
+            <template v-if="mode === 'references'">
+              <small class="reference-line">{{ item.line + 1 }}:{{ item.column + 1 }}</small>
+              <span v-if="item.preview" class="reference-code">{{ item.preview.before
+                }}<mark>{{ item.preview.match }}</mark>{{ item.preview.after }}</span>
+              <span v-else class="reference-code">第 {{ item.line + 1 }} 行 · 第 {{ item.column + 1 }} 列</span>
+            </template>
+            <template v-else>
+              <FileGlyph
+                v-if="mode !== 'outline'"
+                :name="item.name"
+                :folder="item.directory"
+                :fallback="item.directory ? Folder : FileText"
+                :size="14"
+              />
+              <component
+                v-else
+                :is="item.kind === '标题' ? Hash : item.kind === '键' ? Braces : Code2"
+                :size="14"
+              />
+              <span class="navigation-name">{{ item.name }}</span>
+              <small v-if="mode === 'outline'">{{ item.kind }} · {{ item.line + 1 }}</small>
+              <small v-else-if="mode === 'definitions'">第 {{ item.line + 1 }} 行 · 第 {{ item.column + 1 }} 列</small>
+              <ChevronRight v-else-if="item.directory" :size="12" />
+            </template>
+          </button>
+        </template>
       </div>
       <p v-if="!shown.length" class="navigation-empty" role="status">
         {{ busy ? '正在读取…' : message || '没有匹配结果。' }}
@@ -581,6 +690,69 @@ button.crumb-file svg:last-child {
 .navigation-results small {
   font-size: 11px;
   color: var(--muted);
+}
+.reference-file,
+.reference-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.reference-file {
+  margin: 4px 0 2px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  color: var(--title);
+  background: var(--surface);
+  font-weight: 600;
+}
+.reference-file svg {
+  flex: none;
+}
+.reference-file span,
+.reference-code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.navigation-results .reference-row {
+  gap: 9px;
+  padding-inline: 14px 8px;
+}
+.reference-line {
+  flex: 0 0 50px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.reference-code {
+  min-width: 0;
+  white-space: pre;
+  font: 12px var(--editor-font);
+}
+.reference-code mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--selected);
+  color: var(--accent-text);
+}
+.reference-row[aria-selected='true'] .reference-code mark {
+  background: var(--focus);
+  color: var(--title);
+}
+.reference-status {
+  justify-content: space-between;
+  padding: 2px 12px 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.reference-status button {
+  flex: none;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: var(--accent-text);
+}
+.reference-status button:hover {
+  background: var(--hover);
 }
 .navigation-empty {
   margin: 0;

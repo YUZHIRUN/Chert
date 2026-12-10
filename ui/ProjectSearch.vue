@@ -57,7 +57,7 @@ const wholeWord = defineModel('wholeWord', { type: Boolean, required: true })
 const regex = defineModel('regex', { type: Boolean, required: true })
 const respectIgnoreFiles = defineModel('respectIgnoreFiles', { type: Boolean, required: true })
 const pathPatternsActive = computed(() => Boolean(include.value.trim() || exclude.value.trim()))
-const filtersActive = computed(() => pathPatternsActive.value || !respectIgnoreFiles.value)
+const filtersActive = computed(() => pathPatternsActive.value || respectIgnoreFiles.value)
 const searchError = ref('')
 const errorField = computed(() => {
   if (searchError.value.startsWith('正则表达式')) return 'query'
@@ -600,7 +600,7 @@ defineExpose({ focus, openReplace, activate, start })
       :aria-describedby="errorField === 'exclude' ? 'search-error' : undefined"
     />
     <label for="search-respect-ignore" class="ignore-rules">
-      <span id="search-ignore-label">遵循 .gitignore</span>
+      <span id="search-ignore-label" title="开启后排除 .gitignore 匹配项及常见依赖和构建产物目录">遵循 .gitignore</span>
       <button
         id="search-respect-ignore"
         type="button"
