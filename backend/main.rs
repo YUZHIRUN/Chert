@@ -35,6 +35,8 @@ struct Request {
     line: usize,
     #[serde(default)]
     column: usize,
+    #[serde(default, rename = "triggerCharacter")]
+    trigger_character: Option<char>,
     #[serde(default)]
     documents: HashMap<PathBuf, String>,
     #[serde(default, rename = "diagnosticRevisions")]
@@ -501,11 +503,17 @@ fn main() -> io::Result<()> {
             }
         } else if matches!(
             request.method.as_str(),
-            "definition" | "hover" | "references" | "semanticTokens" | "compilationStatus"
+            "definition"
+                | "hover"
+                | "references"
+                | "semanticTokens"
+                | "compilationStatus"
+                | "completion"
+                | "signatureHelp"
         ) {
             let file_analysis = matches!(
                 request.method.as_str(),
-                "semanticTokens" | "compilationStatus"
+                "semanticTokens" | "compilationStatus" | "completion" | "signatureHelp"
             );
             let root = workspace
                 .containing_root(&request.path)

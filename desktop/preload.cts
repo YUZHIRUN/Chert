@@ -47,6 +47,8 @@ const methods = [
   'definition',
   'hover',
   'references',
+  'completion',
+  'signatureHelp',
   'semanticTokens',
   'compilationStatus',
   'syntaxTokens',

@@ -423,6 +423,7 @@ function editorOptions(group, tab, comparing = false) {
   return {
     group, tab, dark: dark.value, focused: focusedId.value === group.id,
     definitionEnabled: !comparing && canLocateDefinition(tab),
+    cppAssistEnabled: !comparing && canUseCppAssist(tab),
     lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
     showMinimap: !comparing && showMinimap.value, cppHighlighting: cppHighlighting.value,
     semantic: clangdTokens.value.get(tab.id), fontFamily: editorFont.value,
@@ -1451,19 +1452,27 @@ async function fileOperation(operation, ...args) {
     syncOpenFiles()
   }
 }
-function canLocateDefinition(tab) {
-  return !!tab && !tab.missing && ['c', 'cpp'].includes(tab.language) &&
-    !!owningRoot(tab.path, roots.value)
+function isCppDocument(tab) {
+  return !!tab?.path && !tab.missing && ['c', 'cpp'].includes(tab.language)
 }
-async function requestCppSymbol(method, tab, position) {
-  if (!position || !canLocateDefinition(tab)) return null
+function canLocateDefinition(tab) {
+  return isCppDocument(tab) && !!owningRoot(tab.path, roots.value)
+}
+function canUseCppAssist(tab) {
+  if (!isCppDocument(tab) || tab.readOnly) return false
+  const iar = iarProjects.value.get(owningRoot(tab.path, roots.value))
+  return !iar?.targets.length || !!compilationOptions(tab.path).database
+}
+async function requestCppSymbol(method, tab, position, triggerCharacter) {
+  const assistance = method === 'completion' || method === 'signatureHelp'
+  if (!position || !(assistance ? canUseCppAssist(tab) : canLocateDefinition(tab))) return null
   const { line, column } = position
   const path = tab.path
   const document = tab.state?.doc
   const revision = tab.fileRevision
   const project = owningRoot(path, roots.value)
   const sourceTabs = tabs.filter((candidate) =>
-    canLocateDefinition(candidate) && owningRoot(candidate.path, roots.value) === project,
+    isCppDocument(candidate) && (project ? owningRoot(candidate.path, roots.value) === project : candidate === tab),
   )
   const openDocuments = sourceTabs.map((source) => ({
     source, path: source.path, dirty: source.dirty, doc: source.state?.doc ?? source.text,
@@ -1479,6 +1488,7 @@ async function requestCppSymbol(method, tab, position) {
     documents,
     sourceTabs.map((source) => source.path),
     compilation,
+    triggerCharacter,
   )
   const current = compilationOptions(path)
   if (!tabs.includes(tab) || tab.path !== path || tab.state?.doc !== document ||
@@ -1495,6 +1505,8 @@ async function findDefinition(tab, position) {
   return result && { ...result, label: workspacePathLabel(result.path, roots.value) }
 }
 const hoverCppSymbol = (tab, position) => requestCppSymbol('hover', tab, position)
+const completeCpp = (tab, position, trigger) => requestCppSymbol('completion', tab, position, trigger)
+const signatureCpp = (tab, position) => requestCppSymbol('signatureHelp', tab, position)
 function showReferences(position = pos.value, group = focusedGroup.value, tab = active.value) {
   if (!canLocateDefinition(tab)) return
   return navigation.get(group.id)?.showReferences(() => requestCppSymbol('references', tab, position), codePosition(group))
@@ -2603,6 +2615,8 @@ onBeforeUnmount(() => {
                   v-bind="editorOptions(group, byId(group.activeId))"
                   :find-definition="findDefinition"
                   :hover-symbol="hoverCppSymbol"
+                  :complete-cpp="completeCpp"
+                  :signature-cpp="signatureCpp"
                   @definition="(position, pending) => safe(() => definition(position, pending, group, byId(group.activeId)))"
                   @context="(event, view) => showCodeMenu(event, view, group, byId(group.activeId))"
                   @vim-save="(tab) => safe(() => save(false, tab))"

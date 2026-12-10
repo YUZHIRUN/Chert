@@ -39,6 +39,7 @@ import {
 } from '@codemirror/language'
 import { fileSearch, openReplacePanel } from './FileFind'
 import { definitionLinks } from './editorDefinitionLinks.js'
+import { cppAssist } from './editorCppAssist.js'
 import { javascriptDialect } from './javascriptDialect.js'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
@@ -76,6 +77,9 @@ const props = defineProps({
   definitionEnabled: Boolean,
   findDefinition: Function,
   hoverSymbol: Function,
+  cppAssistEnabled: Boolean,
+  completeCpp: Function,
+  signatureCpp: Function,
   fontFamily: String,
   showRuler: Boolean,
   rulerColumn: { type: Number, default: 80 },
@@ -99,7 +103,9 @@ const language = new Compartment(),
   appearance = new Compartment(),
   display = new Compartment(),
   vimBindings = new Compartment(),
-  conflictDisplay = new Compartment()
+  conflictDisplay = new Compartment(),
+  cppAssistance = new Compartment()
+const noAssistance = []
 const noVim = []
 const vimState = ref('')
 let vimLoading, vimExtension
@@ -140,6 +146,18 @@ const definitionNavigation = definitionLinks({
   hover: (position) => props.hoverSymbol?.(current, position),
   navigate: (position, pending) => emit('definition', position, pending),
 })
+const assist = cppAssist({
+  enabled: () => props.cppAssistEnabled && !!props.completeCpp && !!props.signatureCpp && current === props.tab,
+  complete: (position, trigger) => props.completeCpp(current, position, trigger),
+  signature: position => props.signatureCpp(current, position),
+  report: message => emit('error', message),
+})
+function updateCppAssist() {
+  if (!view || current !== props.tab) return
+  const extension = props.cppAssistEnabled ? assist : noAssistance
+  if (cppAssistance.get(view.state) !== extension)
+    view.dispatch({ effects: cppAssistance.reconfigure(extension) })
+}
 function updateCommandContext() {
   if (!view || !current) return
   const lineComment = canRun(view, 'lineComment')
@@ -473,6 +491,7 @@ function show(tab) {
         semanticMarks,
         diagnosticMarks,
         definitionNavigation,
+        cppAssistance.of(props.cppAssistEnabled ? assist : noAssistance),
         fileSearch,
         historyEvents,
         editorContextEvents((event, editor) => emit('context', event, editor)),
@@ -537,6 +556,7 @@ function show(tab) {
   const memo = props.group.views[viewId(tab)] || {}
   restoringScroll = true
   if (!props.mountMerge) view.setState(slot.state)
+  updateCppAssist()
   applyDiagnosticMarks()
   updateMinimapSyntax()
   updateMinimap()
@@ -720,6 +740,7 @@ function applyDiagnosticMarks() {
     view.dispatch({ effects: showDiagnosticMarks.of(marks) })
 }
 watch(() => props.diagnostic, applyDiagnosticMarks, { flush: 'post' })
+watch(() => props.cppAssistEnabled, updateCppAssist, { flush: 'post' })
 watch([() => props.tab?.language, () => props.tab?.path, () => props.cppHighlighting], loadLanguage)
 watch(
   () => [
@@ -838,6 +859,76 @@ defineExpose({
 </template>
 
 <style scoped>
+.code-editor :deep(.cm-tooltip.cm-chert-completion),
+.code-editor :deep(.cm-tooltip.cm-chert-signature),
+.code-editor :deep(.cm-chert-completion .cm-completionInfo) {
+  border: 1px solid var(--popup-border);
+  border-radius: 8px;
+  background: var(--popup-bg);
+  color: var(--title);
+  box-shadow: var(--popup-shadow);
+}
+.code-editor :deep(.cm-chert-completion > ul) {
+  min-width: min(245px, 55vw);
+  max-width: min(510px, 85vw);
+  max-height: min(255px, 38vh);
+  padding: 4px;
+  font: 12px/1.5 var(--editor-font);
+}
+.code-editor :deep(.cm-chert-completion > ul > li) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 26px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  box-sizing: border-box;
+}
+.code-editor :deep(.cm-chert-completion > ul > li[aria-selected='true']) {
+  background: var(--selected);
+  color: var(--title);
+}
+.code-editor :deep(.cm-chert-completion .cm-completionIcon) {
+  flex: 0 0 1em;
+  color: var(--accent-text);
+}
+.code-editor :deep(.cm-chert-completion .cm-completionLabel),
+.code-editor :deep(.cm-chert-completion .cm-completionDetail) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.code-editor :deep(.cm-chert-completion .cm-completionMatchedText) {
+  color: var(--accent-text);
+  text-decoration: none;
+  font-weight: 650;
+}
+.code-editor :deep(.cm-chert-completion .cm-completionDetail) {
+  flex: 0 0 auto;
+  max-width: 12em;
+  margin-inline-start: auto;
+  padding-inline: 4px 0;
+  color: var(--muted);
+}
+.code-editor :deep(.cm-chert-completion .cm-completionInfo) {
+  max-height: min(245px, 40vh);
+  overflow: auto;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  font: 12px/1.55 var(--interface-font);
+}
+.code-editor :deep(.cm-chert-signature) {
+  max-width: min(640px, calc(100vw - 28px));
+  padding: 8px 11px;
+  overflow-wrap: anywhere;
+  font: 12px/1.55 var(--editor-font);
+}
+.code-editor :deep(.cm-chert-active-parameter) {
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--selected);
+  color: var(--accent-text);
+  font-weight: 650;
+}
 .code-host :deep(.cm-chert-diagnostic) {
   text-decoration-line: underline;
   text-decoration-style: wavy;

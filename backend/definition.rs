@@ -494,6 +494,17 @@ impl Client {
                     "textDocument": {
                         "definition": {"linkSupport": true},
                         "hover": {"contentFormat": ["markdown", "plaintext"]},
+                        "completion": {
+                            "contextSupport": true,
+                            "completionItem": {"documentationFormat": ["plaintext"], "insertReplaceSupport": true}
+                        },
+                        "signatureHelp": {
+                            "signatureInformation": {
+                                "documentationFormat": ["plaintext"],
+                                "parameterInformation": {"labelOffsetSupport": true},
+                                "activeParameterSupport": true
+                            }
+                        },
                         "publishDiagnostics": {"versionSupport": true},
                         "semanticTokens": {
                         "requests": {"full": true},
@@ -736,6 +747,8 @@ impl Client {
             "definition" => self.definition(&request),
             "hover" => self.symbol_request("textDocument/hover", &request),
             "references" => self.references(&request),
+            "completion" => self.symbol_request("textDocument/completion", &request),
+            "signatureHelp" => self.symbol_request("textDocument/signatureHelp", &request),
             _ => Err("不支持此语言服务操作。".into()),
         }
     }
@@ -791,8 +804,17 @@ impl Client {
             "textDocument":{"uri":uri(&request.path)?},
             "position":{"line":request.line,"character":request.column}
         });
-        if method == "textDocument/references" {
-            params["context"] = json!({"includeDeclaration":true});
+        match method {
+            "textDocument/references" => params["context"] = json!({"includeDeclaration":true}),
+            "textDocument/completion" => {
+                params["context"] = match request.trigger_character {
+                    Some(character @ ('.' | '>')) => {
+                        json!({"triggerKind":2,"triggerCharacter":character})
+                    }
+                    _ => json!({"triggerKind":1}),
+                };
+            }
+            _ => {}
         }
         self.call(method, params)
     }

@@ -559,7 +559,7 @@ for (const method of ['indexCompilation', 'indexProgress', 'stopIndexing']) {
     return state.workspace.backend.request(method, { target: root, path, compilation })
   })
 }
-for (const method of ['definition', 'hover', 'references'])
+for (const method of ['definition', 'hover', 'references', 'completion', 'signatureHelp'])
   handle(
     method,
     (
@@ -570,7 +570,8 @@ for (const method of ['definition', 'hover', 'references'])
       documents: Record<string, string>,
       files: string[],
       compilation?: CompilationOptions,
-    ) => state.workspace.backend.request(method, { path, line, column, documents, files, compilation }),
+      triggerCharacter?: string,
+    ) => state.workspace.backend.request(method, { path, line, column, documents, files, compilation, triggerCharacter }),
   )
 for (const method of ['semanticTokens', 'compilationStatus'])
   handle(
