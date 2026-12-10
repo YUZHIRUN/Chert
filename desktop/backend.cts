@@ -10,7 +10,7 @@ export const coreExecutable = join(
   'debug',
   process.platform === 'win32' ? 'chert-core.exe' : 'chert-core',
 )
-function launch() {
+function launch(onDiagnostics: (packet: unknown) => void) {
   const env = { ...process.env }
   const localClangd = join(
     __dirname,
@@ -44,6 +44,10 @@ function launch() {
   output.on('line', (line) => {
     try {
       const response = JSON.parse(line)
+      if (response.event === 'diagnostics') {
+        onDiagnostics(response)
+        return
+      }
       const request = pending.get(response.id)
       if (!request) return
       if (response.event === 'searchBatch') {
@@ -65,13 +69,15 @@ export class Backend {
   private serial = 0
   private closed = false
 
+  constructor(private readonly onDiagnostics: (packet: unknown) => void) {}
+
   request(
     method: string,
     data: Record<string, unknown> = {},
     onSearchBatch?: (matches: unknown[]) => void,
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('窗口已关闭。'))
-    if (!this.current) this.current = launch()
+    if (!this.current) this.current = launch(this.onDiagnostics)
     const service = this.current
     const id = ++this.serial
     return new Promise((resolve, reject) => {

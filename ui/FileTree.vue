@@ -17,6 +17,7 @@ const props = defineProps({
   revision: Number,
   gitMarks: Map,
   gitIgnored: Set,
+  treeProblems: Map,
   perform: Function,
 })
 const emit = defineEmits(['open', 'error', 'remove-root'])
@@ -39,7 +40,8 @@ const visible = computed(() => {
       if (rootLabels.value.has(entry.path)) continue
       const ignored = !props.gitMarks?.has(pathKey(entry.path)) &&
         (parentIgnored || props.gitIgnored?.has(pathKey(entry.path)))
-      rows.push({ ...entry, depth, ignored })
+      const problems = props.treeProblems?.get(pathKey(entry.path))
+      rows.push({ ...entry, depth, ignored, problems })
       if (entry.directory && expanded.has(entry.path)) appendChildren(entry.path, depth + 1, ignored)
     }
   }
@@ -494,7 +496,10 @@ onBeforeUnmount(() => {
         }"
         :style="{ '--depth': entry.depth }"
         :title="entry.ignored ? entry.path + '\n已被 Git 忽略' : entry.path"
-        :aria-description="entry.ignored ? '已被 Git 忽略' : undefined"
+        :aria-description="entry.problems
+          ? entry.problems.errors + ' 个错误，' + entry.problems.warnings + ' 个警告'
+          : entry.ignored ? '已被 Git 忽略' : undefined"
+        :data-diagnostic="entry.problems?.kind"
         :aria-expanded="entry.directory ? isOpen(entry) : undefined"
         :data-path="entry.path"
         @click="select(entry, $event)"
@@ -515,6 +520,10 @@ onBeforeUnmount(() => {
           :size="15"
         />
         <span class="tree-name">{{ entry.name }}</span>
+        <span v-if="entry.problems" class="tree-problem-count" :class="{ 'tree-folder-problems': entry.directory }"
+          :title="entry.problems.errors + ' 个错误，' + entry.problems.warnings + ' 个警告'" aria-hidden="true">
+          {{ entry.problems.errors + entry.problems.warnings }}
+        </span>
         <span v-if="gitMarks?.get(pathKey(entry.path))" class="git-mark" :data-kind="gitMarks.get(pathKey(entry.path))" aria-hidden="true">{{ gitMarks.get(pathKey(entry.path)) }}</span>
       </button>
       <div

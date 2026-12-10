@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { pathKey } from './workspacePaths.js'
 
-export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, request) {
+export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, diagnosticRevision, request) {
   const results = shallowRef(new Map())
   const sources = computed((previous) => {
     const documents = tabs.filter((tab) =>
@@ -48,6 +49,10 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
     const documents = Object.fromEntries(
       sources.value.filter(({ dirty }) => dirty).map(({ path, doc }) => [path, doc.toString()]),
     )
+    const revisions = Object.fromEntries(
+      sources.value.filter(({ doc }) => doc && typeof doc === 'object')
+        .map(({ path, doc }) => [path, diagnosticRevision(doc)]),
+    )
     pending = true
     try {
       for (const tab of visible) {
@@ -56,7 +61,7 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
         const previous = results.value.get(tab.id)
         if (previous?.generation === generation && previous.doc === doc && !previous.error) continue
         try {
-          const packetPromise = request(path, documents, files, coloring)
+          const packetPromise = request(path, documents, files, coloring, revisions)
           if (coloring) tokenModule ??= import('./clangdTokens.js')
           const [packet, tokens] = await Promise.all([packetPromise, coloring ? tokenModule : null])
           if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) break
@@ -102,4 +107,45 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
     clearTimeout(timer)
   })
   return results
+}
+
+export function useDocumentDiagnostics(api, tabs, contextFor) {
+  const records = shallowRef(new Map())
+  const revisions = new WeakMap()
+  let nextRevision = 0
+  function revision(doc) {
+    if (!revisions.has(doc)) revisions.set(doc, ++nextRevision)
+    return revisions.get(doc)
+  }
+  const documents = computed(() => new Map(tabs.filter(tab => tab.path && !tab.missing && !tab.gitDiff)
+    .map(tab => [pathKey(tab.path), tab])))
+  function contextMatches(packet, tab) {
+    if (!tab) return false
+    const context = contextFor(tab.path)
+    return context && context.generation === packet.compilation.generation &&
+      (context.database ?? null) === (packet.compilation.database ?? null)
+  }
+  const stop = api.onDiagnostics((packet) => {
+    const key = pathKey(packet.path)
+    const tab = documents.value.get(key)
+    const doc = tab?.state?.doc
+    if (!doc || revisions.get(doc) !== packet.revision || !contextMatches(packet, tab)) return
+    const items = packet.items
+      .filter(({ severity }) => severity === 1 || severity === 2)
+      .sort((left, right) => left.line - right.line || left.column - right.column || left.severity - right.severity)
+    if (!items.length && !records.value.has(key)) return
+    const next = new Map(records.value)
+    if (items.length) next.set(key, { ...packet, path: tab.path, doc, fileRevision: tab.fileRevision, items })
+    else next.delete(key)
+    records.value = next
+  })
+  onScopeDispose(stop)
+  const current = computed(() => new Map([...records.value].filter(([key, packet]) => {
+    const tab = documents.value.get(key)
+    return tab?.fileRevision === packet.fileRevision && contextMatches(packet, tab)
+  })))
+  watch(current, (valid) => {
+    if (valid.size < records.value.size) records.value = valid
+  })
+  return { records: current, revision }
 }

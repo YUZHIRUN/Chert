@@ -55,6 +55,8 @@ const rulerColumn = defineModel('rulerColumn', { required: true })
 const vimMode = defineModel('vimMode', { required: true })
 const showMinimap = defineModel('showMinimap', { required: true })
 const cppHighlighting = defineModel('cppHighlighting', { required: true })
+const showDiagnosticErrors = defineModel('showDiagnosticErrors', { type: Boolean, required: true })
+const showDiagnosticWarnings = defineModel('showDiagnosticWarnings', { type: Boolean, required: true })
 const editorFont = defineModel('editorFont', { required: true })
 const interfaceFont = defineModel('interfaceFont', { required: true })
 const iconTheme = defineModel('iconTheme', { required: true })
@@ -85,6 +87,8 @@ const editorSwitches = [
     model: cppHighlighting,
     hint: '使用 Tree-sitter 识别语法，连接 clangd 后按工程信息补充语义着色。关闭后以单色显示代码。',
   },
+  { id: 'diagnostic-errors', label: '显示错误提示', model: showDiagnosticErrors },
+  { id: 'diagnostic-warnings', label: '显示警告提示', model: showDiagnosticWarnings },
   { id: 'ruler', label: '显示列参考线', model: showRuler },
   {
     id: 'vim-mode',
@@ -448,7 +452,7 @@ defineExpose({ showModal, opened })
                       </template>
                     </dl>
                   </details>
-                  <details v-if="project.compilation?.missingHeaders?.length" class="compile-details compile-headers">
+                  <details v-if="showDiagnosticErrors && project.compilation?.missingHeaders?.length" class="compile-details compile-headers">
                     <summary>找不到 {{ project.compilation.missingHeaders.length }} 个头文件</summary>
                     <ul>
                       <li v-for="({ line, message }, index) in project.compilation.missingHeaders" :key="index">

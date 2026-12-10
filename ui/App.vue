@@ -34,6 +34,8 @@ import {
   Eye,
   Terminal as TerminalIcon,
   GitBranch,
+  CircleAlert,
+  TriangleAlert,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
 import IarTargetPrompt from './IarTargetPrompt.vue'
@@ -56,12 +58,13 @@ import { editorCommands } from './editorCommandList.js'
 import { gitProblem, useGitWorkspace } from './gitWorkspace.js'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
+import ProblemsPanel from './ProblemsPanel.vue'
 import ProjectSearch from './ProjectSearch.vue'
 import DocumentTabs from './DocumentTabs.vue'
 import EditorGroupLayout from './EditorGroupLayout.vue'
 import ResizableSidebar from './ResizableSidebar.vue'
 import { useEditorGroups } from './editorGroups.js'
-import { useClangdTokens } from './useClangdTokens.js'
+import { useClangdTokens, useDocumentDiagnostics } from './useClangdTokens.js'
 import { owningRoot, workspacePathLabel, pathKey, within } from './workspacePaths.js'
 import { fileBadge, fileGlyphAppearance } from './fileIcons.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
@@ -72,12 +75,24 @@ const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'))
 const terminalVisible = ref(false)
 const terminalOpened = ref(false)
 const terminalTrigger = ref(null)
+const problemsOpen = ref(false)
+const problemsPanel = ref(null)
+const problemsTrigger = ref(null)
+
+function toggleProblems() {
+  problemsOpen.value = !problemsOpen.value
+  if (problemsOpen.value) {
+    terminalVisible.value = false
+    nextTick(() => problemsPanel.value?.focus())
+  } else nextTick(() => pane.value ? pane.value.focus() : problemsTrigger.value?.focus())
+}
 
 function toggleTerminal() {
   if (terminalVisible.value) {
     terminalVisible.value = false
     nextTick(() => pane.value ? pane.value.focus() : terminalTrigger.value?.focus())
   } else {
+    problemsOpen.value = false
     terminalOpened.value = true
     terminalVisible.value = true
   }
@@ -181,6 +196,9 @@ const rulerColumn = ref(
 const vimMode = ref(localStorage.getItem('chert.vim') === 'true')
 const showMinimap = ref(localStorage.getItem('chert.minimap') === 'true')
 const cppHighlighting = ref(localStorage.getItem('chert.cppSyntaxHighlighting') !== 'false')
+const showDiagnosticErrors = ref(localStorage.getItem('chert.diagnosticErrors') !== 'false')
+const showDiagnosticWarnings = ref(localStorage.getItem('chert.diagnosticWarnings') !== 'false')
+const showDiagnostics = computed(() => showDiagnosticErrors.value || showDiagnosticWarnings.value)
 const showProjectTitle = ref(localStorage.getItem('chert.projectTitle') !== 'false')
 const showStatusBar = ref(localStorage.getItem('chert.statusBar') !== 'false')
 const editorFont = useStoredChoice('chert.editorFont', editorFonts)
@@ -334,11 +352,71 @@ function compilationOptions(path) {
   if (!manual && iar?.database) return { database: iar.database, generation: iar.generation }
   return { database: manual || undefined, generation: compilationGeneration.value }
 }
+const { records: allDiagnostics, revision: diagnosticRevision } = useDocumentDiagnostics(api, tabs, (path) => {
+  const project = owningRoot(path, roots.value)
+  const iar = iarProjects.value.get(project)
+  const compilation = compilationOptions(path)
+  if (iar?.targets.length && !compilation.database) return null
+  return compilation
+})
+const diagnostics = computed(() => {
+  const errors = showDiagnosticErrors.value
+  const warnings = showDiagnosticWarnings.value
+  if (errors && warnings) return allDiagnostics.value
+  const visible = new Map()
+  if (!errors && !warnings) return visible
+  const severity = errors ? 1 : 2
+  for (const [key, packet] of allDiagnostics.value) {
+    const items = packet.items.filter(item => item.severity === severity)
+    if (items.length) visible.set(key, { ...packet, items })
+  }
+  return visible
+})
+const problemGroups = computed(() => [...diagnostics.value.values()]
+  .sort((left, right) => left.path.localeCompare(right.path))
+  .map(({ path, items }) => ({
+    path, items, name: fileName(path),
+    directory: workspacePathLabel(path, roots.value).replace(/[/\\]?[^/\\]+$/, ''),
+  })))
+const problemCounts = computed(() => {
+  let errors = 0, warnings = 0
+  for (const { items } of problemGroups.value) {
+    for (const item of items) {
+      if (item.severity === 1) errors++
+      else warnings++
+    }
+  }
+  return { errors, warnings }
+})
+const problemCountLabel = computed(() => [
+  showDiagnosticErrors.value ? problemCounts.value.errors + ' 个错误' : '',
+  showDiagnosticWarnings.value ? problemCounts.value.warnings + ' 个警告' : '',
+].filter(Boolean).join('，'))
+const treeProblems = computed(() => {
+  const counts = new Map()
+  for (const { path, items } of problemGroups.value) {
+    const root = owningRoot(path, roots.value)
+    if (root === undefined) continue
+    const rootKey = pathKey(root)
+    const errors = items.filter(item => item.severity === 1).length
+    const warnings = items.length - errors
+    for (let key = pathKey(path); key !== rootKey; key = key.slice(0, key.lastIndexOf('/'))) {
+      const previous = counts.get(key)
+      const totalErrors = (previous?.errors ?? 0) + errors
+      counts.set(key, {
+        kind: totalErrors ? 'error' : 'warning',
+        errors: totalErrors,
+        warnings: (previous?.warnings ?? 0) + warnings,
+      })
+    }
+  }
+  return counts
+})
 const clangdTokens = useClangdTokens(
   cppHighlighting, roots, tabs, () => editorGroups.map((group) => documentFor(byId(group.activeId))),
-  compilationChange,
-  (path, documents, files, coloring) =>
-    api[coloring ? 'semanticTokens' : 'compilationStatus'](path, documents, files, compilationOptions(path)),
+  compilationChange, diagnosticRevision,
+  (path, documents, files, coloring, revisions) =>
+    api[coloring ? 'semanticTokens' : 'compilationStatus'](path, documents, files, compilationOptions(path), revisions),
 )
 const activeSemantic = computed(() => clangdTokens.value.get(activeDocument.value?.id))
 function editorOptions(group, tab, comparing = false) {
@@ -348,6 +426,8 @@ function editorOptions(group, tab, comparing = false) {
     lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
     showMinimap: !comparing && showMinimap.value, cppHighlighting: cppHighlighting.value,
     semantic: clangdTokens.value.get(tab.id), fontFamily: editorFont.value,
+    diagnostic: !comparing && tab.path ? diagnostics.value.get(pathKey(tab.path)) : undefined,
+    diagnosticOverview: showDiagnostics.value && !comparing && canLocateDefinition(tab),
     showRuler: showRuler.value, rulerColumn: rulerColumn.value, vimMode: vimMode.value,
   }
 }
@@ -1718,6 +1798,7 @@ const menuItems = computed(() => ({
     ['工程文件树', '', () => switchPane('files')],
     ['源代码管理', '', () => switchPane('git')],
     ['通知', '', toggleNotifications],
+    ['问题', 'Ctrl+Shift+M', toggleProblems],
     [terminalVisible.value ? '隐藏终端' : '显示终端', 'Ctrl+`', toggleTerminal],
     ['查找工程文件', 'Ctrl+P', () => openSearch('file')],
     [
@@ -1853,6 +1934,11 @@ function hotkey(event) {
     if (!event.repeat) toggleTerminal()
     return
   }
+  if (mod && event.shiftKey && !event.altKey && key === 'm') {
+    event.preventDefault()
+    if (!event.repeat) toggleProblems()
+    return
+  }
   if (event.target?.closest?.('.terminal-host')) return
   if (fragmentRequest.current && mod && !event.altKey && ['s', 'w'].includes(key)) {
     event.preventDefault()
@@ -1938,6 +2024,8 @@ watch(rulerColumn, (value) => localStorage.setItem('chert.rulerColumn', String(v
 watch(vimMode, (value) => localStorage.setItem('chert.vim', String(value)))
 watch(showMinimap, (value) => localStorage.setItem('chert.minimap', String(value)))
 watch(cppHighlighting, (value) => localStorage.setItem('chert.cppSyntaxHighlighting', String(value)))
+watch(showDiagnosticErrors, (value) => localStorage.setItem('chert.diagnosticErrors', String(value)))
+watch(showDiagnosticWarnings, (value) => localStorage.setItem('chert.diagnosticWarnings', String(value)))
 watch(showProjectTitle, (value) => localStorage.setItem('chert.projectTitle', String(value)))
 watch(showStatusBar, (value) => localStorage.setItem('chert.statusBar', String(value)))
 watch(
@@ -2274,6 +2362,7 @@ onBeforeUnmount(() => {
           :active="active?.path"
           :git-marks="gitMarks"
           :git-ignored="gitIgnored"
+          :tree-problems="treeProblems"
           @open="(path, preview) => safe(() => openPath(path, preview))"
           @error="fail"
         />
@@ -2581,6 +2670,16 @@ onBeforeUnmount(() => {
             </div>
           </section>
         </div>
+        <ProblemsPanel
+          v-if="problemsOpen"
+          ref="problemsPanel"
+          :groups="problemGroups"
+          v-bind="problemCounts"
+          :show-errors="showDiagnosticErrors"
+          :show-warnings="showDiagnosticWarnings"
+          @hide="toggleProblems"
+          @reveal="(path, item) => safe(() => jumpSymbolLocation(focusedGroup, { path, ...item }))"
+        />
         <TerminalPanel
           v-if="terminalOpened"
           :visible="terminalVisible"
@@ -2631,8 +2730,14 @@ onBeforeUnmount(() => {
         @click="openCompilationStatus">
         <span role="status">{{ compileStatus.label }}</span>
       </button>
-      <button v-if="missingHeaders.length" type="button" class="compilation-status compilation-warning"
+      <button v-if="showDiagnosticErrors && missingHeaders.length" type="button" class="compilation-status compilation-warning"
         :title="missingHeaderTitle" @click="showCppSettings">缺少头文件 · {{ missingHeaders.length }}</button>
+      <button v-if="showDiagnostics" ref="problemsTrigger" type="button" class="problems-trigger" aria-label="问题"
+        :aria-expanded="problemsOpen" aria-controls="chert-problems" :aria-description="problemCountLabel"
+        :title="'问题 · ' + problemCountLabel" @click="toggleProblems">
+        <span v-if="showDiagnosticErrors" :data-severity="problemCounts.errors ? 'error' : undefined"><CircleAlert :size="13" />{{ problemCounts.errors }}</span>
+        <span v-if="showDiagnosticWarnings" :data-severity="problemCounts.warnings ? 'warning' : undefined"><TriangleAlert :size="13" />{{ problemCounts.warnings }}</span>
+      </button>
       <button ref="notificationButton" type="button" class="notifications-trigger" title="通知" aria-label="通知"
         :aria-expanded="notificationsOpen" aria-controls="workbench-notifications" @click="toggleNotifications">
         <Bell :size="14" aria-hidden="true" />
@@ -2729,6 +2834,8 @@ onBeforeUnmount(() => {
       v-model:vim-mode="vimMode"
       v-model:show-minimap="showMinimap"
       v-model:cpp-highlighting="cppHighlighting"
+      v-model:show-diagnostic-errors="showDiagnosticErrors"
+      v-model:show-diagnostic-warnings="showDiagnosticWarnings"
       :compile-projects="compileProjects"
       :choosing-database="choosingDatabase"
       @choose-database="browseCompileDatabase"

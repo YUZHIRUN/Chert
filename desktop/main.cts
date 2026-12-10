@@ -581,7 +581,8 @@ for (const method of ['semanticTokens', 'compilationStatus'])
       documents: Record<string, string>,
       files: string[],
       compilation?: CompilationOptions,
-    ) => state.workspace.backend.request(method, { path, documents, files, compilation }),
+      diagnosticRevisions?: Record<string, number>,
+    ) => state.workspace.backend.request(method, { path, documents, files, compilation, diagnosticRevisions }),
   )
 type Confirmation = {
   title: string

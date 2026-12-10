@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onBeforeUnmount, ref, shallowRef, watch, markRaw } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch, markRaw } from 'vue'
 import {
   EditorSelection,
   EditorState,
@@ -42,6 +42,7 @@ import { definitionLinks } from './editorDefinitionLinks.js'
 import { javascriptDialect } from './javascriptDialect.js'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
+import { diagnosticDecorations, diagnosticMarks, showDiagnosticMarks } from './editorDiagnostics.js'
 import EditorMinimap from './EditorMinimap.vue'
 import {
   canRun,
@@ -70,6 +71,8 @@ const props = defineProps({
   showMinimap: Boolean,
   cppHighlighting: Boolean,
   semantic: Object,
+  diagnostic: Object,
+  diagnosticOverview: Boolean,
   definitionEnabled: Boolean,
   findDefinition: Function,
   hoverSymbol: Function,
@@ -82,6 +85,14 @@ const host = ref(null)
 const minimapSyntax = shallowRef(null)
 const minimapCppSyntax = shallowRef(null)
 const minimapRange = ref([1, 1])
+const diagnosticTicks = computed(() => {
+  const byLine = new Map()
+  for (const item of props.diagnostic?.items ?? []) {
+    const previous = byLine.get(item.line)
+    if (!previous || item.severity < previous.severity) byLine.set(item.line, item)
+  }
+  return [...byLine.values()]
+})
 const minimapParseLimit = 320_000
 let minimapIdle = 0
 const language = new Compartment(),
@@ -460,6 +471,7 @@ function show(tab) {
         }),
         foldControls,
         semanticMarks,
+        diagnosticMarks,
         definitionNavigation,
         fileSearch,
         historyEvents,
@@ -525,6 +537,7 @@ function show(tab) {
   const memo = props.group.views[viewId(tab)] || {}
   restoringScroll = true
   if (!props.mountMerge) view.setState(slot.state)
+  applyDiagnosticMarks()
   updateMinimapSyntax()
   updateMinimap()
   view.dispatch({
@@ -697,6 +710,16 @@ function applySemanticMarks() {
     view.dispatch({ effects: showSemanticMarks.of(marks) })
 }
 watch([() => props.semantic, () => props.cppHighlighting], applySemanticMarks, { flush: 'post' })
+function applyDiagnosticMarks() {
+  if (!view || !current) return
+  const packet = props.diagnostic
+  const marks = packet?.doc === view.state.doc
+    ? diagnosticDecorations(view.state.doc, packet.items)
+    : Decoration.none
+  if (view.state.field(diagnosticMarks) !== marks)
+    view.dispatch({ effects: showDiagnosticMarks.of(marks) })
+}
+watch(() => props.diagnostic, applyDiagnosticMarks, { flush: 'post' })
 watch([() => props.tab?.language, () => props.tab?.path, () => props.cppHighlighting], loadLanguage)
 watch(
   () => [
@@ -802,10 +825,51 @@ defineExpose({
       :dark="dark"
       @reveal="revealFromMinimap"
     />
+    <div v-if="diagnosticOverview" class="diagnostic-overview" role="group" aria-label="诊断位置">
+      <button v-for="item in diagnosticTicks" :key="item.line" type="button" class="diagnostic-tick"
+        :data-severity="item.severity === 1 ? 'error' : 'warning'"
+        :style="{ '--diagnostic-position': (item.line / Math.max(1, (tab.state?.doc.lines ?? 1) - 1) * 100) + '%' }"
+        :title="item.message"
+        :aria-label="'跳到第 ' + (item.line + 1) + ' 行' + (item.severity === 1 ? '的错误' : '的警告')"
+        @click="jump(item.line, item.column)"
+      />
+    </div>
   </div>
 </template>
 
 <style scoped>
+.code-host :deep(.cm-chert-diagnostic) {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--diagnostic-warning);
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+}
+.code-host :deep(.cm-chert-diagnostic[data-severity='error']) {
+  text-decoration-color: var(--diagnostic-error);
+}
+.diagnostic-overview {
+  flex: 0 0 9px;
+  position: relative;
+  border-inline-start: 1px solid var(--fine);
+  background: var(--code-canvas);
+}
+.diagnostic-tick {
+  position: absolute;
+  inset-inline: 1px;
+  top: clamp(0px, calc(var(--diagnostic-position) - 4px), calc(100% - 8px));
+  min-height: 8px;
+  display: grid;
+  place-items: center;
+}
+.diagnostic-tick::before {
+  content: '';
+  width: 100%;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--diagnostic-warning);
+}
+.diagnostic-tick[data-severity='error']::before { background: var(--diagnostic-error); }
 .code-editor {
   background: var(--code-canvas);
 }

@@ -9,7 +9,7 @@ export function within(folder: string, path: string) {
 }
 
 export class WindowWorkspace {
-  readonly backend = new Backend()
+  readonly backend: Backend
   roots: string[] = []
   readonly opened = new Set<string>()
   private readonly folderWatches = new Map<string, FSWatcher>()
@@ -19,7 +19,11 @@ export class WindowWorkspace {
   private structure = false
   private readonly gitChanged = new Set<string>()
 
-  constructor(private win: BrowserWindow) {}
+  constructor(private win: BrowserWindow) {
+    this.backend = new Backend((packet) => {
+      if (!win.isDestroyed()) win.webContents.send('chert:diagnostics', packet)
+    })
+  }
 
   async root(path: string, append = false) {
     const folder = (await this.backend.request(append ? 'addRoot' : 'root', { path })) as string

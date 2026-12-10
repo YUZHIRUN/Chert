@@ -48,6 +48,8 @@
   --action-shadow: 0 0 0 transparent;
   --text: #334155;
   --title: #0f172a;
+  --diagnostic-error: #ad2343;
+  --diagnostic-warning: #895606;
   --muted: #5c6578;
   --line: #d1d5dc;
   --fine: rgba(114, 119, 129, 0.18);
@@ -78,6 +80,8 @@
   --action-shadow: 0 3px 8px #0005, 0 5px 16px #056c9e36;
   --text: #c8d4e0;
   --title: #edf4fa;
+  --diagnostic-error: #ff8194;
+  --diagnostic-warning: #f0bc71;
   --muted: #96a7bb;
   --line: #2a3644;
   --fine: rgba(154, 180, 209, 0.15);
@@ -1080,6 +1084,31 @@ footer {
   color: var(--muted);
   user-select: none;
 }
+.tree-row[data-diagnostic='error']:not([aria-expanded]) .tree-name,
+.tree-row[data-diagnostic='error'] .tree-problem-count,
+.problems-trigger [data-severity='error'] { color: var(--diagnostic-error); }
+.tree-row[data-diagnostic='warning']:not([aria-expanded]) .tree-name,
+.tree-row[data-diagnostic='warning'] .tree-problem-count,
+.problems-trigger [data-severity='warning'] { color: var(--diagnostic-warning); }
+.tree-problem-count { font-size: 11px; padding-inline: 3px; }
+.tree-folder-problems {
+  min-width: 18px;
+  padding-inline: 5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.problems-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.problems-trigger span { display: inline-flex; align-items: center; gap: 3px; }
+.problems-trigger:hover, .problems-trigger[aria-expanded='true'] { background: var(--selected); }
 .compilation-status {
   max-width: min(260px, 32vw);
   padding: 2px 4px;
@@ -1214,7 +1243,7 @@ footer {
 .tree-row.tree-picked:not(.selected) {
   background: var(--hover);
 }
-.tree-row.tree-ignored:not(.selected, .tree-picked) .tree-name {
+.tree-row.tree-ignored:not(.selected, .tree-picked):where([aria-expanded], :not([data-diagnostic])) .tree-name {
   color: color-mix(in srgb, var(--muted) 78%, var(--panel));
 }
 .tree-row.tree-ignored:not(.selected, .tree-picked) > svg { opacity: 0.58; }

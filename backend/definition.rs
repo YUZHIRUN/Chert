@@ -1,4 +1,4 @@
-use super::{Request, Result, absolute, decode, read_bytes};
+use super::{Request, Result, absolute, decode, read_bytes, write_message};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
 
-#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct CompilationOptions {
     database: Option<PathBuf>,
     #[serde(default)]
@@ -21,7 +21,7 @@ pub struct CompilationOptions {
 struct CompilationLog {
     databases: BTreeSet<String>,
     commands: HashMap<String, CompilationCommand>,
-    diagnostics: HashMap<String, IncludeDiagnostics>,
+    diagnostics: HashMap<String, DocumentDiagnostics>,
     index_progress: Option<Value>,
 }
 
@@ -38,9 +38,61 @@ struct MissingHeader {
     message: String,
 }
 
-struct IncludeDiagnostics {
-    version: Option<u64>,
-    missing: Vec<MissingHeader>,
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Diagnostic {
+    line: u64,
+    column: u64,
+    end_line: u64,
+    end_column: u64,
+    severity: u64,
+    message: String,
+    code: Option<String>,
+}
+
+impl Diagnostic {
+    fn from_lsp(value: &Value) -> Option<Self> {
+        Some(Self {
+            line: value.pointer("/range/start/line")?.as_u64()?,
+            column: value.pointer("/range/start/character")?.as_u64()?,
+            end_line: value.pointer("/range/end/line")?.as_u64()?,
+            end_column: value.pointer("/range/end/character")?.as_u64()?,
+            severity: value.get("severity").and_then(Value::as_u64).unwrap_or(1),
+            message: value.get("message")?.as_str()?.to_owned(),
+            code: value.get("code").and_then(Value::as_str).map(str::to_owned),
+        })
+    }
+
+    fn missing_header(&self) -> Option<MissingHeader> {
+        matches!(
+            self.code.as_deref(),
+            Some("pp_file_not_found" | "err_pp_file_not_found" | "file_not_found")
+        )
+        .then(|| MissingHeader {
+            line: self.line,
+            message: self.message.clone(),
+        })
+    }
+}
+
+struct DocumentDiagnostics {
+    path: PathBuf,
+    version: u64,
+    revision: Option<u64>,
+    items: Option<Vec<Diagnostic>>,
+}
+
+impl DocumentDiagnostics {
+    fn publish(&self, compilation: &CompilationOptions) {
+        if let (Some(revision), Some(items)) = (self.revision, &self.items)
+            && let Err(error) = write_message(&json!({
+                "event": "diagnostics", "path": self.path,
+                "compilation": compilation, "revision": revision, "items": items,
+            }))
+        {
+            eprintln!("发送语言服务诊断：{error}");
+        }
+    }
 }
 
 struct OpenDocument {
@@ -57,7 +109,7 @@ fn log_path_key(path: &str) -> String {
 }
 
 impl CompilationLog {
-    fn record_diagnostics(&mut self, message: &Value) -> bool {
+    fn record_diagnostics(&mut self, message: &Value, compilation: &CompilationOptions) -> bool {
         let Some(params) = message.get("params") else {
             return false;
         };
@@ -69,33 +121,24 @@ impl CompilationLog {
         else {
             return false;
         };
-        let missing = params
-            .get("diagnostics")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|item| {
-                matches!(
-                    item.get("code").and_then(Value::as_str),
-                    Some("pp_file_not_found" | "err_pp_file_not_found" | "file_not_found")
-                )
-            })
-            .filter_map(|item| {
-                Some(MissingHeader {
-                    line: item.pointer("/range/start/line")?.as_u64()?,
-                    message: item.get("message")?.as_str()?.to_owned(),
-                })
-            })
-            .collect();
-        let key = log_path_key(&path.to_string_lossy());
-        let version = params.get("version").and_then(Value::as_u64);
-        if self.diagnostics.get(&key).is_some_and(|previous| {
-            matches!((previous.version, version), (Some(previous), Some(current)) if previous > current)
-        }) {
+        let Some(document) = self
+            .diagnostics
+            .get_mut(&log_path_key(&path.to_string_lossy()))
+        else {
+            return false;
+        };
+        if params
+            .get("version")
+            .and_then(Value::as_u64)
+            .is_some_and(|version| version != document.version)
+        {
             return false;
         }
-        self.diagnostics
-            .insert(key, IncludeDiagnostics { version, missing });
+        let Some(items) = params.get("diagnostics").and_then(Value::as_array) else {
+            return false;
+        };
+        document.items = Some(items.iter().filter_map(Diagnostic::from_lsp).collect());
+        document.publish(compilation);
         true
     }
 
@@ -249,7 +292,7 @@ impl Service {
         for client in self.editor.iter_mut().chain(self.indexes.values_mut()) {
             if client.documents.contains_key(&path) {
                 let file_uri = uri(&path)?;
-                client.update_document(path.clone(), text.clone())?;
+                client.update_document(path.clone(), text.clone(), None)?;
                 client.notify(
                     "textDocument/didSave",
                     json!({"textDocument":{"uri":file_uri}}),
@@ -389,6 +432,7 @@ impl Client {
         });
         let (sender, messages) = mpsc::channel();
         std::thread::spawn({
+            let compilation = compilation.clone();
             let compilation_observer = compilation_observer.clone();
             move || {
                 let (log, signal) = compilation_observer.as_ref();
@@ -400,7 +444,7 @@ impl Client {
                             == Some("textDocument/publishDiagnostics")
                     {
                         if let Ok(mut log) = log.lock()
-                            && log.record_diagnostics(message)
+                            && log.record_diagnostics(message, &compilation)
                         {
                             signal.notify_all();
                         }
@@ -544,7 +588,7 @@ impl Client {
     }
 
     fn warm_index(&mut self, path: PathBuf, text: String) -> Result<()> {
-        self.update_document(path.clone(), text)?;
+        self.update_document(path.clone(), text, None)?;
         // This request lets clangd load the selected database and queues the background work.
         self.call(
             "textDocument/documentSymbol",
@@ -580,7 +624,12 @@ impl Client {
         }))
     }
 
-    fn synchronize(&mut self, documents: HashMap<PathBuf, String>, target: &Path) -> Result<()> {
+    fn synchronize(
+        &mut self,
+        documents: HashMap<PathBuf, String>,
+        revisions: &HashMap<PathBuf, u64>,
+        target: &Path,
+    ) -> Result<()> {
         let closed: Vec<_> = self
             .documents
             .keys()
@@ -594,22 +643,44 @@ impl Client {
         documents
             .sort_by(|(left, _), (right, _)| (left == target, left).cmp(&(right == target, right)));
         for (path, text) in documents {
-            self.update_document(path, text)?;
+            let revision = revisions.get(&path).copied();
+            self.update_document(path, text, revision)?;
         }
         Ok(())
     }
 
-    fn update_document(&mut self, path: PathBuf, text: String) -> Result<()> {
+    fn update_document(
+        &mut self,
+        path: PathBuf,
+        text: String,
+        revision: Option<u64>,
+    ) -> Result<()> {
         let previous = self.documents.get(&path);
+        let key = log_path_key(&path.to_string_lossy());
         if previous.is_some_and(|previous| previous.text == text) {
+            if let Some(revision) = revision
+                && let Ok(mut log) = self.compilation_observer.0.lock()
+                && let Some(document) = log.diagnostics.get_mut(&key)
+                && document.revision != Some(revision)
+            {
+                document.revision = Some(revision);
+                document.publish(&self.compilation);
+            }
             return Ok(());
         }
         let file_uri = uri(&path)?;
         self.document_version += 1;
         let version = self.document_version;
         if let Ok(mut log) = self.compilation_observer.0.lock() {
-            log.diagnostics
-                .remove(&log_path_key(&path.to_string_lossy()));
+            log.diagnostics.insert(
+                key,
+                DocumentDiagnostics {
+                    path: path.clone(),
+                    version,
+                    revision,
+                    items: None,
+                },
+            );
         }
         if previous.is_some() {
             self.notify("textDocument/didChange",
@@ -628,7 +699,11 @@ impl Client {
     }
 
     fn request(&mut self, mut request: Request) -> Result<Value> {
-        self.synchronize(std::mem::take(&mut request.documents), &request.path)?;
+        self.synchronize(
+            std::mem::take(&mut request.documents),
+            &request.diagnostic_revisions,
+            &request.path,
+        )?;
         if request.method == "compilationStatus" {
             // Hover waits for the current AST without computing semantic decorations.
             self.symbol_request("textDocument/hover", &request)?;
@@ -668,8 +743,8 @@ impl Client {
     fn compilation_status(&self, path: &Path) -> Value {
         let key = log_path_key(&path.to_string_lossy());
         let version = self.documents.get(path).map(|document| document.version);
-        let current_diagnostics = |diagnostics: &IncludeDiagnostics| {
-            diagnostics.version.is_none() || diagnostics.version == version
+        let current_diagnostics = |diagnostics: &DocumentDiagnostics| {
+            Some(diagnostics.version) == version && diagnostics.items.is_some()
         };
         let (log, signal) = self.compilation_observer.as_ref();
         let Ok(log) = log.lock() else {
@@ -686,7 +761,11 @@ impl Client {
             .diagnostics
             .get(&key)
             .filter(|diagnostics| current_diagnostics(diagnostics))
-            .map_or(&[][..], |diagnostics| diagnostics.missing.as_slice());
+            .and_then(|diagnostics| diagnostics.items.as_ref())
+            .into_iter()
+            .flatten()
+            .filter_map(Diagnostic::missing_header)
+            .collect::<Vec<_>>();
         let command = log.commands.get(&key);
         let inferred_from = match command {
             Some(CompilationCommand::Inferred(source)) => Some(source),

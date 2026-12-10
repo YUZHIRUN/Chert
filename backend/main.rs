@@ -37,6 +37,8 @@ struct Request {
     column: usize,
     #[serde(default)]
     documents: HashMap<PathBuf, String>,
+    #[serde(default, rename = "diagnosticRevisions")]
+    diagnostic_revisions: HashMap<PathBuf, u64>,
     #[serde(default)]
     details: bool,
     #[serde(default, rename = "caseSensitive")]

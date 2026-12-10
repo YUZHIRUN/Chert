@@ -112,6 +112,12 @@ contextBridge.exposeInMainWorld('chert', {
     ipcRenderer.on('chert:searchBatch', onBatch)
     return () => ipcRenderer.removeListener('chert:searchBatch', onBatch)
   },
+  onDiagnostics(listener: (packet: unknown) => void) {
+    if (typeof listener !== 'function') throw new TypeError('需要语言诊断处理函数。')
+    const receive = (_event: Electron.IpcRendererEvent, packet: unknown) => listener(packet)
+    ipcRenderer.on('chert:diagnostics', receive)
+    return () => ipcRenderer.removeListener('chert:diagnostics', receive)
+  },
   onCodeHistory(listener: (direction: -1 | 1) => void) {
     if (typeof listener !== 'function') throw new TypeError('需要代码导航处理函数。')
     const receive = (_event: Electron.IpcRendererEvent, direction: unknown) => {
