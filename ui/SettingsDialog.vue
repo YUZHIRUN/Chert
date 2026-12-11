@@ -49,6 +49,7 @@ const fontSize = defineModel('fontSize', { required: true })
 const lineNumbers = defineModel('lineNumbers', { required: true })
 const wrap = defineModel('wrap', { required: true })
 const autoSave = defineModel('autoSave', { required: true })
+const cppFormatOnSave = defineModel('cppFormatOnSave', { type: Boolean, required: true })
 const showWhitespace = defineModel('showWhitespace', { required: true })
 const showRuler = defineModel('showRuler', { required: true })
 const rulerColumn = defineModel('rulerColumn', { required: true })
@@ -78,6 +79,8 @@ const layoutSwitches = [
 const editorSwitches = [
   { id: 'line-numbers', label: '显示行号', model: lineNumbers },
   { id: 'auto-save', label: '自动保存', model: autoSave },
+  { id: 'cpp-format-on-save', label: '保存时格式化 C/C++', model: cppFormatOnSave,
+    hint: '使用当前文件的缩进和工程 .clang-format 中的其他样式。' },
   { id: 'wrap-lines', label: '长行自动折行', model: wrap },
   { id: 'whitespace', label: '显示空白字符', model: showWhitespace },
   { id: 'minimap', label: '显示小地图', model: showMinimap },

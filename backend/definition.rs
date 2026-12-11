@@ -80,6 +80,7 @@ struct DocumentDiagnostics {
     version: u64,
     revision: Option<u64>,
     items: Option<Vec<Diagnostic>>,
+    raw_items: Vec<Value>,
 }
 
 impl DocumentDiagnostics {
@@ -138,6 +139,7 @@ impl CompilationLog {
             return false;
         };
         document.items = Some(items.iter().filter_map(Diagnostic::from_lsp).collect());
+        document.raw_items.clone_from(items);
         document.publish(compilation);
         true
     }
@@ -316,6 +318,35 @@ struct Client {
     compilation_observer: CompilationObserver,
 }
 
+fn workspace_edits(edit: &Value) -> Result<Value> {
+    fn file(uri: &str, edits: &Value) -> Result<Value> {
+        let path = Url::parse(uri)
+            .ok()
+            .and_then(|uri| uri.to_file_path().ok())
+            .ok_or("语言服务返回了无效的文件路径。")?;
+        if !edits.is_array() {
+            return Err("语言服务返回了无效的文本编辑。".into());
+        }
+        Ok(json!({"path":path,"edits":edits}))
+    }
+
+    let mut files = Vec::new();
+    if let Some(changes) = edit.get("documentChanges").and_then(Value::as_array) {
+        for change in changes {
+            let uri = change
+                .pointer("/textDocument/uri")
+                .and_then(Value::as_str)
+                .ok_or("当前操作只支持修改已有文本文件。")?;
+            files.push(file(uri, &change["edits"])?);
+        }
+    } else if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
+        for (uri, edits) in changes {
+            files.push(file(uri, edits)?);
+        }
+    }
+    Ok(Value::Array(files))
+}
+
 fn uri(path: &Path) -> Result<String> {
     Url::from_file_path(path)
         .map(String::from)
@@ -491,7 +522,10 @@ impl Client {
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-16"]},
                     "window": {"workDoneProgress": true, "implicitWorkDoneProgressCreate": true},
+                    "workspace": {"workspaceEdit": {"documentChanges": true}},
                     "textDocument": {
+                        "rename": {"prepareSupport": true},
+                        "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
                         "definition": {"linkSupport": true},
                         "hover": {"contentFormat": ["markdown", "plaintext"]},
                         "completion": {
@@ -690,6 +724,7 @@ impl Client {
                     version,
                     revision,
                     items: None,
+                    raw_items: Vec::new(),
                 },
             );
         }
@@ -749,6 +784,17 @@ impl Client {
             "references" => self.references(&request),
             "completion" => self.symbol_request("textDocument/completion", &request),
             "signatureHelp" => self.symbol_request("textDocument/signatureHelp", &request),
+            "prepareRename" => match self.symbol_request("textDocument/prepareRename", &request) {
+                Err(error) if error.ends_with("there is no symbol at the given location") => {
+                    Ok(Value::Null)
+                }
+                result => result,
+            },
+            "renameSymbol" => {
+                let edit = self.symbol_request("textDocument/rename", &request)?;
+                workspace_edits(&edit)
+            }
+            "codeActions" => self.code_actions(&request),
             _ => Err("不支持此语言服务操作。".into()),
         }
     }
@@ -806,6 +852,7 @@ impl Client {
         });
         match method {
             "textDocument/references" => params["context"] = json!({"includeDeclaration":true}),
+            "textDocument/rename" => params["newName"] = request.language_edit.clone(),
             "textDocument/completion" => {
                 params["context"] = match request.trigger_character {
                     Some(character @ ('.' | '>')) => {
@@ -817,6 +864,69 @@ impl Client {
             _ => {}
         }
         self.call(method, params)
+    }
+
+    fn code_actions(&mut self, request: &Request) -> Result<Value> {
+        let start = (request.line as u64, request.column as u64);
+        let end = (
+            request.language_edit["endLine"].as_u64().unwrap_or(start.0),
+            request.language_edit["endColumn"]
+                .as_u64()
+                .unwrap_or(start.1),
+        );
+        let range = json!({
+            "start":{"line":start.0,"character":start.1},
+            "end":{"line":end.0,"character":end.1},
+        });
+        let diagnostics = self
+            .compilation_observer
+            .0
+            .lock()
+            .ok()
+            .and_then(|log| {
+                let key = log_path_key(&request.path.to_string_lossy());
+                let document = log.diagnostics.get(&key)?;
+                Some(
+                    document
+                        .raw_items
+                        .iter()
+                        .filter(|item| {
+                            Diagnostic::from_lsp(item).is_some_and(|item| {
+                                (item.line, item.column) == start
+                                    && (item.end_line, item.end_column) == end
+                                    && request.language_edit["message"].as_str()
+                                        == Some(item.message.as_str())
+                                    && request.language_edit["code"].as_str()
+                                        == item.code.as_deref()
+                            })
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        let result = self.call(
+            "textDocument/codeAction",
+            json!({
+                "textDocument":{"uri":uri(&request.path)?},
+                "range":range,
+                "context":{"diagnostics":diagnostics,"only":["quickfix"]},
+            }),
+        )?;
+        let actions = result
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|action| {
+                if action.get("disabled").is_some() || action.get("command").is_some() {
+                    return None;
+                }
+                let title = action.get("title")?.as_str()?;
+                let edits = workspace_edits(action.get("edit")?).ok()?;
+                Some(json!({"title":title,"files":edits}))
+            })
+            .collect::<Vec<_>>();
+        Ok(json!(actions))
     }
 
     fn references(&mut self, request: &Request) -> Result<Value> {

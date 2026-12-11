@@ -85,10 +85,7 @@ export async function prepareReplacement(request, tabs, roots) {
   return { files, options }
 }
 
-function updateDocument(tab, edits, diskVersion) {
-  const changes = edits
-    .map(({ from, to, after }) => ({ from, to, insert: after }))
-    .sort((left, right) => left.from - right.from)
+export function editDocument(tab, changes, diskVersion, userEvent = 'input.replace') {
   const oldDoc = tab.state?.doc ?? Text.of(tab.text.split('\n'))
   const undoState =
     (tab.state ? tab.documentHistory : tab.pendingHistory) ??
@@ -98,7 +95,7 @@ function updateDocument(tab, edits, diskVersion) {
     })
   const transaction = undoState.update({
     changes,
-    annotations: [Transaction.userEvent.of('input.replace'), isolateHistory.of('full')],
+    annotations: [Transaction.userEvent.of(userEvent), isolateHistory.of('full')],
   })
   const newDoc = transaction.newDoc
   if (tab.state) {
@@ -128,6 +125,13 @@ function updateDocument(tab, edits, diskVersion) {
   } else {
     tab.dirty = tab.state ? !newDoc.eq(tab.baseline) : tab.text !== tab.baselineText
   }
+}
+
+function updateDocument(tab, edits, diskVersion) {
+  const changes = edits
+    .map(({ from, to, after }) => ({ from, to, insert: after }))
+    .sort((left, right) => left.from - right.from)
+  editDocument(tab, changes, diskVersion)
 }
 
 export async function applyReplacement(preview, selections, tabs, roots, keep) {

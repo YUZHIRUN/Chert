@@ -41,6 +41,10 @@ import SettingsDialog from './SettingsDialog.vue'
 import IarTargetPrompt from './IarTargetPrompt.vue'
 import CommandPicker from './CommandPicker.vue'
 import WorkbenchDialog from './WorkbenchDialog.vue'
+import CppRenameDialog from './CppRenameDialog.vue'
+import { Text } from '@codemirror/state'
+import { checkedTextEdits, offsetAt } from './editorTextEdits.js'
+import { defaultIndentation, detectIndentation, indentationLabel, readIndentationOverrides } from './fileIndentation.js'
 import WorkbenchNotifications from './WorkbenchNotifications.vue'
 import { errorText, operationFailure } from './noticeMessage.js'
 import EditorNavigation from './EditorNavigation.vue'
@@ -122,6 +126,10 @@ const markdownActions = [
 const picker = ref(null)
 const workbenchDialog = ref(null)
 const pickerMode = ref('commands')
+const cppRename = shallowRef(null)
+const indentTarget = shallowRef(null)
+const indentOverrides = shallowRef(readIndentationOverrides())
+let cppEditRequest = 0
 const pos = computed(() => focusedGroup.value.position)
 const tabMenu = ref(null)
 const codeMenu = shallowRef(null)
@@ -374,8 +382,8 @@ const diagnostics = computed(() => {
 })
 const problemGroups = computed(() => [...diagnostics.value.values()]
   .sort((left, right) => left.path.localeCompare(right.path))
-  .map(({ path, items }) => ({
-    path, items, name: fileName(path),
+  .map(({ path, items, revision }) => ({
+    path, items, revision, canFix: items.some(item => currentDiagnostic(path, item)), name: fileName(path),
     directory: workspacePathLabel(path, roots.value).replace(/[/\\]?[^/\\]+$/, ''),
   })))
 const problemCounts = computed(() => {
@@ -428,6 +436,8 @@ function editorOptions(group, tab, comparing = false) {
     showMinimap: !comparing && showMinimap.value, cppHighlighting: cppHighlighting.value,
     semantic: clangdTokens.value.get(tab.id), fontFamily: editorFont.value,
     diagnostic: !comparing && tab.path ? diagnostics.value.get(pathKey(tab.path)) : undefined,
+    diagnosticFixes: !comparing && canEditCpp(tab) ? requestDiagnosticFixes : undefined,
+    indentation: comparing ? undefined : indentationFor(tab) ?? defaultIndentation,
     diagnosticOverview: showDiagnostics.value && !comparing && canLocateDefinition(tab),
     showRuler: showRuler.value, rulerColumn: rulerColumn.value, vimMode: vimMode.value,
   }
@@ -584,6 +594,7 @@ const languageOf = (path) =>
   codeLanguages[(fileName(path).split('.').pop() || '').toLowerCase()] || 'text'
 const treeRevision = ref(0)
 const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
+const cppFormatOnSave = ref(localStorage.getItem('chert.cppFormatOnSave') === 'true')
 const treeMutation = ref(false)
 const applyingRootRemoval = ref(false)
 const rootRemovalPending = ref(false)
@@ -849,6 +860,11 @@ const codeMenuRows = computed(() => {
       { label: '跳转到定义', shortcut: 'F12', disabled: !canLocateDefinition(blameTab), action: () => definition(symbolPosition, undefined, group, blameTab) },
       { label: '查找引用…', shortcut: 'Shift+F12', disabled: !canLocateDefinition(blameTab), action: () => showReferences(symbolPosition, group, blameTab) },
     )
+    if (!readOnly && canFormatCpp(blameTab)) items.push(
+      { label: '重命名符号…', shortcut: 'F2',
+        disabled: !canEditCpp(blameTab) || !canLocateDefinition(blameTab), action: () => renameCpp(symbolPosition) },
+      { label: '格式化文档', shortcut: 'Ctrl+Alt+L', action: () => formatCpp(blameTab) },
+    )
     if (blameRepository(blameTab)) items.push({
       label: '查看提交信息', divider: true, action: () => {
         if (position !== null && view.state.selection.main.head !== position)
@@ -974,6 +990,8 @@ function documentFrom(data) {
       name: data.path ? fileName(data.path) : '未命名 ' + untitled,
       text: data.text ?? '',
       eol: data.eol || 'LF',
+      detectedIndentation: detectIndentation(data.text ?? ''),
+      indentationOverride: null,
       version: data.version,
       image: data.image,
       imageSource: false,
@@ -1280,9 +1298,18 @@ async function save(asNew = false, tab = activeDocument.value) {
     throw Error('文件已被其他程序修改或移除。请保留当前编辑并另存为。')
   }
   tab.saving = true
-  const snapshot = tab.state?.doc,
-    text = snapshot?.toString() ?? tab.text
   try {
+    if (!asNew && cppFormatOnSave.value && canFormatCpp(tab, true) && !resolvingConflict.value) {
+      const before = tab.state?.doc ?? tab.text
+      try {
+        if (!(await formatCpp(tab, true))) return
+      } catch (error) {
+        if ((tab.state?.doc ?? tab.text) !== before || !tabs.includes(tab) || tab.conflict || tab.missing) return
+        notify({ tone: 'warning', title: 'C/C++ 保存时格式化失败', description: '将保存当前内容。', detail: errorText(error) })
+      }
+    }
+    const snapshot = tab.state?.doc,
+      text = snapshot?.toString() ?? tab.text
     if (!tab.path || asNew) {
       const created = await api.create(text, tab.name)
       if (!created) return
@@ -1364,6 +1391,7 @@ async function syncFile(tab) {
     tab.image = data.image
     tab.imageTypeChanged = false
     tab.text = data.text ?? ''
+    tab.detectedIndentation = detectIndentation(tab.text)
     tab.pendingHistory = null
     tab.baselineText = null
     tab.state = null
@@ -1463,9 +1491,10 @@ function canUseCppAssist(tab) {
   const iar = iarProjects.value.get(owningRoot(tab.path, roots.value))
   return !iar?.targets.length || !!compilationOptions(tab.path).database
 }
-async function requestCppSymbol(method, tab, position, triggerCharacter) {
-  const assistance = method === 'completion' || method === 'signatureHelp'
-  if (!position || !(assistance ? canUseCppAssist(tab) : canLocateDefinition(tab))) return null
+async function requestCppSymbol(method, tab, position, options) {
+  const assistance = ['completion', 'signatureHelp', 'codeActions'].includes(method)
+  const available = assistance ? canUseCppAssist(tab) : canLocateDefinition(tab)
+  if (!position || !available) return null
   const { line, column } = position
   const path = tab.path
   const document = tab.state?.doc
@@ -1488,18 +1517,252 @@ async function requestCppSymbol(method, tab, position, triggerCharacter) {
     documents,
     sourceTabs.map((source) => source.path),
     compilation,
-    triggerCharacter,
+    options,
   )
   const current = compilationOptions(path)
   if (!tabs.includes(tab) || tab.path !== path || tab.state?.doc !== document ||
       tab.fileRevision !== revision || owningRoot(path, roots.value) !== project ||
       current.database !== compilation.database || current.generation !== compilation.generation ||
       openDocuments.some(({ source, path, dirty, doc }) =>
-        source.path !== path || source.dirty !== dirty || (source.state?.doc ?? source.text) !== doc,
+        !tabs.includes(source) || source.path !== path || source.dirty !== dirty || (source.state?.doc ?? source.text) !== doc,
       ))
     return
   return result
 }
+function canFormatCpp(tab, saving = false) {
+  return isCppDocument(tab) && !tab.readOnly && !tab.conflict && (!tab.saving || saving) &&
+    !treeMutation.value && !rootRemovalPending.value
+}
+
+function canEditCpp(tab) {
+  return canFormatCpp(tab) && canUseCppAssist(tab)
+}
+
+const editTabFor = (path) => tabs.find(tab => tab.path && pathKey(tab.path) === pathKey(path))
+const editDocFor = (tab, data) => tab?.state?.doc ?? Text.of((tab?.text ?? data.text).split('\n'))
+
+function cppEditContext(tab) {
+  const { path, version, fileRevision } = tab
+  const doc = tab.state?.doc ?? tab.text
+  const project = owningRoot(path, roots.value)
+  const compilation = compilationOptions(path)
+  return () => {
+    const current = compilationOptions(path)
+    if (!tabs.includes(tab) || !canEditCpp(tab) || tab.path !== path || tab.version !== version ||
+        tab.fileRevision !== fileRevision || (tab.state?.doc ?? tab.text) !== doc ||
+        owningRoot(path, roots.value) !== project ||
+        current.database !== compilation.database || current.generation !== compilation.generation)
+      throw Error('源文件或工程配置已变化，请重新执行操作。')
+  }
+}
+
+function assertEditFile(data, tab) {
+  if (data.readOnly || typeof data.text !== 'string' || tab?.readOnly)
+    throw Error(fileName(data.path) + ' 为只读文件。')
+  if (tab && (tab.version !== data.version || tab.missing || tab.conflict || tab.saving))
+    throw Error(fileName(data.path) + ' 已变化或正在保存，请重新预览。')
+}
+
+async function previewCppEdits(source, edits, symbol) {
+  if (!edits?.length) throw Error('语言服务未返回可应用的修改。')
+  const paths = edits.map(({ path }) => path)
+  const files = await api.editSnapshots(source.path, paths)
+  if (new Set(files.map(({ path }) => pathKey(path))).size !== files.length)
+    throw Error('语言服务返回了重复的文件编辑。')
+  return files.map((data, index) => {
+    const tab = editTabFor(data.path)
+    assertEditFile(data, tab)
+    const doc = editDocFor(tab, data)
+    const changes = checkedTextEdits(doc, edits[index].edits).map(change => {
+      const before = doc.sliceString(change.from, change.to)
+      if (symbol && before !== symbol)
+        throw Error(fileName(data.path) + ' 中的符号位置已变化，请重新预览。')
+      const line = doc.lineAt(change.from)
+      return { ...change, before, line: line.number, context: line.text,
+        leading: doc.sliceString(Math.max(line.from, change.from - 60), change.from),
+        trailing: doc.sliceString(change.to, Math.max(change.to, Math.min(line.to, change.to + 90))),
+      }
+    })
+    return { path: data.path, label: workspacePathLabel(data.path, roots.value), version: data.version,
+      tab, doc, changes }
+  }).filter(({ changes }) => changes.length)
+}
+
+async function applyCppEdits(source, group, files, guard) {
+  const { editDocument } = await import('./projectReplace.js')
+  const paths = files.map(({ path }) => path)
+  const validate = (snapshots) => {
+    guard()
+    for (const [index, file] of files.entries()) {
+      const data = snapshots[index]
+      const tab = editTabFor(file.path)
+      assertEditFile(data, tab)
+      if (data.version !== file.version || tab !== file.tab ||
+          !editDocFor(tab, data).eq(file.doc))
+        throw Error(fileName(file.path) + ' 在预览后已变化，请重新执行操作。')
+    }
+  }
+  validate(await api.editSnapshots(source.path, paths))
+  const opened = []
+  try {
+    for (const file of files) {
+      if (!file.tab) opened.push(await api.open(file.path))
+    }
+    validate(await api.editSnapshots(source.path, paths))
+    for (const data of opened) {
+      const file = files.find(({ path }) => pathKey(path) === pathKey(data.path))
+      if (!file || data.version !== file.version || data.readOnly)
+        throw Error(fileName(data.path) + ' 的编辑基线已变化，请重新执行操作。')
+    }
+  } catch (error) {
+    await Promise.all(opened.filter(({ path }) => !editTabFor(path)).map(({ path }) => api.closeFile(path)))
+    throw error
+  }
+  const edited = files.map(file => ({ ...file,
+    tab: file.tab ?? documentFrom(opened.find(({ path }) => pathKey(path) === pathKey(file.path))),
+  }))
+  for (const { tab, changes } of edited) {
+    if (!editorGroups.some(group => group.ids.includes(tab.id))) group.ids.push(tab.id)
+    editDocument(tab, changes, undefined, 'input.languageEdit')
+    editorChanged(tab)
+  }
+}
+
+async function renameCpp(position = pos.value) {
+  const source = active.value
+  if (!canEditCpp(source) || !canLocateDefinition(source) || !source.state) return
+  const turn = ++cppEditRequest
+  const group = focusedGroup.value
+  const guard = cppEditContext(source)
+  const prepared = await requestCppSymbol('prepareRename', source, position)
+  if (turn !== cppEditRequest || active.value !== source || prepared === undefined) return
+  if (!prepared) {
+    notify({ tone: 'info', title: '请将光标放到要重命名的符号上' })
+    return
+  }
+  guard()
+  const range = prepared.range ?? prepared
+  const doc = source.state.doc
+  const from = offsetAt(doc, range.start)
+  const to = offsetAt(doc, range.end)
+  if (from === undefined || to === undefined || from >= to) throw Error('无法定位需要重命名的符号。')
+  const originalName = doc.sliceString(from, to)
+  cppRename.value = {
+    name: originalName,
+    async preview(name) {
+      guard()
+      const iar = iarProjects.value.get(owningRoot(source.path, roots.value))
+      if (iar?.database && !iar.error && iar.index?.status !== 'complete')
+        throw Error('C/C++ 工程仍在建立索引，请在索引完成后预览。')
+      if (!/^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(name)) throw Error('请输入有效的 C/C++ 标识符。')
+      const edits = await requestCppSymbol('renameSymbol', source, position, name)
+      guard()
+      const files = await previewCppEdits(source, edits, originalName)
+      guard()
+      const count = files.reduce((total, file) => total + file.changes.length, 0)
+      if (!count) throw Error('未找到需要重命名的位置。')
+      return { name, files, count }
+    },
+    apply: ({ files }) => applyCppEdits(source, group, files, guard),
+  }
+}
+
+function currentDiagnostic(path, item) {
+  const tab = editTabFor(path)
+  const packet = diagnostics.value.get(pathKey(path))
+  return canEditCpp(tab) && tab.state && packet?.doc === tab.state.doc && packet.items.includes(item) ? tab : null
+}
+
+async function requestDiagnosticFixes(path, item) {
+  const source = currentDiagnostic(path, item)
+  if (!source) throw Error('诊断已更新，请重新选择。')
+  const group = focusedGroup.value
+  const guard = () => {
+    sourceGuard()
+    if (!currentDiagnostic(path, item)) throw Error('诊断已更新，请重新选择。')
+  }
+  const sourceGuard = cppEditContext(source)
+  const { line, column, endLine, endColumn, message, code } = item
+  const actions = await requestCppSymbol('codeActions', source, { line: line + 1, column: column + 1 }, {
+    endLine, endColumn, message, code,
+  })
+  guard()
+  return (actions ?? []).map(({ title, files }) => ({
+    title,
+    async run() {
+      guard()
+      const preview = await previewCppEdits(source, files)
+      await applyCppEdits(source, group, preview, guard)
+    },
+  }))
+}
+
+async function quickFixCpp() {
+  const source = active.value
+  if (!canEditCpp(source) || !source.state) return
+  const packet = diagnostics.value.get(pathKey(source.path))
+  const { line, column } = pos.value
+  if (line < 1 || line > source.state.doc.lines) return
+  const items = packet?.doc === source.state.doc ? packet.items : []
+  const item = items.find(item => item.line === line - 1 && item.column <= column - 1 &&
+      (item.endLine > line - 1 || item.endColumn >= column - 1)) ??
+    items.find(item => item.line === line - 1) ??
+    (column > source.state.doc.line(line).length ? items.find(item => item.line === line) : null)
+  if (!item) {
+    notify({ tone: 'info', title: '请将光标放到需要修复的诊断上' })
+    return
+  }
+  if (!problemsOpen.value) toggleProblems()
+  await nextTick()
+  problemsPanel.value?.openFix(source.path, item)
+}
+
+function indentationFor(tab) {
+  const override = tab.path ? indentOverrides.value.get(pathKey(tab.path)) : tab.indentationOverride
+  return override ?? tab.detectedIndentation ?? null
+}
+
+function setIndentation(tab, setting) {
+  if (!tabs.includes(tab)) return
+  if (!setting) tab.detectedIndentation = detectIndentation(textOf(tab))
+  if (tab.path) {
+    const key = pathKey(tab.path)
+    const next = new Map(indentOverrides.value)
+    next.delete(key)
+    if (setting) next.set(key, setting)
+    if (next.size > 256) next.delete(next.keys().next().value)
+    indentOverrides.value = next
+    localStorage.setItem('chert.fileIndentation', JSON.stringify([...next]))
+  } else tab.indentationOverride = setting
+  if (tab === activeDocument.value) nextTick(() => pane.value?.focus())
+}
+
+function openIndentation() {
+  if (!activeDocument.value || showingImage(activeDocument.value)) return
+  indentTarget.value = activeDocument.value
+  pickerMode.value = 'indentation'
+  return picker.value?.open()
+}
+
+async function formatCpp(tab = active.value, saving = false) {
+  if (!canFormatCpp(tab, saving)) return false
+  const { editDocument } = await import('./projectReplace.js')
+  if (!canFormatCpp(tab, saving)) return false
+  const { path, fileRevision } = tab
+  const snapshot = tab.state?.doc ?? tab.text
+  const indentation = indentationFor(tab)
+  const changes = await api.formatDocument(path, snapshot.toString(), indentation)
+  if (!tabs.includes(tab) || !canFormatCpp(tab, saving) || tab.path !== path ||
+      tab.fileRevision !== fileRevision || (tab.state?.doc ?? tab.text) !== snapshot ||
+      indentationFor(tab) !== indentation) return false
+  if (changes.length) {
+    editDocument(tab, changes, undefined, 'input.format')
+    if (!tab.detectedIndentation) tab.detectedIndentation = detectIndentation(textOf(tab))
+    editorChanged(tab)
+  }
+  return true
+}
+
 async function findDefinition(tab, position) {
   const result = await requestCppSymbol('definition', tab, position)
   return result && { ...result, label: workspacePathLabel(result.path, roots.value) }
@@ -1639,13 +1902,13 @@ async function definition(position = pos.value, prefetched, group = focusedGroup
   return jumpSymbolLocation(group, result)
 }
 async function prepareReplacement(request) {
-  const replace = await import('./projectReplace.js')
-  return replace.prepareReplacement(request, tabs, roots.value)
+  const { prepareReplacement } = await import('./projectReplace.js')
+  return prepareReplacement(request, tabs, roots.value)
 }
 async function applyReplacement(preview, selections) {
   if (treeMutation.value) throw Error('文件操作正在进行，请稍后重试。')
-  const replace = await import('./projectReplace.js')
-  const result = await replace.applyReplacement(preview, selections, tabs, roots.value, layout.keep)
+  const { applyReplacement } = await import('./projectReplace.js')
+  const result = await applyReplacement(preview, selections, tabs, roots.value, layout.keep)
   scheduleSession()
   return result
 }
@@ -1769,6 +2032,9 @@ const menuItems = computed(() => ({
     ['在工程中替换…', 'Ctrl+Shift+H', () => openSearch('content', true)],
     ['文件内查找', 'Ctrl+F', () => searchCurrentFile(), !active.value || showingImage(active.value)],
     ['文件内替换', 'Ctrl+H', () => searchCurrentFile(true), !active.value || active.value.readOnly || showingImage(active.value)],
+    ['重命名符号…', 'F2', renameCpp, !canEditCpp(active.value) || !canLocateDefinition(active.value)],
+    ['格式化文档', 'Ctrl+Alt+L', () => formatCpp(), !canFormatCpp(active.value)],
+    ['设置文件缩进…', '', openIndentation, !activeDocument.value || showingImage(activeDocument.value)],
     ...editorMenuRows(true),
     [
       '插入代码片段…',
@@ -1829,6 +2095,21 @@ const menuItems = computed(() => ({
   ],
 }))
 const pickerEntries = computed(() => {
+  if (pickerMode.value === 'indentation') {
+    const tab = indentTarget.value
+    if (!tab) return []
+    const selected = tab.path ? indentOverrides.value.get(pathKey(tab.path)) : tab.indentationOverride
+    return [
+      { id: 'auto', label: '自动检测', detail: tab.detectedIndentation ? indentationLabel(tab.detectedIndentation) : '',
+        category: selected ? '' : '当前设置', run: () => setIndentation(tab, null) },
+      ...[false, true].flatMap(tabs => Array.from({ length: 8 }, (_, index) => {
+        const setting = { tabs, width: index + 1 }
+        return { id: String(tabs) + setting.width, label: indentationLabel(setting),
+          category: selected?.width === setting.width && selected.tabs === tabs ? '当前设置' : '',
+          run: () => setIndentation(tab, setting) }
+      })),
+    ]
+  }
   if (pickerMode.value === 'snippets')
     return (pane.value?.listSnippets() || []).map((snippet) => ({
       ...snippet,
@@ -1977,6 +2258,14 @@ function hotkey(event) {
     if (key === 'h' && !event.shiftKey && active.value && !active.value.readOnly)
       action = () => searchCurrentFile(true)
   }
+  if (canFormatCpp(active.value) && event.target?.closest?.('.cm-content')) {
+    if (canEditCpp(active.value)) {
+      if (key === 'f2' && !mod && !event.altKey && !event.shiftKey) action = renameCpp
+      if (event.code === 'Period' && mod && !event.altKey && !event.shiftKey) action = quickFixCpp
+    }
+    if (event.code === 'KeyL' && event.ctrlKey && !event.metaKey && event.altKey && !event.shiftKey)
+      action = () => formatCpp()
+  }
   if (key === 'f1' && !mod && !event.altKey && !event.shiftKey) action = openCommands
   if (key === 'f12' && !event.altKey && active.value) {
     if (!mod && event.shiftKey && canLocateDefinition(active.value)) action = showReferences
@@ -1993,6 +2282,7 @@ watch(
   { flush: 'sync' },
 )
 watch(autoSave, (value) => localStorage.setItem('chert.autoSave', String(value)))
+watch(cppFormatOnSave, (value) => localStorage.setItem('chert.cppFormatOnSave', String(value)))
 watch(
   () => [
     autoSave.value,
@@ -2691,6 +2981,7 @@ onBeforeUnmount(() => {
           v-bind="problemCounts"
           :show-errors="showDiagnosticErrors"
           :show-warnings="showDiagnosticWarnings"
+          :request-fixes="requestDiagnosticFixes"
           @hide="toggleProblems"
           @reveal="(path, item) => safe(() => jumpSymbolLocation(focusedGroup, { path, ...item }))"
         />
@@ -2735,6 +3026,9 @@ onBeforeUnmount(() => {
       <span v-if="showingImage(activeDocument)">{{ activeDocument.image }} · 图片</span>
       <template v-else-if="activeDocument"
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
+        ><button type="button" class="indentation-status" aria-label="设置文件缩进"
+          :title="indentationFor(activeDocument) ? '设置当前文件的缩进' : '自动缩进 · 格式化时读取工程样式'"
+          @click="openIndentation">{{ indentationLabel(indentationFor(activeDocument) ?? defaultIndentation) }}</button
         ><span>{{ activeDocument.eol }}</span
         ><span>UTF-8</span><span>{{ names[activeDocument.language] }}</span>
       </template>
@@ -2827,10 +3121,11 @@ onBeforeUnmount(() => {
       </div>
     </dialog>
     <WorkbenchDialog ref="workbenchDialog" />
+    <CppRenameDialog :request="cppRename" @close="cppRename = null" @return-focus="pane?.focus()" />
     <CommandPicker
       ref="picker"
-      :title="pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
-      :search-label="pickerMode === 'snippets' ? '搜索代码片段' : '搜索命令'"
+      :title="pickerMode === 'indentation' ? '文件缩进' : pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
+      :search-label="pickerMode === 'indentation' ? '搜索缩进方式' : pickerMode === 'snippets' ? '搜索代码片段' : '搜索命令'"
       :entries="pickerEntries"
       @choose="(entry) => safe(entry.run)"
       @return-focus="pane?.focus()"
@@ -2842,6 +3137,7 @@ onBeforeUnmount(() => {
       v-model:line-numbers="showLineNumbers"
       v-model:wrap="wrapLines"
       v-model:auto-save="autoSave"
+      v-model:cpp-format-on-save="cppFormatOnSave"
       v-model:show-whitespace="showWhitespace"
       v-model:show-ruler="showRuler"
       v-model:ruler-column="rulerColumn"

@@ -1,4 +1,4 @@
-import { countColumn, EditorSelection, EditorState, Prec } from '@codemirror/state'
+import { countColumn, EditorSelection, EditorState, Facet, Prec } from '@codemirror/state'
 import { Decoration, EditorView, highlightWhitespace, keymap, ViewPlugin } from '@codemirror/view'
 import { getIndentUnit, syntaxTree } from '@codemirror/language'
 import {
@@ -239,7 +239,11 @@ function indentation(text, tabSize) {
   return whitespace.length === text.length ? null : countColumn(whitespace, tabSize)
 }
 
+export const fileIndentWidth = Facet.define({ combine: (values) => values[0] })
+
 function indentationWidth(state) {
+  const width = state.facet(fileIndentWidth)
+  if (width) return width
   const { doc, tabSize } = state
   const samples = new Uint32Array(9)
   let previous = 0

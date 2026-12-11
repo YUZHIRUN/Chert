@@ -2,6 +2,7 @@ import { Prec, StateEffect, StateField } from '@codemirror/state'
 import { EditorView, ViewPlugin, keymap, showTooltip } from '@codemirror/view'
 import { acceptCompletion, autocompletion, insertCompletionText, pickedCompletion } from '@codemirror/autocomplete'
 import { syntaxTree } from '@codemirror/language'
+import { offsetAt } from './editorTextEdits.js'
 
 const completionKinds = {
   2: 'method', 3: 'function', 4: 'function', 5: 'property', 6: 'variable',
@@ -13,13 +14,6 @@ const nonCodeNodes = new Set(['BlockComment', 'LineComment', 'String', 'RawStrin
 function positionAt(doc, offset) {
   const line = doc.lineAt(offset)
   return { line: line.number, column: offset - line.from + 1 }
-}
-
-function offsetAt(doc, position) {
-  if (!position || !Number.isInteger(position.line) || !Number.isInteger(position.character) ||
-      position.line < 0 || position.line >= doc.lines || position.character < 0) return undefined
-  const line = doc.line(position.line + 1)
-  return position.character <= line.length ? line.from + position.character : undefined
 }
 
 function editIn(doc, edit) {

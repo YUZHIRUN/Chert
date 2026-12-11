@@ -1109,7 +1109,7 @@ footer {
 }
 .problems-trigger span { display: inline-flex; align-items: center; gap: 3px; }
 .problems-trigger:hover, .problems-trigger[aria-expanded='true'] { background: var(--selected); }
-.compilation-status {
+.compilation-status, .indentation-status {
   max-width: min(260px, 32vw);
   padding: 2px 4px;
   border-radius: 4px;
@@ -1117,7 +1117,7 @@ footer {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.compilation-status:hover { background: var(--hover); color: var(--accent-text); }
+.compilation-status:hover, .indentation-status:hover { background: var(--hover); color: var(--accent-text); }
 .compilation-warning { color: #815a19; }
 [data-theme='dark'] .compilation-warning { color: #ecc37a; }
 .spacer {

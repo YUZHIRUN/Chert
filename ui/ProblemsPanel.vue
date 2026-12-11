@@ -2,8 +2,10 @@
 import { nextTick, ref } from 'vue'
 import { ChevronDown, ChevronRight, CircleAlert, TriangleAlert, X } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
+import DiagnosticFixes from './DiagnosticFixes.vue'
 
-defineProps({ groups: Array, errors: Number, warnings: Number, showErrors: Boolean, showWarnings: Boolean })
+const props = defineProps({ groups: Array, errors: Number, warnings: Number, showErrors: Boolean,
+  showWarnings: Boolean, requestFixes: Function })
 defineEmits(['hide', 'reveal'])
 const panel = ref(null)
 const collapsed = ref(new Set())
@@ -13,7 +15,20 @@ function toggle(path) {
   if (!next.delete(path)) next.add(path)
   collapsed.value = next
 }
-defineExpose({ focus: () => nextTick(() => panel.value?.focus()) })
+async function openFix(path, item) {
+  const group = props.groups.find(({ path: candidate }) => candidate === path)
+  if (!group?.canFix) return
+  if (collapsed.value.has(path)) toggle(path)
+  await nextTick()
+  const row = panel.value?.querySelectorAll('.problem-group')[props.groups.indexOf(group)]
+    ?.querySelectorAll('.problem-row')[group.items.indexOf(item)]
+  const button = row?.querySelector('.diagnostic-fixes-trigger')
+  if (!button) return
+  button.scrollIntoView({ block: 'nearest' })
+  button.focus()
+  if (button.getAttribute('aria-expanded') !== 'true') button.click()
+}
+defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
 </script>
 
 <template>
@@ -43,13 +58,15 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()) })
           <span class="problem-file-count">{{ group.items.length }}</span>
         </button>
         <ul v-if="!collapsed.has(group.path)">
-          <li v-for="(item, index) in group.items" :key="index">
+          <li v-for="(item, index) in group.items" :key="index + ':' + JSON.stringify(item)" class="problem-row">
             <button class="problem-item" :data-severity="item.severity === 1 ? 'error' : 'warning'"
               @click="$emit('reveal', group.path, item)">
               <component :is="item.severity === 1 ? CircleAlert : TriangleAlert" :size="14" aria-hidden="true" />
               <span class="problem-message">{{ item.message }}</span>
               <span class="problem-position">第 {{ item.line + 1 }} 行，{{ item.column + 1 }} 列</span>
             </button>
+            <DiagnosticFixes v-if="group.canFix" :key="group.revision" placement="row"
+              :request="() => requestFixes(group.path, item)" />
           </li>
         </ul>
       </section>
@@ -106,6 +123,8 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()) })
 .problem-path { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .problem-file-count { padding: 1px 7px; background: var(--selected); border-radius: 10px; }
 .problem-group ul { list-style: none; margin: 0 0 4px; padding: 0; }
+.problem-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.problem-row:has(.diagnostic-fixes-trigger[aria-expanded='true']) { background: var(--hover); border-radius: 5px; }
 .problem-item { align-items: start; padding: 5px 9px 5px 29px; }
 .problem-item svg { margin-top: 2px; }
 .problem-message { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }

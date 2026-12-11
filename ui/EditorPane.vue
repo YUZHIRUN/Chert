@@ -35,6 +35,7 @@ import {
   language as editorLanguage,
   bracketMatching,
   indentOnInput,
+  indentUnit,
   foldGutter,
 } from '@codemirror/language'
 import { fileSearch, openReplacePanel } from './FileFind'
@@ -43,13 +44,14 @@ import { cppAssist } from './editorCppAssist.js'
 import { javascriptDialect } from './javascriptDialect.js'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
-import { diagnosticDecorations, diagnosticMarks, showDiagnosticMarks } from './editorDiagnostics.js'
+import { diagnosticDecorations, diagnosticHover, diagnosticMarks, diagnosticsAt, showDiagnosticMarks } from './editorDiagnostics.js'
 import EditorMinimap from './EditorMinimap.vue'
 import {
   canRun,
   runEditingCommand,
   editingKeys,
   editingGuides,
+  fileIndentWidth,
   commentFallback,
   snippetsFor,
   applySnippet,
@@ -73,6 +75,8 @@ const props = defineProps({
   cppHighlighting: Boolean,
   semantic: Object,
   diagnostic: Object,
+  diagnosticFixes: Function,
+  indentation: Object,
   diagnosticOverview: Boolean,
   definitionEnabled: Boolean,
   findDefinition: Function,
@@ -143,7 +147,12 @@ let view, current, slot
 const definitionNavigation = definitionLinks({
   enabled: () => !!props.findDefinition && props.definitionEnabled && current === props.tab,
   find: (position) => props.findDefinition(current, position),
-  hover: (position) => props.hoverSymbol?.(current, position),
+  hover: (position) => {
+    const doc = view?.state.doc
+    if (!doc || diagnosticsAt(doc, props.diagnostic, doc.line(position.line).from + position.column - 1).length)
+      return null
+    return props.hoverSymbol?.(current, position)
+  },
   navigate: (position, pending) => emit('definition', position, pending),
 })
 const assist = cppAssist({
@@ -315,6 +324,11 @@ function editorDisplay() {
     props.lineNumbers ? lineNumbers() : [],
     props.wrap ? EditorView.lineWrapping : [],
     editingGuides(props.showWhitespace, props.showRuler, props.rulerColumn),
+    props.indentation ? [
+      fileIndentWidth.of(props.indentation.width),
+      EditorState.tabSize.of(props.indentation.width),
+      indentUnit.of(props.indentation.tabs ? '\t' : ' '.repeat(props.indentation.width)),
+    ] : [],
   ]
 }
 function cancelMinimapParse() {
@@ -490,6 +504,7 @@ function show(tab) {
         foldControls,
         semanticMarks,
         diagnosticMarks,
+        diagnosticHover(() => props.diagnostic, () => props.diagnosticFixes),
         definitionNavigation,
         cppAssistance.of(props.cppAssistEnabled ? assist : noAssistance),
         fileSearch,
@@ -750,6 +765,7 @@ watch(
     props.showWhitespace,
     props.showRuler,
     props.rulerColumn,
+    props.indentation,
   ],
   () => {
     if (!view) return
@@ -938,6 +954,45 @@ defineExpose({
 }
 .code-host :deep(.cm-chert-diagnostic[data-severity='error']) {
   text-decoration-color: var(--diagnostic-error);
+}
+.code-host :deep(.cm-tooltip:has(.cm-diagnostic-tooltip)) {
+  border: 1px solid var(--popup-border);
+  border-radius: 10px;
+  background: var(--popup-bg);
+  box-shadow: var(--popup-shadow);
+}
+.code-host :deep(.cm-diagnostic-tooltip) {
+  width: max-content;
+  min-width: min(248px, calc(100vw - 32px));
+  max-width: min(440px, calc(100vw - 32px));
+  max-height: min(300px, 45vh);
+  overflow: auto;
+  color: var(--text);
+  font: 12px/1.5 var(--interface-font);
+  overflow-wrap: anywhere;
+}
+.code-host :deep(.diagnostic-tooltip-entry + .diagnostic-tooltip-entry) { border-top: 1px solid var(--fine); }
+.code-host :deep(.diagnostic-tooltip-entry p[data-severity]) {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--title);
+}
+.code-host :deep(.diagnostic-tooltip-entry p[data-severity]::before) {
+  content: '';
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--diagnostic-error);
+  align-self: start;
+  margin-top: 6px;
+}
+.code-host :deep(.diagnostic-tooltip-entry p[data-severity="warning"]::before) { background: var(--diagnostic-warning); }
+.code-host :deep(.diagnostic-tooltip-actions) {
+  border-top: 1px solid var(--fine);
+  padding: 5px 7px 7px;
 }
 .diagnostic-overview {
   flex: 0 0 9px;

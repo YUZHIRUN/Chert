@@ -38,6 +38,8 @@ struct Request {
     #[serde(default, rename = "triggerCharacter")]
     trigger_character: Option<char>,
     #[serde(default)]
+    language_edit: Value,
+    #[serde(default)]
     documents: HashMap<PathBuf, String>,
     #[serde(default, rename = "diagnosticRevisions")]
     diagnostic_revisions: HashMap<PathBuf, u64>,
@@ -320,6 +322,25 @@ impl Workspace {
                 Ok(saved)
             }
             "previewReplace" | "applyReplace" => self.replace_matches(req),
+            "editSnapshots" => {
+                let source = absolute(&req.path)?;
+                if !self.opened.contains_key(&source) {
+                    return Err("请先打开源文件。".into());
+                }
+                let root = self.containing_root(&source);
+                req.files
+                    .iter()
+                    .map(|file| {
+                        let path = absolute(file)?;
+                        if path != source && (root.is_none() || self.containing_root(&path) != root)
+                        {
+                            return Err(format!("无法编辑当前工程之外的文件。{}", path.display()));
+                        }
+                        document(&path, &read_bytes(&path)?)
+                    })
+                    .collect::<Result<Vec<_>>>()
+                    .map(Value::Array)
+            }
             "close" => {
                 self.opened.remove(&req.path);
                 Ok(Value::Null)
@@ -510,10 +531,17 @@ fn main() -> io::Result<()> {
                 | "compilationStatus"
                 | "completion"
                 | "signatureHelp"
+                | "prepareRename"
+                | "renameSymbol"
+                | "codeActions"
         ) {
             let file_analysis = matches!(
                 request.method.as_str(),
-                "semanticTokens" | "compilationStatus" | "completion" | "signatureHelp"
+                "semanticTokens"
+                    | "compilationStatus"
+                    | "completion"
+                    | "signatureHelp"
+                    | "codeActions"
             );
             let root = workspace
                 .containing_root(&request.path)

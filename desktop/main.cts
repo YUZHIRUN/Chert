@@ -17,6 +17,7 @@ import { gitRequest } from './git.cjs'
 import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from './iar.cjs'
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
+import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
 app.setName('Chert')
@@ -573,6 +574,20 @@ for (const method of ['definition', 'hover', 'references', 'completion', 'signat
       triggerCharacter?: string,
     ) => state.workspace.backend.request(method, { path, line, column, documents, files, compilation, triggerCharacter }),
   )
+for (const method of ['prepareRename', 'renameSymbol', 'codeActions'])
+  handle(method, (state, path: string, line: number, column: number, documents: Record<string, string>,
+    files: string[], compilation?: CompilationOptions, language_edit?: unknown) =>
+    state.workspace.backend.request(method, { path, line, column, documents, files, compilation, language_edit }),
+  )
+handle('formatDocument', async (state, path: string, text: string, indentation: Parameters<typeof formatCppDocument>[2]) => {
+  if (!state.workspace.opened.has(path) || relative(path, await realpath(path)) !== '' ||
+      !/\.(?:c|h|cc|cpp|cxx|hpp|hh)$/i.test(path))
+    throw Error('请先打开 C/C++ 文件。')
+  return formatCppDocument(path, text, indentation)
+})
+handle('editSnapshots', (state, path: string, files: string[]) =>
+  state.workspace.backend.request('editSnapshots', { path, files }),
+)
 for (const method of ['semanticTokens', 'compilationStatus'])
   handle(
     method,
