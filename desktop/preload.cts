@@ -47,6 +47,8 @@ const methods = [
   'definition',
   'hover',
   'references',
+  'workspaceSymbols',
+  'implementation',
   'completion',
   'signatureHelp',
   'prepareRename',

@@ -236,7 +236,7 @@ impl Service {
                     .is_none_or(|client| client.compilation != request.compilation)
                 {
                     let mut client = Client::start(root.clone(), request.compilation)?;
-                    client.warm_index(request.path, request.text)?;
+                    client.warm_index(request.path)?;
                     self.indexes.insert(root.clone(), client);
                     if self
                         .editor
@@ -307,6 +307,7 @@ impl Service {
 
 struct Client {
     child: Child,
+    symbol_index_checked: bool,
     input: ChildStdin,
     messages: Receiver<Result<Value>>,
     root: PathBuf,
@@ -504,6 +505,7 @@ impl Client {
         let root_uri = uri(&root)?;
         let mut client = Self {
             child,
+            symbol_index_checked: false,
             input,
             messages,
             root,
@@ -632,7 +634,10 @@ impl Client {
         Ok(())
     }
 
-    fn warm_index(&mut self, path: PathBuf, text: String) -> Result<()> {
+    fn warm_index(&mut self, path: PathBuf) -> Result<()> {
+        // An empty overlay hides this translation unit’s own symbols from the dynamic index.
+        let bytes = read_bytes(&path)?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         self.update_document(path.clone(), text, None)?;
         // This request lets clangd load the selected database and queues the background work.
         self.call(
@@ -745,6 +750,9 @@ impl Client {
     }
 
     fn request(&mut self, mut request: Request) -> Result<Value> {
+        if request.method == "workspaceSymbols" {
+            return self.workspace_symbols(&request);
+        }
         self.synchronize(
             std::mem::take(&mut request.documents),
             &request.diagnostic_revisions,
@@ -780,9 +788,36 @@ impl Client {
         }
         match request.method.as_str() {
             "definition" => self.definition(&request),
+            "implementation" => {
+                let result = self.symbol_request("textDocument/implementation", &request)?;
+                Ok(json!(
+                    symbol_locations(&result)
+                        .into_iter()
+                        .filter(|location| location.in_workspace(&request.navigation_roots))
+                        .collect::<Vec<_>>()
+                ))
+            }
             "hover" => self.symbol_request("textDocument/hover", &request),
             "references" => self.references(&request),
-            "completion" => self.symbol_request("textDocument/completion", &request),
+            "completion" => {
+                let reply = self.symbol_request("textDocument/completion", &request)?;
+                let items = reply.as_array().or_else(|| reply["items"].as_array());
+                if request.header_completion
+                    && items.is_none_or(|entries| {
+                        !entries
+                            .iter()
+                            .any(|item| matches!(item["kind"].as_u64(), Some(17 | 19)))
+                    })
+                {
+                    // clangd may use the previous preamble immediately after inserting an include.
+                    self.call(
+                        "textDocument/documentSymbol",
+                        json!({"textDocument":{"uri":uri(&request.path)?}}),
+                    )?;
+                    return self.symbol_request("textDocument/completion", &request);
+                }
+                Ok(reply)
+            }
             "signatureHelp" => self.symbol_request("textDocument/signatureHelp", &request),
             "prepareRename" => match self.symbol_request("textDocument/prepareRename", &request) {
                 Err(error) if error.ends_with("there is no symbol at the given location") => {
@@ -855,7 +890,7 @@ impl Client {
             "textDocument/rename" => params["newName"] = request.language_edit.clone(),
             "textDocument/completion" => {
                 params["context"] = match request.trigger_character {
-                    Some(character @ ('.' | '>')) => {
+                    Some(character @ ('.' | '>' | ':' | '"' | '<' | '/')) => {
                         json!({"triggerKind":2,"triggerCharacter":character})
                     }
                     _ => json!({"triggerKind":1}),
@@ -990,6 +1025,65 @@ impl Client {
             )
         });
         Ok(json!({"locations": references, "truncated": truncated, "indexing": indexing}))
+    }
+
+    fn workspace_symbols(&mut self, request: &Request) -> Result<Value> {
+        let query = request.text.trim();
+        if query.is_empty() {
+            return Ok(json!({"rows": [], "indexing": false}));
+        }
+        if !self.symbol_index_checked {
+            if self.documents.is_empty() && self.index_status()?["status"] == "waiting" {
+                let database = self.compilation.database.clone().or_else(|| {
+                    ["compile_commands.json", "build/compile_commands.json"]
+                        .iter()
+                        .map(|name| self.root.join(name))
+                        .find(|path| path.is_file())
+                });
+                if let Some(database) = database {
+                    // With only the project open, clangd first needs a real translation unit to discover the database.
+                    let bytes = read_bytes(&database)?;
+                    let commands: Vec<Value> = serde_json::from_slice(&bytes)
+                        .map_err(|e| format!("无法读取编译数据库。{e}"))?;
+                    let base = database.parent().unwrap_or(&self.root);
+                    let source = commands
+                        .iter()
+                        .filter_map(|command| {
+                            let directory = base.join(command["directory"].as_str()?);
+                            absolute(&directory.join(command["file"].as_str()?)).ok()
+                        })
+                        .find(|file| file.starts_with(&self.root) && supports(file));
+                    if let Some(path) = source {
+                        self.warm_index(path)?;
+                    }
+                }
+            }
+            self.symbol_index_checked = true;
+        }
+        let reply = self.call("workspace/symbol", json!({"query":query}))?;
+        let mut seen = BTreeSet::new();
+        let rows: Vec<_> = reply
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let location = document_location(&item["location"])?;
+                let name = item["name"].as_str()?;
+                if !location.in_workspace(&request.navigation_roots)
+                    || !seen.insert((location.path.clone(), location.line, location.column, name))
+                {
+                    return None;
+                }
+                Some(
+                    json!({"name":name, "kind":item["kind"], "scope":item["containerName"],
+                "path":location.path, "line":location.line, "column":location.column}),
+                )
+            })
+            .collect();
+        let status = self.index_status()?;
+        Ok(
+            json!({"rows":rows, "indexing":matches!(status["status"].as_str(), Some("started" | "indexing"))}),
+        )
     }
 
     fn definition(&mut self, request: &Request) -> Result<Value> {

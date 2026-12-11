@@ -7,7 +7,7 @@ import { offsetAt } from './editorTextEdits.js'
 const completionKinds = {
   2: 'method', 3: 'function', 4: 'function', 5: 'property', 6: 'variable',
   7: 'class', 8: 'interface', 9: 'namespace', 10: 'property', 13: 'enum',
-  14: 'keyword', 20: 'constant', 21: 'constant', 22: 'type', 25: 'type',
+  17: 'file', 19: 'folder', 14: 'keyword', 20: 'constant', 21: 'constant', 22: 'type', 25: 'type',
 }
 const nonCodeNodes = new Set(['BlockComment', 'LineComment', 'String', 'RawString', 'CharLiteral', 'Number'])
 
@@ -24,25 +24,29 @@ function editIn(doc, edit) {
   return { from, to, insert: edit.newText }
 }
 
-function completionOption(item, doc) {
+function completionOption(item, doc, headerDelimiter) {
   if (typeof item.label !== 'string') return null
-  const display = item.label.trim()
+  const rawLabel = item.label.trim()
+  const display = headerDelimiter && rawLabel.endsWith(headerDelimiter) ? rawLabel.slice(0, -1) : rawLabel
   const label = item.filterText || display
   const primary = item.textEdit && editIn(doc, item.textEdit)
   const additional = item.additionalTextEdits?.map(edit => editIn(doc, edit)) ?? []
   if (!display || (item.textEdit && !primary) || additional.some(edit => !edit)) return null
   const documentation = typeof item.documentation === 'string' ? item.documentation : item.documentation?.value
+  const directory = headerDelimiter && (item.textEdit?.newText ?? item.insertText ?? label).endsWith('/')
   return {
     label,
     displayLabel: display === label ? undefined : display,
-    detail: item.detail,
+    detail: item.detail || (headerDelimiter ? (directory ? '目录' : '头文件') : undefined),
     sortText: item.sortText,
-    type: completionKinds[item.kind] ?? 'text',
+    type: directory ? 'folder' : completionKinds[item.kind] ?? 'text',
     info: documentation?.trim() || undefined,
     apply(view, completion, from, to) {
       const state = view.state
       if (state.doc !== doc) return
-      const change = primary ?? { from, to, insert: item.insertText ?? label }
+      const change = primary ? { ...primary } : { from, to, insert: item.insertText ?? label }
+      if (headerDelimiter && change.insert.endsWith(headerDelimiter) &&
+          state.sliceDoc(change.to, change.to + 1) === headerDelimiter) change.to++
       const annotations = pickedCompletion.of(completion)
       if (!additional.length) {
         view.dispatch({ ...insertCompletionText(state, change.insert, change.from, change.to), annotations })
@@ -120,22 +124,27 @@ export function cppAssist({ enabled, complete, signature, report }) {
     if (!enabled() || context.state.readOnly) return null
     const { state, pos } = context
     const word = context.matchBefore(/[\p{ID_Continue}]+/u)
-    const from = word?.from ?? pos
-    const line = state.doc.lineAt(from)
+    const line = state.doc.lineAt(pos)
+    const prefix = state.sliceDoc(line.from, pos)
+    const header = /^\s*#\s*(?:include|include_next)\s*(?:"([^"]*)|<([^>]*))$/.exec(prefix)
+    const headerPath = header?.[1] ?? header?.[2]
+    const from = header ? pos - headerPath.split('/').at(-1).length : word?.from ?? pos
     const before = state.sliceDoc(Math.max(line.from, from - 2), from)
-    const member = before.endsWith('.') || before.endsWith('->')
-    if (!context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
+    const member = before.endsWith('.') || before.endsWith('->') || before.endsWith('::')
+    if (!header && !context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
       return null
-    for (let node = syntaxTree(state).resolveInner(pos, -1); node; node = node.parent)
+    const syntaxPosition = header ? line.from + prefix.indexOf('#') + 1 : pos
+    for (let node = syntaxTree(state).resolveInner(syntaxPosition, -1); node; node = node.parent)
       if (nonCodeNodes.has(node.name)) return null
-    const trigger = !context.explicit && from === pos && member ? before.at(-1) : undefined
+    const trigger = !context.explicit && from === pos && (member || header) ? prefix.at(-1) : undefined
     let cancelled = false
     context.addEventListener('abort', () => { cancelled = true }, { onDocChange: true })
     try {
-      const packet = await complete(positionAt(state.doc, pos), trigger)
+      const packet = await complete(positionAt(state.doc, pos), trigger, !!header)
       if (cancelled || !packet) return null
       const entries = Array.isArray(packet) ? packet : packet.items
-      const options = entries.map(item => completionOption(item, state.doc)).filter(Boolean)
+      const candidates = header ? entries.filter(item => item.kind === 17 || item.kind === 19) : entries
+      const options = candidates.map(item => completionOption(item, state.doc, header ? (header[1] == null ? '>' : '"') : null)).filter(Boolean)
       return options.length ? { from, options } : null
     } catch (error) {
       if (!cancelled) {
@@ -202,6 +211,7 @@ export function cppAssist({ enabled, complete, signature, report }) {
     autocompletion({
       override: [source],
       activateOnTypingDelay: 110,
+      activateOnCompletion: option => option.type === 'folder',
       maxRenderedOptions: 10,
       tooltipClass: () => 'cm-chert-completion',
     }),

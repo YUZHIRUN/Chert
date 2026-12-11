@@ -560,7 +560,11 @@ for (const method of ['indexCompilation', 'indexProgress', 'stopIndexing']) {
     return state.workspace.backend.request(method, { target: root, path, compilation })
   })
 }
-for (const method of ['definition', 'hover', 'references', 'completion', 'signatureHelp'])
+handle('workspaceSymbols', (state, root: string, query: string, compilation?: CompilationOptions) => {
+  if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
+  return state.workspace.backend.request('workspaceSymbols', { target: root, path: root, text: query, compilation })
+})
+for (const method of ['definition', 'implementation', 'hover', 'references', 'completion', 'signatureHelp'])
   handle(
     method,
     (
@@ -572,7 +576,8 @@ for (const method of ['definition', 'hover', 'references', 'completion', 'signat
       files: string[],
       compilation?: CompilationOptions,
       triggerCharacter?: string,
-    ) => state.workspace.backend.request(method, { path, line, column, documents, files, compilation, triggerCharacter }),
+      headerCompletion?: boolean,
+    ) => state.workspace.backend.request(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion }),
   )
 for (const method of ['prepareRename', 'renameSymbol', 'codeActions'])
   handle(method, (state, path: string, line: number, column: number, documents: Record<string, string>,

@@ -37,6 +37,8 @@ struct Request {
     column: usize,
     #[serde(default, rename = "triggerCharacter")]
     trigger_character: Option<char>,
+    #[serde(default, rename = "headerCompletion")]
+    header_completion: bool,
     #[serde(default)]
     language_edit: Value,
     #[serde(default)]
@@ -501,12 +503,15 @@ fn main() -> io::Result<()> {
             }
         } else if matches!(
             request.method.as_str(),
-            "indexCompilation" | "indexProgress" | "stopIndexing"
+            "indexCompilation" | "indexProgress" | "stopIndexing" | "workspaceSymbols"
         ) {
             let root = request.target.clone();
             let setup = (|| {
                 if !workspace.roots.contains(&root) || !request.path.starts_with(&root) {
                     return Err("请先打开对应工程。".into());
+                }
+                if request.method == "workspaceSymbols" {
+                    request.navigation_roots = vec![root.clone()];
                 }
                 if request.method == "indexCompilation" {
                     request.path = absolute(&request.path)?;
@@ -525,6 +530,7 @@ fn main() -> io::Result<()> {
         } else if matches!(
             request.method.as_str(),
             "definition"
+                | "implementation"
                 | "hover"
                 | "references"
                 | "semanticTokens"

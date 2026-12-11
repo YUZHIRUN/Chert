@@ -858,6 +858,7 @@ const codeMenuRows = computed(() => {
     })()
     items.push(
       { label: '跳转到定义', shortcut: 'F12', disabled: !canLocateDefinition(blameTab), action: () => definition(symbolPosition, undefined, group, blameTab) },
+      { label: '跳转到实现', shortcut: 'Alt+F12', disabled: !canLocateDefinition(blameTab), action: () => implementation(symbolPosition, group, blameTab) },
       { label: '查找引用…', shortcut: 'Shift+F12', disabled: !canLocateDefinition(blameTab), action: () => showReferences(symbolPosition, group, blameTab) },
     )
     if (!readOnly && canFormatCpp(blameTab)) items.push(
@@ -1491,7 +1492,7 @@ function canUseCppAssist(tab) {
   const iar = iarProjects.value.get(owningRoot(tab.path, roots.value))
   return !iar?.targets.length || !!compilationOptions(tab.path).database
 }
-async function requestCppSymbol(method, tab, position, options) {
+async function requestCppSymbol(method, tab, position, options, headerCompletion) {
   const assistance = ['completion', 'signatureHelp', 'codeActions'].includes(method)
   const available = assistance ? canUseCppAssist(tab) : canLocateDefinition(tab)
   if (!position || !available) return null
@@ -1518,6 +1519,7 @@ async function requestCppSymbol(method, tab, position, options) {
     sourceTabs.map((source) => source.path),
     compilation,
     options,
+    headerCompletion,
   )
   const current = compilationOptions(path)
   if (!tabs.includes(tab) || tab.path !== path || tab.state?.doc !== document ||
@@ -1768,8 +1770,21 @@ async function findDefinition(tab, position) {
   return result && { ...result, label: workspacePathLabel(result.path, roots.value) }
 }
 const hoverCppSymbol = (tab, position) => requestCppSymbol('hover', tab, position)
-const completeCpp = (tab, position, trigger) => requestCppSymbol('completion', tab, position, trigger)
+const completeCpp = (tab, position, trigger, header) => requestCppSymbol('completion', tab, position, trigger, header)
 const signatureCpp = (tab, position) => requestCppSymbol('signatureHelp', tab, position)
+async function implementation(position = pos.value, group = focusedGroup.value, tab = active.value) {
+  if (!canLocateDefinition(tab)) return
+  const origin = codePosition(group)
+  const turn = ++definitionRequest
+  const locations = await requestCppSymbol('implementation', tab, position)
+  if (!locations || turn !== definitionRequest || focusedGroup.value !== group ||
+      byId(group.activeId) !== tab || !sameCodePosition(origin, codePosition(group))) return
+  if (locations.length === 1) return jumpSymbolLocation(group, locations[0], origin)
+  if (locations.length) return navigation.get(group.id)?.showDefinitions(locations, origin, 'implementations')
+  const index = iarProjects.value.get(owningRoot(tab.path, roots.value))?.index
+  notify({ tone: 'info', title: '当前工程中没有找到实现', description:
+    index && index.status !== 'complete' ? '工程仍在后台索引。' : undefined })
+}
 function showReferences(position = pos.value, group = focusedGroup.value, tab = active.value) {
   if (!canLocateDefinition(tab)) return
   return navigation.get(group.id)?.showReferences(() => requestCppSymbol('references', tab, position), codePosition(group))
@@ -1997,6 +2012,34 @@ async function openPicker(mode = 'commands') {
   await nextTick()
   return picker.value.open()
 }
+const symbolProject = computed(() => owningRoot(active.value?.path, roots.value) ?? root.value)
+const symbolSearchRevision = computed(() => {
+  const project = symbolProject.value
+  const options = compilationOptions(project)
+  return JSON.stringify([project, options, iarProjects.value.get(project)?.index?.status])
+})
+const symbolKinds = { 2: '模块', 3: '命名空间', 5: '类', 6: '方法', 7: '属性', 8: '字段',
+  9: '构造函数', 10: '枚举', 11: '接口', 12: '函数', 13: '变量', 14: '常量', 22: '枚举成员',
+  23: '结构体', 25: '运算符', 26: '类型参数' }
+async function searchSymbols(query) {
+  const project = symbolProject.value
+  if (!project) return { entries: [] }
+  const options = compilationOptions(project)
+  const iar = iarProjects.value.get(project)
+  if (iar?.targets?.length && !options.database) throw Error('请先选择 IAR 构建配置。')
+  const group = focusedGroup.value
+  const origin = codePosition(group)
+  const { rows, indexing } = await api.workspaceSymbols(project, query, options)
+  const entries = rows.map(row => ({
+    id: JSON.stringify([row.path, row.line, row.column, row.name]),
+    label: [row.scope, row.name].filter(Boolean).join('::'),
+    detail: workspacePathLabel(row.path, roots.value) + ' · ' + (row.line + 1),
+    category: symbolKinds[row.kind] ?? '符号',
+    run: () => roots.value.includes(project) && jumpSymbolLocation(group, row, origin),
+  }))
+  return { entries, indexing }
+}
+const openSymbols = () => openPicker('symbols')
 const openCommands = () => openPicker('commands')
 const openSnippets = () => openPicker('snippets')
 const openOutline = () => {
@@ -2088,9 +2131,11 @@ const menuItems = computed(() => ({
   转到: [
     ['返回上一个代码位置', 'Alt+←', () => queueCodeHistory(-1), !codeBack.value.length],
     ['前进到下一个代码位置', 'Alt+→', () => queueCodeHistory(1), !codeForward.value.length],
+    ['工程符号搜索…', 'Ctrl+T', openSymbols, !root.value],
     ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value || showingImage(active.value)],
     ['跳转到行…', 'Ctrl+G', showLineBar, !active.value || showingImage(active.value)],
     ['跳转到定义', 'F12', definition, !active.value || !root.value || showingImage(active.value)],
+    ['跳转到实现', 'Alt+F12', implementation, !canLocateDefinition(active.value)],
     ['查找引用…', 'Shift+F12', showReferences, !canLocateDefinition(active.value)],
   ],
 }))
@@ -2243,6 +2288,7 @@ function hotkey(event) {
   if (fragmentRequest.current && !['n', 'o', ',', 'p', 'f', 'h', 'f1'].includes(key)) return
   let action
   if (mod && !event.altKey) {
+    if (key === 't' && !event.shiftKey && root.value) action = openSymbols
     if (key === 'tab') action = () => openSwitcher(event.shiftKey ? -1 : 1)
     if (key === '\\' && active.value) action = splitEditor
     if (key === 'n') action = event.shiftKey ? () => api.newWindow() : newFile
@@ -2267,6 +2313,7 @@ function hotkey(event) {
       action = () => formatCpp()
   }
   if (key === 'f1' && !mod && !event.altKey && !event.shiftKey) action = openCommands
+  if (key === 'f12' && event.altKey && !mod && !event.shiftKey && canLocateDefinition(active.value)) action = implementation
   if (key === 'f12' && !event.altKey && active.value) {
     if (!mod && event.shiftKey && canLocateDefinition(active.value)) action = showReferences
     else if (!event.shiftKey) action = mod ? openOutline : definition
@@ -3124,8 +3171,10 @@ onBeforeUnmount(() => {
     <CppRenameDialog :request="cppRename" @close="cppRename = null" @return-focus="pane?.focus()" />
     <CommandPicker
       ref="picker"
-      :title="pickerMode === 'indentation' ? '文件缩进' : pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
-      :search-label="pickerMode === 'indentation' ? '搜索缩进方式' : pickerMode === 'snippets' ? '搜索代码片段' : '搜索命令'"
+      :title="pickerMode === 'symbols' ? '工程符号搜索' : pickerMode === 'indentation' ? '文件缩进' : pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
+      :load-entries="pickerMode === 'symbols' ? searchSymbols : undefined"
+      :search-revision="pickerMode === 'symbols' ? symbolSearchRevision : undefined"
+      :search-label="pickerMode === 'symbols' ? '搜索工程符号' : pickerMode === 'indentation' ? '搜索缩进方式' : pickerMode === 'snippets' ? '搜索代码片段' : '搜索命令'"
       :entries="pickerEntries"
       @choose="(entry) => safe(entry.run)"
       @return-focus="pane?.focus()"

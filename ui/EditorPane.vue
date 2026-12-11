@@ -27,6 +27,7 @@ import {
   undo,
   redo,
 } from '@codemirror/commands'
+import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { searchKeymap, openSearchPanel } from '@codemirror/search'
 import {
   syntaxHighlighting,
@@ -157,7 +158,7 @@ const definitionNavigation = definitionLinks({
 })
 const assist = cppAssist({
   enabled: () => props.cppAssistEnabled && !!props.completeCpp && !!props.signatureCpp && current === props.tab,
-  complete: (position, trigger) => props.completeCpp(current, position, trigger),
+  complete: (position, trigger, header) => props.completeCpp(current, position, trigger, header),
   signature: position => props.signatureCpp(current, position),
   report: message => emit('error', message),
 })
@@ -519,6 +520,8 @@ function show(tab) {
         highlightSpecialChars(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
+        ...(!tab.readOnly && tab.language && !['markdown', 'text'].includes(tab.language)
+          ? [closeBrackets(), keymap.of(closeBracketsKeymap)] : []),
         bracketMatching(),
         indentOnInput(),
         language.of([]),

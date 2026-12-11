@@ -1,17 +1,43 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { Search, X } from '@lucide/vue'
 
 const props = defineProps({
   entries: { type: Array, required: true },
   title: { type: String, required: true },
   searchLabel: { type: String, required: true },
+  loadEntries: Function,
+  searchRevision: String,
 })
 const emit = defineEmits(['choose', 'return-focus'])
 const dialog = ref(null)
 const field = ref(null)
 const query = ref('')
 const current = ref('')
+const opened = ref(false)
+const remoteEntries = shallowRef([])
+const searchStatus = ref('')
+watch([opened, query, () => props.loadEntries, () => props.searchRevision], ([isOpen, value, load], _, cleanup) => {
+  remoteEntries.value = []
+  if (!isOpen || !load) return
+  const term = value.trim()
+  searchStatus.value = term ? '正在查找…' : '输入函数、类型或变量名'
+  if (!term) return
+  let current = true
+  let timer = setTimeout(refresh, 150)
+  async function refresh() {
+    try {
+      const { entries, indexing } = await load(term)
+      if (!current) return
+      remoteEntries.value = entries
+      searchStatus.value = indexing ? '工程正在索引…' : '没有匹配的工程符号'
+      if (indexing) timer = setTimeout(refresh, 850)
+    } catch (error) {
+      if (current) searchStatus.value = error.message || String(error)
+    }
+  }
+  cleanup(() => { current = false; clearTimeout(timer) })
+}, { flush: 'sync' })
 let opener
 
 function normalize(text) {
@@ -29,6 +55,7 @@ function normalize(text) {
     .replace(/[\s+…]/g, '')
 }
 const results = computed(() => {
+  if (props.loadEntries) return remoteEntries.value
   const term = normalize(query.value.trim())
   if (!term) return props.entries
   return props.entries
@@ -59,7 +86,8 @@ const enabled = computed(() => results.value.filter((entry) => !entry.disabled))
 const optionId = (index) => 'chert-command-option-' + index
 const activeIndex = computed(() => results.value.findIndex((entry) => entry.id === current.value))
 watch([results, query], () => {
-  current.value = enabled.value[0]?.id || ''
+  if (!props.loadEntries || !enabled.value.some(entry => entry.id === current.value))
+    current.value = enabled.value[0]?.id || ''
   if (dialog.value?.open) scrollToChoice()
 })
 async function scrollToChoice() {
@@ -68,6 +96,7 @@ async function scrollToChoice() {
 }
 async function open() {
   if (!dialog.value.open) opener = document.activeElement
+  opened.value = true
   query.value = ''
   current.value = enabled.value[0]?.id || ''
   if (!dialog.value.open) dialog.value.showModal()
@@ -77,6 +106,7 @@ async function open() {
   scrollToChoice()
 }
 function close() {
+  opened.value = false
   dialog.value.close()
   if (opener?.isConnected && opener !== document.body) opener.focus()
   else emit('return-focus')
@@ -161,7 +191,7 @@ defineExpose({ open })
             <kbd v-if="entry.shortcut">{{ entry.shortcut }}</kbd>
           </button>
         </div>
-        <p v-if="!results.length" class="command-empty" role="status">没有匹配项</p>
+        <p v-if="!results.length" class="command-empty" role="status">{{ loadEntries ? searchStatus : '没有匹配项' }}</p>
       </div>
     </dialog>
   </Teleport>

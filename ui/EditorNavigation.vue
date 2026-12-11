@@ -86,6 +86,7 @@ const captions = {
   outline: ['当前文件大纲', '筛选文件符号', '文件符号'],
   directory: ['浏览目录', '筛选目录内容', '目录内容'],
   references: ['查找引用', '筛选文件或代码', '引用位置'],
+  implementations: ['跳转到实现', '筛选实现位置', '实现位置'],
   definitions: ['跳转到定义', '筛选定义位置', '定义位置'],
 }
 const caption = computed(() => captions[mode.value]?.[0] ?? '')
@@ -94,7 +95,7 @@ const listCaption = computed(() => captions[mode.value]?.[2] ?? '')
 const referenceLimit = ref(false)
 const referenceIndexing = ref(false)
 const referenceFileCount = computed(() => new Set(visible.value.map((item) => item.path)).size)
-const symbolLocations = computed(() => mode.value === 'references' || mode.value === 'definitions')
+const symbolLocations = computed(() => ['references', 'definitions', 'implementations'].includes(mode.value))
 const listId = useId()
 watch(
   filter,
@@ -190,8 +191,8 @@ async function showReferences(find, origin) {
   referenceIndexing.value = false
   await refreshReferences()
 }
-async function showDefinitions(locations, origin) {
-  if (!(await open('definitions', fileButton.value))) return
+async function showDefinitions(locations, origin, kind = 'definitions') {
+  if (!(await open(kind, fileButton.value))) return
   locationOrigin = origin
   entries.value = locations.map(symbolEntry)
   busy.value = false
@@ -496,7 +497,7 @@ defineExpose({ showOutline, showReferences, showDefinitions, dismissLocations })
               />
               <span class="navigation-name">{{ item.name }}</span>
               <small v-if="mode === 'outline'">{{ item.kind }} · {{ item.line + 1 }}</small>
-              <small v-else-if="mode === 'definitions'">第 {{ item.line + 1 }} 行 · 第 {{ item.column + 1 }} 列</small>
+              <small v-else-if="symbolLocations">第 {{ item.line + 1 }} 行 · 第 {{ item.column + 1 }} 列</small>
               <ChevronRight v-else-if="item.directory" :size="12" />
             </template>
           </button>
