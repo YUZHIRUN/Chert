@@ -47,6 +47,10 @@ struct Request {
     diagnostic_revisions: HashMap<PathBuf, u64>,
     #[serde(default)]
     details: bool,
+    #[serde(default)]
+    progress: bool,
+    #[serde(default, rename = "fileListGeneration")]
+    file_list_generation: Option<u64>,
     #[serde(default, rename = "caseSensitive")]
     case_sensitive: bool,
     #[serde(default, rename = "wholeWord")]
@@ -425,9 +429,15 @@ fn main() -> io::Result<()> {
                 id: u64,
                 value: T,
             }
+            let mut file_names = None;
             while let Ok((roots, request)) = search_receive.recv() {
                 let id = request.id;
-                let result = match search::find(roots, &request, &generation) {
+                let result = match search::find_with_file_list(
+                    roots,
+                    &request,
+                    &generation,
+                    &mut file_names,
+                ) {
                     Ok(value) => write_message(&Response { id, value }),
                     Err(error) => reply(id, Err(error)),
                 };

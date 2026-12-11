@@ -10,6 +10,8 @@ export const coreExecutable = join(
   'debug',
   process.platform === 'win32' ? 'chert-core.exe' : 'chert-core',
 )
+type SearchBatch = { matches: unknown[] } | { paths: string[]; truncated: boolean }
+
 function launch(onDiagnostics: (packet: unknown) => void) {
   const env = { ...process.env }
   const localClangd = join(
@@ -28,7 +30,7 @@ function launch(onDiagnostics: (packet: unknown) => void) {
     {
       resolve: (result: unknown) => void
       reject: (error: Error) => void
-      onSearchBatch?: (matches: unknown[]) => void
+      onSearchBatch?: (batch: SearchBatch) => void
     }
   >()
   const rejectAll = (error: Error) => {
@@ -51,8 +53,10 @@ function launch(onDiagnostics: (packet: unknown) => void) {
       const request = pending.get(response.id)
       if (!request) return
       if (response.event === 'searchBatch') {
-        if (!Array.isArray(response.matches)) throw new Error('搜索结果批次无效。')
-        request.onSearchBatch?.(response.matches)
+        if (Array.isArray(response.matches)) request.onSearchBatch?.({ matches: response.matches })
+        else if (Array.isArray(response.paths) && typeof response.truncated === 'boolean')
+          request.onSearchBatch?.({ paths: response.paths, truncated: response.truncated })
+        else throw new Error('搜索结果批次无效。')
         return
       }
       pending.delete(response.id)
@@ -74,7 +78,7 @@ export class Backend {
   request(
     method: string,
     data: Record<string, unknown> = {},
-    onSearchBatch?: (matches: unknown[]) => void,
+    onSearchBatch?: (batch: SearchBatch) => void,
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('窗口已关闭。'))
     if (!this.current) this.current = launch(this.onDiagnostics)

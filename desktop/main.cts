@@ -379,19 +379,24 @@ handle(
         wholeWord: filters.wholeWord,
         regex: filters.regex,
       },
-      (matches) => {
+      (batch) => {
         if (token !== undefined && !state.win.isDestroyed())
-          state.win.webContents.send('chert:searchBatch', { token, matches })
+          state.win.webContents.send('chert:searchBatch', { token, ...batch })
       },
     ),
 )
-handle('findFile', (state, text: string, details = false, filters: SearchFilters = {}) =>
+handle('findFile', (state, text: string, details = false, filters: SearchFilters = {}, token?: number, refresh = false) =>
   state.workspace.backend.request('findFile', {
     text,
     details,
+    progress: token !== undefined,
+    fileListGeneration: state.workspace.fileListGeneration(refresh),
     include: filters.include,
     exclude: filters.exclude,
     respectIgnoreFiles: filters.respectIgnoreFiles,
+  }, (batch) => {
+    if (token !== undefined && !state.win.isDestroyed())
+      state.win.webContents.send('chert:searchBatch', { token, ...batch })
   }),
 )
 handle('list', (state, path: string) => state.workspace.backend.request('list', { path }))

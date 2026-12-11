@@ -197,7 +197,7 @@ const tree = computed(() => searchResultTree(fileList.value, props.roots))
 const directories = ref(new Map())
 const directoryDefault = ref(true)
 const directoryOpen = (node) => directories.value.get(node.key) ?? directoryDefault.value
-const treeLeaves = computed(() => visibleSearchLeaves(tree.value, directoryOpen))
+const treeLeaves = computed(() => visibleSearchLeaves(tree.value, directoryOpen, mode.value === 'content'))
 const pageCount = computed(() =>
   Math.ceil((treeMode.value ? treeLeaves.value.length : fileList.value.length) / filesPerPage),
 )
@@ -319,7 +319,7 @@ function stop() {
   cancel()
   phase.value = 'stopped'
 }
-function start() {
+function start(refresh = false) {
   cancelPreparation()
   cancel()
   const current = ++nextSearchToken
@@ -352,7 +352,7 @@ function start() {
     try {
       requestInFlight = true
       if (mode.value === 'file') {
-        const result = await api.findFile(value, true, filters)
+        const result = await api.findFile(value, true, filters, current, refresh)
         if (token !== current) return
         paths.value = Array.isArray(result) ? result : result.paths
         limited.value = !Array.isArray(result) && result.truncated
@@ -404,7 +404,11 @@ function activate(hit) {
 }
 onMounted(() => {
   releaseBatches = api.onSearchBatch((batch) => {
-    if (token === batch.token && requestInFlight && phase.value === 'searching') {
+    if (token !== batch.token || !requestInFlight || phase.value !== 'searching') return
+    if (mode.value === 'file' && batch.paths) {
+      paths.value = batch.paths
+      limited.value = batch.truncated
+    } else if (mode.value === 'content' && batch.matches) {
       collect(batch.matches)
     }
   })
@@ -427,7 +431,7 @@ watch(
   },
   { immediate: true },
 )
-watch(() => (mode.value === 'content' ? props.documents : null), start)
+watch(() => (mode.value === 'content' ? props.documents : null), () => start())
 watch(replacement, invalidateReplacement)
 onBeforeUnmount(() => {
   invalidateReplacement()
@@ -460,7 +464,7 @@ defineExpose({ focus, openReplace, activate, start })
         title="重新搜索"
         aria-label="重新搜索"
         :disabled="!query || !roots.length"
-        @click="start"
+        @click="start(true)"
       >
         <RefreshCw :size="14" />
       </button>

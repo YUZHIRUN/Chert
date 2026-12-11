@@ -17,6 +17,7 @@ export class WindowWorkspace {
   private readonly changed = new Set<string>()
   private timer?: NodeJS.Timeout
   private structure = false
+  private fileListRevision = 0
   private readonly gitChanged = new Set<string>()
 
   constructor(private win: BrowserWindow) {
@@ -70,7 +71,15 @@ export class WindowWorkspace {
     return result
   }
 
+  fileListGeneration(refresh: boolean) {
+    if (refresh) this.fileListRevision++
+    if (this.roots.every(root => [...this.folderWatches.keys()].some(folder => within(folder, root))))
+      return this.fileListRevision
+    return undefined
+  }
+
   private change(path: string, structure: boolean, git = false) {
+    if (structure) this.fileListRevision++
     if (git) this.gitChanged.add(path)
     else this.changed.add(path)
     this.structure ||= structure
@@ -91,6 +100,7 @@ export class WindowWorkspace {
   }
 
   private updateWatches() {
+    this.fileListRevision++
     const wanted = this.roots.filter(
       (root) => !this.roots.some((other) => other !== root && within(other, root)),
     )
@@ -126,6 +136,7 @@ export class WindowWorkspace {
           if (this.folderWatches.get(folder) !== watcher) return
           watcher.close()
           this.folderWatches.delete(folder)
+          this.fileListRevision++
           report(error)
           for (const path of this.opened) this.updateFileWatch(path)
         })

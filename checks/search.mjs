@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, rename, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
@@ -392,10 +392,22 @@ try {
     await writeFile(join(named, '标定_' + String(n).padStart(3, '0') + '.csv'), '')
   await page.getByRole('button', { name: '文件名', exact: true }).click()
   const filename = page.getByLabel('搜索文件名')
+  await page.evaluate(() => {
+    window.filenameBatches = []
+    window.releaseFilenameBatches = window.chert.onSearchBatch((batch) => {
+      if (batch.paths) window.filenameBatches.push(batch.paths)
+    })
+  })
   await filename.fill('标定_')
   const exactlyAtLimit = await complete()
   assert.match(exactlyAtLimit, /100 个文件/)
   assert.doesNotMatch(exactlyAtLimit, /前 100/)
+  const fileBatches = await page.evaluate(() => {
+    window.releaseFilenameBatches()
+    return window.filenameBatches
+  })
+  assert.ok(fileBatches.some(batch => batch.length > 0 && batch.length < 100))
+  assert.ok(fileBatches.flat().every(path => /标定_\d{3}\.csv$/.test(path)))
   await writeFile(join(named, '标定_100.csv'), '')
   await page.getByRole('button', { name: '重新搜索' }).click()
   assert.match(await complete(), /前 100 个文件/)
@@ -408,6 +420,52 @@ try {
       .then((text) => text.split('\n')[0]),
     '标定_000.csv',
   )
+  const earlierFolder = join(project, 'aaa-obsolete')
+  const laterFolder = join(project, 'zzz-current')
+  await mkdir(earlierFolder)
+  await mkdir(laterFolder)
+  await Promise.all([
+    writeFile(join(laterFolder, 'abc.c'), ''),
+    writeFile(join(laterFolder, 'abc_main.c'), ''),
+    writeFile(join(earlierFolder, 'efghiabc.c'), ''),
+    ...Array.from({ length: 101 }, (_, number) =>
+      writeFile(join(earlierFolder, 'generated_' + number + '_abc.c'), ''),
+    ),
+  ])
+  const choices = page.locator('.filename-list button.result')
+  await filename.fill('ABC')
+  assert.match(await complete(), /前 100 个文件/)
+  assert.deepEqual(
+    (await choices.evaluateAll(nodes => nodes.slice(0, 3).map(node =>
+      node.title.split(/[\\/]/).at(-1),
+    ))),
+    ['abc.c', 'abc_main.c', 'efghiabc.c'],
+  )
+  await page.getByRole('button', { name: '切换到目录树视图' }).click()
+  assert.match(await choices.first().getAttribute('title'), /abc\.c$/)
+  await page.getByRole('button', { name: '切换到文件列表视图' }).click()
+  await filename.fill('abc.c')
+  assert.match(await complete(), /前 100 个文件/)
+  assert.equal(await choices.first().getAttribute('title'), join(laterFolder, 'abc.c'))
+  await choices.first().click()
+  await page.locator('.tab-current').getByTitle(join(laterFolder, 'abc.c'), { exact: true }).waitFor()
+  await page.evaluate(() => {
+    window.rankedFileChange = false
+    const unsubscribe = window.chert.onFileChanges(({ paths }) => {
+      if (paths.some(path => path.endsWith('abc_renamed.c'))) {
+        window.rankedFileChange = true
+        unsubscribe()
+      }
+    })
+  })
+  await rename(join(laterFolder, 'abc_main.c'), join(laterFolder, 'abc_renamed.c'))
+  await page.waitForFunction(() => window.rankedFileChange)
+  await filename.fill('abc_renamed.c')
+  assert.match(await complete(), /1 个文件/)
+  assert.equal(await choices.first().getAttribute('title'), join(laterFolder, 'abc_renamed.c'))
+  await filename.fill('abc_main.c')
+  assert.match(await complete(), /未找到匹配文件/)
+  console.log('文件名排序、截断优先级和重命名后的文件列表刷新通过')
   await checkPathControls(page, field, complete)
   await checkMatchOptions(page, field, complete, expand, editor)
   assert.deepEqual(errors, [])

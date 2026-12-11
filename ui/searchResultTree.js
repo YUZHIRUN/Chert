@@ -53,15 +53,13 @@ export function searchResultTree(paths, roots) {
 
 // A collapsed directory occupies a page slot in place of its descendants.
 // Paging the leaves lets us recover clickable ancestor headings even halfway through a large folder.
-export function visibleSearchLeaves(root, isOpen) {
+export function visibleSearchLeaves(root, isOpen, foldersFirst = true) {
   const leaves = []
   const stack = []
   function pushChildren(parent) {
-    const folders = []
-    const files = []
-    for (const item of parent.children.values()) (item.directory ? folders : files).push(item)
-    for (let index = files.length - 1; index >= 0; index--) stack.push(files[index])
-    for (let index = folders.length - 1; index >= 0; index--) stack.push(folders[index])
+    const children = [...parent.children.values()]
+    if (foldersFirst) children.sort((left, right) => Number(right.directory) - Number(left.directory))
+    for (let index = children.length - 1; index >= 0; index--) stack.push(children[index])
   }
   pushChildren(root)
   while (stack.length) {

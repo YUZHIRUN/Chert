@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 const MATCH_LIMIT: usize = 10_000;
 const FILE_NAME_LIMIT: usize = 100;
+const FILE_LIST_BYTE_LIMIT: usize = 8 * 1024 * 1024;
 const BLOCK_BYTES: usize = 64 * 1024;
 const BEFORE_CHARS: usize = 28;
 const AFTER_CHARS: usize = 56;
@@ -55,22 +56,142 @@ pub(crate) enum Results {
     Content(ContentResults),
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum NameMatchQuality {
+    ExactName,
+    ExactStem,
+    Prefix,
+    Contains,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct RankedFileName {
+    quality: NameMatchQuality,
+    start: usize,
+    length: usize,
+    depth: usize,
+    path: PathBuf,
+}
+
+impl RankedFileName {
+    fn matching(name: &str, query: &str, path: impl FnOnce() -> PathBuf) -> Option<Self> {
+        let lower = name.to_lowercase();
+        let start = lower.find(query)?;
+        let quality = if lower == query {
+            NameMatchQuality::ExactName
+        } else if Path::new(&lower).file_stem().and_then(|stem| stem.to_str()) == Some(query) {
+            NameMatchQuality::ExactStem
+        } else if start == 0 {
+            NameMatchQuality::Prefix
+        } else {
+            NameMatchQuality::Contains
+        };
+        let path = path();
+        Some(Self {
+            quality,
+            start,
+            length: lower.len(),
+            depth: path.components().count(),
+            path,
+        })
+    }
+}
+
+pub(crate) struct FileNameList {
+    generation: u64,
+    roots: Vec<PathBuf>,
+    query: String,
+    paths: Vec<PathBuf>,
+    bytes: usize,
+    expires: Option<Instant>,
+}
+
 struct Collector {
+    file_list: Option<FileNameList>,
     content: ContentResults,
-    paths: BTreeSet<PathBuf>,
+    names: BTreeSet<RankedFileName>,
     names_truncated: bool,
     last_sent: usize,
-    last_batch: Instant,
+    last_batch: Option<Instant>,
     output_error: Option<String>,
 }
 
 impl Collector {
-    fn add_file(&mut self, path: PathBuf) {
-        self.paths.insert(path);
-        if self.paths.len() > FILE_NAME_LIMIT {
-            self.names_truncated = true;
-            self.paths.pop_last();
+    fn remember_file(&mut self, path: &Path) {
+        if let Some(list) = &mut self.file_list {
+            list.bytes += size_of::<PathBuf>() + path.as_os_str().len();
+            if list.bytes <= FILE_LIST_BYTE_LIMIT {
+                list.paths.push(path.to_owned());
+            } else {
+                self.file_list = None;
+            }
         }
+    }
+
+    fn add_file(&mut self, candidate: RankedFileName) -> bool {
+        if self.names.len() == FILE_NAME_LIMIT
+            && self.names.last().is_some_and(|last| candidate > *last)
+        {
+            return !std::mem::replace(&mut self.names_truncated, true);
+        }
+        if !self.names.insert(candidate) {
+            return false;
+        }
+        if self.names.len() <= FILE_NAME_LIMIT {
+            return true;
+        }
+        self.names_truncated = true;
+        self.names.pop_last();
+        true
+    }
+
+    fn can_skip_names_below(&self, directory: &Path) -> bool {
+        // A later directory may still contain a better match unless the list is full of exact names.
+        self.file_list.is_none()
+            && self.names_truncated
+            && self.names.last().is_some_and(|last| {
+                last.quality == NameMatchQuality::ExactName
+                    && directory.components().count() >= last.depth
+            })
+    }
+
+    fn finish_names(self, details: bool) -> Results {
+        let paths = self.names.into_iter().map(|name| name.path).collect();
+        if details {
+            Results::FileDetails {
+                paths,
+                truncated: self.names_truncated,
+                limit: FILE_NAME_LIMIT,
+            }
+        } else {
+            Results::Files(paths)
+        }
+    }
+
+    fn publish_names(&mut self, id: u64) {
+        if self
+            .last_batch
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(100))
+        {
+            return;
+        }
+        #[derive(Serialize)]
+        struct Batch<'a> {
+            id: u64,
+            event: &'static str,
+            paths: Vec<&'a Path>,
+            truncated: bool,
+        }
+        if let Err(error) = write_message(&Batch {
+            id,
+            event: "searchBatch",
+            paths: self.names.iter().map(|name| name.path.as_path()).collect(),
+            truncated: self.names_truncated,
+        }) {
+            self.output_error = Some(error.to_string());
+            return;
+        }
+        self.last_batch = Some(Instant::now());
     }
 
     fn publish(&mut self, hits: Vec<Hit>, id: u64) {
@@ -81,9 +202,10 @@ impl Collector {
             .extend(hits.into_iter().take(remaining));
         let batch = &self.content.matches[self.last_sent..];
         if batch.is_empty()
-            || (self.last_sent != 0
-                && batch.len() < 128
-                && self.last_batch.elapsed() < Duration::from_millis(35))
+            || (batch.len() < 128
+                && self
+                    .last_batch
+                    .is_some_and(|last| last.elapsed() < Duration::from_millis(35)))
         {
             return;
         }
@@ -104,7 +226,7 @@ impl Collector {
             }
         }
         self.last_sent = self.content.matches.len();
-        self.last_batch = Instant::now();
+        self.last_batch = Some(Instant::now());
     }
 }
 
@@ -459,10 +581,20 @@ fn overlay_in_scope(path: &Path, roots: &[PathBuf], respect_ignores: bool) -> bo
         })
 }
 
+#[cfg(test)]
 pub(crate) fn find(
     roots: Vec<PathBuf>,
     request: &Request,
     generation: &AtomicU64,
+) -> Result<Results> {
+    find_with_file_list(roots, request, generation, &mut None)
+}
+
+pub(crate) fn find_with_file_list(
+    roots: Vec<PathBuf>,
+    request: &Request,
+    generation: &AtomicU64,
+    file_names: &mut Option<FileNameList>,
 ) -> Result<Results> {
     let content = request.method == "findContent";
     if content && request.text.contains(['\r', '\n', '\0']) {
@@ -483,19 +615,60 @@ pub(crate) fn find(
     let current =
         || generation.load(Ordering::Relaxed) == request.id && !stopped.load(Ordering::Relaxed);
     let mut collector = Collector {
+        file_list: None,
         content: ContentResults {
             limit: MATCH_LIMIT,
             ..ContentResults::default()
         },
-        paths: BTreeSet::new(),
+        names: BTreeSet::new(),
         names_truncated: false,
         last_sent: 0,
-        last_batch: Instant::now(),
+        last_batch: None,
         output_error: None,
     };
     let Some(first) = roots.first() else {
         return Err("请先打开工程。".into());
     };
+    // Filename-only indexing cannot reuse a filtered or unwatched filesystem snapshot.
+    if !content
+        && current()
+        && !name_query.is_empty()
+        && !request.respect_ignore_files
+        && request.include.is_empty()
+        && request.exclude.is_empty()
+        && let Some(version) = request.file_list_generation
+    {
+        if let Some(list) = file_names.as_ref().filter(|list| {
+            list.generation == version
+                && list.roots == roots
+                && name_query.contains(&list.query)
+                && list.expires.is_none_or(|expires| Instant::now() < expires)
+        }) {
+            for path in &list.paths {
+                if !current() {
+                    break;
+                }
+                if let Some(name) = path.file_name()
+                    && let Some(candidate) =
+                        RankedFileName::matching(&name.to_string_lossy(), &name_query, || {
+                            path.clone()
+                        })
+                {
+                    collector.add_file(candidate);
+                }
+            }
+            return Ok(collector.finish_names(request.details));
+        }
+        *file_names = None;
+        collector.file_list = Some(FileNameList {
+            generation: version,
+            roots: roots.clone(),
+            query: name_query.clone(),
+            paths: Vec::new(),
+            bytes: 0,
+            expires: None,
+        });
+    }
     let mut builder = WalkBuilder::new(first);
     for root in roots.iter().skip(1) {
         builder.add(root);
@@ -558,6 +731,11 @@ pub(crate) fn find(
                 if entry.as_ref().is_ok_and(|entry| {
                     let directory = entry.file_type().is_some_and(|kind| kind.is_dir());
                     skip_entry(entry, roots, request.respect_ignore_files)
+                        || (!content
+                            && directory
+                            && result.lock().is_ok_and(|collector| {
+                                collector.can_skip_names_below(entry.path())
+                            }))
                         || (entry.depth() > 0
                             && (!filters.allows(entry.path(), roots, directory)
                                 || ignores
@@ -566,7 +744,43 @@ pub(crate) fn find(
                 }) {
                     return WalkState::Skip;
                 }
-                let process = || -> io::Result<Option<(PathBuf, Vec<Hit>)>> {
+                if !content {
+                    let Ok(entry) = entry else {
+                        if let Ok(mut collector) = result.lock()
+                            && let Some(list) = &mut collector.file_list
+                        {
+                            list.expires = Some(Instant::now());
+                        }
+                        return WalkState::Continue;
+                    };
+                    if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                        return WalkState::Continue;
+                    }
+                    let path = entry.path();
+                    let Some(candidate) = RankedFileName::matching(
+                        &entry.file_name().to_string_lossy(),
+                        name_query,
+                        || path.to_owned(),
+                    ) else {
+                        return WalkState::Continue;
+                    };
+                    let Ok(mut collector) = result.lock() else {
+                        return WalkState::Quit;
+                    };
+                    if !current() {
+                        return WalkState::Quit;
+                    }
+                    collector.remember_file(path);
+                    if collector.add_file(candidate) && request.progress {
+                        collector.publish_names(request.id);
+                    }
+                    if collector.output_error.is_some() {
+                        stopped.store(true, Ordering::Relaxed);
+                        return WalkState::Quit;
+                    }
+                    return WalkState::Continue;
+                }
+                let process = || -> io::Result<Option<Vec<Hit>>> {
                     let entry = entry.map_err(io::Error::other)?;
                     let Some(kind) = entry.file_type() else {
                         return Ok(None);
@@ -575,14 +789,6 @@ pub(crate) fn find(
                         return Ok(None);
                     }
                     let path = entry.path();
-                    if !content {
-                        return Ok(entry
-                            .file_name()
-                            .to_string_lossy()
-                            .to_lowercase()
-                            .contains(name_query)
-                            .then(|| (path.to_owned(), Vec::new())));
-                    }
                     if request.documents.contains_key(path) {
                         return Ok(None);
                     }
@@ -597,7 +803,7 @@ pub(crate) fn find(
                     };
                     document.large = file.metadata()?.len() > EDITABLE_FILE_LIMIT;
                     scratch.scan(file, &mut document, true, current)?;
-                    Ok((!document.hits.is_empty()).then(|| (path.to_owned(), document.hits)))
+                    Ok((!document.hits.is_empty()).then_some(document.hits))
                 };
                 let found = process();
                 if matches!(found, Ok(None)) {
@@ -610,8 +816,7 @@ pub(crate) fn find(
                     return WalkState::Quit;
                 }
                 match found {
-                    Ok(Some((_, hits))) if content => collector.publish(hits, request.id),
-                    Ok(Some((path, _))) => collector.add_file(path),
+                    Ok(Some(hits)) => collector.publish(hits, request.id),
                     Err(_) => collector.content.skipped += 1,
                     Ok(None) => {}
                 }
@@ -641,16 +846,15 @@ pub(crate) fn find(
         });
         Ok(Results::Content(collector.content))
     } else {
-        let paths = collector.paths.into_iter().collect();
-        if request.details {
-            Ok(Results::FileDetails {
-                paths,
-                truncated: collector.names_truncated,
-                limit: FILE_NAME_LIMIT,
-            })
-        } else {
-            Ok(Results::Files(paths))
+        if current()
+            && let Some(mut list) = collector.file_list.take()
+        {
+            if list.expires.is_some() {
+                list.expires = Some(Instant::now() + Duration::from_secs(60));
+            }
+            *file_names = Some(list);
         }
+        Ok(collector.finish_names(request.details))
     }
 }
 
