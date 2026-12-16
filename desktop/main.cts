@@ -45,7 +45,7 @@ class WindowState {
     record: SavedWindow,
     readonly paths: string[],
   ) {
-    this.workspace = new WindowWorkspace(win)
+    this.workspace = new WindowWorkspace(win, join(app.getPath('userData'), 'file-index-v1'))
     this.terminals = new WindowTerminals(win)
     this.session = new WindowSession(record)
     this.dirty = record.dirty
@@ -348,7 +348,7 @@ handle('restoreFile', async (state, path: string) => {
     throw Error('请通过“打开文件”选择工程外的文件。')
   return state.workspace.open(path, true)
 })
-handle('cancelSearch', (state) => state.workspace.backend.request('cancelSearch'))
+handle('cancelSearch', (state) => state.workspace.cancelSearch())
 type SearchFilters = {
   include?: string
   exclude?: string
@@ -386,21 +386,24 @@ handle(
       },
     ),
 )
-handle('findFile', (state, text: string, details = false, filters: SearchFilters = {}, token?: number, refresh = false) =>
-  state.workspace.backend.request('findFile', {
+handle('findFile', (state, text: string, details = false, filters: SearchFilters = {}, token?: number, refresh = false, files: string[] = []) => {
+  const search = (update: object) => state.workspace.backend.request('findFile', {
     text,
     details,
     progress: token !== undefined,
-    fileListGeneration: state.workspace.fileListGeneration(refresh),
+    ...update,
+    files,
     include: filters.include,
     exclude: filters.exclude,
     respectIgnoreFiles: filters.respectIgnoreFiles,
   }, (batch) => {
     if (token !== undefined && !state.win.isDestroyed())
       state.win.webContents.send('chert:searchBatch', { token, ...batch })
-  }),
-)
-handle('list', (state, path: string) => state.workspace.backend.request('list', { path }))
+  })
+  return filters.respectIgnoreFiles || filters.include || filters.exclude
+    ? search({}) : state.workspace.searchFiles(refresh, search)
+})
+handle('list', (state, path: string) => state.workspace.list(path))
 handle('open', (state, path: string) => state.workspace.open(path))
 handle('closeFile', (state, path: string) => state.workspace.closeFile(path))
 

@@ -42,6 +42,7 @@ import { searchResultTree, visibleSearchLeaves, searchPageRows } from './searchR
 const props = defineProps({
   roots: { type: Array, required: true },
   documents: { type: Array, required: true },
+  recentFiles: { type: Array, required: true },
   prepareReplacement: { type: Function, required: true },
   applyReplacement: { type: Function, required: true },
 })
@@ -245,12 +246,14 @@ const countText = computed(() => {
     ' 处匹配'
   )
 })
+const pendingChanges = ref(false)
 const summary = computed(() => {
   if (phase.value === 'error') return '搜索失败'
   if (!query.value || !props.roots.length) return ''
   if (phase.value === 'stopped') return '已停止 · ' + countText.value
   if (phase.value === 'searching')
     return fileList.value.length ? '正在搜索 · ' + countText.value : '正在搜索…'
+  if (pendingChanges.value) return '文件频繁变动，结果可能不全，稍后自动刷新'
   if (!fileList.value.length) return mode.value === 'file' ? '未找到匹配文件' : '未找到匹配内容'
   return countText.value
 })
@@ -319,24 +322,41 @@ function stop() {
   cancel()
   phase.value = 'stopped'
 }
-function start(refresh = false) {
+let pendingRefresh = false
+let updatingFiles = false
+function filesChanged(deferred = false) {
+  if (mode.value !== 'file' || filtersActive.value) return
+  if (deferred) {
+    pendingChanges.value = true
+    pendingRefresh = false
+    return
+  }
+  if (phase.value === 'complete') start(false, true)
+  else if (phase.value === 'searching' && requestInFlight) pendingRefresh = true
+}
+function start(refresh = false, preserveFiles = false) {
+  pendingRefresh = false
+  updatingFiles = preserveFiles
+  pendingChanges.value = false
   cancelPreparation()
   cancel()
   const current = ++nextSearchToken
   token = current
-  collect([], true)
-  paths.value = []
-  skipped.value = 0
-  limited.value = false
-  filePage.value = 0
-  matchPages.value.clear()
-  expanded.value.clear()
-  expansionDefault.value = null
-  directories.value.clear()
-  directoryDefault.value = true
-  searchError.value = ''
-  selected.value = null
-  scroller.value?.scrollTo({ top: 0 })
+  if (!preserveFiles) {
+    collect([], true)
+    paths.value = []
+    skipped.value = 0
+    limited.value = false
+    filePage.value = 0
+    matchPages.value.clear()
+    expanded.value.clear()
+    expansionDefault.value = null
+    directories.value.clear()
+    directoryDefault.value = true
+    searchError.value = ''
+    selected.value = null
+    scroller.value?.scrollTo({ top: 0 })
+  }
   const value = mode.value === 'file' ? query.value.trim() : query.value
   if (!value || !props.roots.length) {
     phase.value = 'idle'
@@ -352,10 +372,12 @@ function start(refresh = false) {
     try {
       requestInFlight = true
       if (mode.value === 'file') {
-        const result = await api.findFile(value, true, filters, current, refresh)
+        const result = await api.findFile(value, true, filters, current, refresh, [...props.recentFiles])
         if (token !== current) return
         paths.value = Array.isArray(result) ? result : result.paths
         limited.value = !Array.isArray(result) && result.truncated
+        pendingChanges.value = Boolean(result.pendingChanges)
+        if (pendingChanges.value) pendingRefresh = false
       } else {
         const documents = Object.fromEntries(
           props.documents.map(({ path, doc }) => [path, doc.toString()]),
@@ -387,9 +409,12 @@ function start(refresh = false) {
           filtersOpen.value = true
       }
     } finally {
-      if (token === current) requestInFlight = false
+      if (token === current) {
+        requestInFlight = false
+        if (pendingRefresh) filesChanged()
+      }
     }
-  }, 150)
+  }, mode.value === 'file' ? 55 : 150)
 }
 function clear() {
   query.value = ''
@@ -406,6 +431,7 @@ onMounted(() => {
   releaseBatches = api.onSearchBatch((batch) => {
     if (token !== batch.token || !requestInFlight || phase.value !== 'searching') return
     if (mode.value === 'file' && batch.paths) {
+      if (updatingFiles) return
       paths.value = batch.paths
       limited.value = batch.truncated
     } else if (mode.value === 'content' && batch.matches) {
@@ -438,7 +464,7 @@ onBeforeUnmount(() => {
   cancel()
   releaseBatches?.()
 })
-defineExpose({ focus, openReplace, activate, start })
+defineExpose({ focus, openReplace, activate, start, filesChanged })
 </script>
 
 <template>
@@ -501,7 +527,7 @@ defineExpose({ focus, openReplace, activate, start })
           v-model="query"
           :aria-label="mode === 'file' ? '搜索文件名' : '搜索文件内容'"
           :placeholder="
-            mode === 'file' ? '输入文件名' : regex ? '输入正则表达式' : '输入要查找的文本'
+            mode === 'file' ? '文件名、首字母或路径' : regex ? '输入正则表达式' : '输入要查找的文本'
           "
           :aria-invalid="errorField === 'query'"
           :aria-describedby="errorField === 'query' ? 'search-error' : undefined"

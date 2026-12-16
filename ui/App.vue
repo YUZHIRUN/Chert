@@ -228,6 +228,11 @@ const dark = computed(() =>
 )
 provide(fileGlyphAppearance, iconTheme)
 const active = computed(() => tabs.find((tab) => tab.id === activeId.value))
+const recentSearchFiles = shallowRef([])
+watch(() => active.value?.path, (path) => {
+  if (!path) return
+  recentSearchFiles.value = [path, ...recentSearchFiles.value.filter(item => item !== path)].slice(0, 64)
+})
 const documentFor = (tab) => tab?.gitDiff ? tab.sourceDocument : tab
 const activeDocument = computed(() => documentFor(active.value))
 const showingImage = (tab) => !!tab?.image && !tab.imageSource
@@ -1409,6 +1414,10 @@ async function syncFile(tab) {
   }
 }
 function filesChanged(change) {
+  if (change.refreshFileIndex) {
+    searchPanel.value?.filesChanged()
+    return
+  }
   for (const project of roots.value) {
     if (!change.paths?.some(path => inProject(path, project) && /\.(ewp|eww|xcl)$/i.test(path))) continue
     clearTimeout(iarRefreshTimers.get(project))
@@ -1423,7 +1432,10 @@ function filesChanged(change) {
   }
   scheduleGit([...(change.paths ?? []), ...(change.gitPaths ?? [])])
   if (change.git) return
-  if (change.structure) treeRevision.value++
+  if (change.structure) {
+    treeRevision.value++
+    searchPanel.value?.filesChanged(change.pendingChanges)
+  }
   for (const tab of tabs) {
     if (tab.path && (!change.paths.length || change.paths.some((path) => related(tab.path, path))))
       syncFile(tab)
@@ -2762,6 +2774,7 @@ onBeforeUnmount(() => {
           v-model:view="searchOptions.view"
           v-model:filters-open="searchOptions.filtersOpen"
           :roots="roots"
+          :recent-files="recentSearchFiles"
           :documents="searchDocuments"
           :prepare-replacement="prepareReplacement"
           :apply-replacement="applyReplacement"

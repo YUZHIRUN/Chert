@@ -13,9 +13,10 @@ path = "backend/main.rs"
 ignore = "0.4.24"
 wax = { version = "0.7", default-features = false }
 memchr = "2.8"
+nucleo-matcher = "0.3.1"
 regex = "1.12"
 regex-automata = { version = "0.4", default-features = false, features = ["alloc"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
 url = "2"
@@ -39,6 +40,12 @@ libc = "0.2"
 # Keep search primitives optimized when running the desktop development build.
 [profile.dev.package.chert-core]
 opt-level = 2
+
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package.nucleo-matcher]
+opt-level = 3
 
 [profile.dev.package.memchr]
 opt-level = 2

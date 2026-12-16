@@ -53,6 +53,12 @@ struct Request {
     progress: bool,
     #[serde(default, rename = "fileListGeneration")]
     file_list_generation: Option<u64>,
+    #[serde(default, rename = "fileIndexCache")]
+    file_index_cache: PathBuf,
+    #[serde(default, rename = "fileListBase")]
+    file_list_base: Option<u64>,
+    #[serde(default, rename = "fileChanges")]
+    file_changes: Vec<PathBuf>,
     #[serde(default, rename = "caseSensitive")]
     case_sensitive: bool,
     #[serde(default, rename = "wholeWord")]
@@ -92,6 +98,7 @@ struct Request {
 
 #[derive(Default)]
 struct Workspace {
+    directories: search::DirectoryCache,
     roots: Vec<PathBuf>,
     opened: HashMap<PathBuf, Vec<u8>>,
 }
@@ -245,19 +252,24 @@ impl Workspace {
                 if !self.in_root(&dir) {
                     return Err("该目录不在当前工程内。".into());
                 }
-                let mut entries = Vec::new();
-                for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-                    let entry = entry.map_err(|e| e.to_string())?;
-                    let typ = entry.file_type().map_err(|e| e.to_string())?;
-                    if !typ.is_file() && !typ.is_dir() {
-                        continue;
-                    }
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if name == ".git" {
-                        continue;
-                    }
-                    entries.push((!typ.is_dir(), name, entry.path()));
+                let listing = self.directories.read(&dir, req.file_list_generation);
+                if listing.incomplete {
+                    return Err(format!("无法完整读取目录 {}", dir.display()));
                 }
+                let mut entries = listing
+                    .children
+                    .into_iter()
+                    .filter_map(|child| {
+                        let name = child.file_name()?.to_string_lossy().into_owned();
+                        Some((false, name, child))
+                    })
+                    .collect::<Vec<_>>();
+                entries.extend(
+                    listing
+                        .files
+                        .split_terminator('\0')
+                        .map(|name| (true, name.to_owned(), dir.join(name))),
+                );
                 entries.sort_by_cached_key(|(file, name, _)| (*file, name.to_lowercase()));
                 Ok(Value::Array(
                     entries
@@ -422,31 +434,39 @@ fn main() -> io::Result<()> {
     });
     let mut workspace = Workspace::default();
     let search_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let (search_send, search_receive) = mpsc::channel::<(Vec<PathBuf>, Request)>();
+    let (search_send, search_receive) = mpsc::channel::<Option<(Vec<PathBuf>, Request)>>();
     let search_worker = std::thread::spawn({
         let generation = search_generation.clone();
+        let directories = workspace.directories.clone();
         move || {
             #[derive(Serialize)]
             struct Response<T> {
                 id: u64,
                 value: T,
             }
-            let mut file_names = None;
-            while let Ok((roots, request)) = search_receive.recv() {
-                let id = request.id;
-                let result = match search::find_with_file_list(
-                    roots,
-                    &request,
-                    &generation,
-                    &mut file_names,
-                ) {
-                    Ok(value) => write_message(&Response { id, value }),
-                    Err(error) => reply(id, Err(error)),
+            let mut file_index = search::FileIndex::with_directories(directories.clone());
+            while let Ok(job) = search_receive.recv() {
+                let Some((roots, request)) = job else {
+                    file_index = search::FileIndex::with_directories(directories.clone());
+                    continue;
                 };
+                let id = request.id;
+                let result =
+                    match search::find_with_index(roots, &request, &generation, &mut file_index) {
+                        Ok(value) => write_message(&Response { id, value }),
+                        Err(error) => reply(id, Err(error)),
+                    };
                 if let Err(error) = result {
                     eprintln!("{error}");
                     break;
                 }
+                if request.file_list_generation.is_none()
+                    && let Err(error) = file_index
+                        .resume(|| generation.load(std::sync::atomic::Ordering::Relaxed) == id)
+                {
+                    eprintln!("继续建立文件索引失败：{error}");
+                }
+                file_index.save();
             }
         }
     });
@@ -499,7 +519,10 @@ fn main() -> io::Result<()> {
             }
         } else if request.method == "cancelSearch" {
             reply(id, Ok(Value::Null))?;
-        } else if matches!(request.method.as_str(), "findFile" | "findContent") {
+        } else if matches!(
+            request.method.as_str(),
+            "findFile" | "findContent" | "warmFiles"
+        ) {
             if !workspace.roots.is_empty() {
                 request.documents.retain(|path, _| {
                     workspace.in_root(path)
@@ -507,7 +530,7 @@ fn main() -> io::Result<()> {
                 });
                 let roots = workspace.roots.clone();
                 search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
-                if search_send.send((roots, request)).is_err() {
+                if search_send.send(Some((roots, request))).is_err() {
                     reply(id, Err("工程搜索线程已退出。".into()))?;
                 }
             } else {
@@ -633,6 +656,12 @@ fn main() -> io::Result<()> {
             let roots_changed =
                 matches!(request.method.as_str(), "root" | "addRoot" | "removeRoot");
             let result = workspace.execute(request);
+            if roots_changed && result.is_ok() {
+                workspace.directories.clear();
+            }
+            if roots_changed && result.is_ok() && search_send.send(None).is_err() {
+                eprintln!("无法重置文件索引，工程搜索线程已退出。");
+            }
             if roots_changed
                 && result.is_ok()
                 && let Err(error) = send.send(LanguageTask::Roots(workspace.roots.clone()))
@@ -646,6 +675,7 @@ fn main() -> io::Result<()> {
     syntax_worker
         .join()
         .map_err(|_| io::Error::other("语法着色线程意外退出。"))?;
+    search_generation.store(0, std::sync::atomic::Ordering::Relaxed);
     drop(search_send);
     search_worker
         .join()

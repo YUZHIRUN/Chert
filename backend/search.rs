@@ -4,8 +4,14 @@ use crate::search_ignore::{SearchIgnores, is_link};
 use crate::{EDITABLE_FILE_LIMIT, Request, Result, write_message};
 use ignore::{DirEntry, WalkBuilder, WalkState};
 use memchr::{memchr, memchr_iter, memchr2, memrchr2};
+use nucleo_matcher::{
+    Config, Matcher, Utf32Str,
+    pattern::{Atom, AtomKind, CaseMatching, Normalization},
+};
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -13,9 +19,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod file_index;
+pub(crate) use file_index::{DirectoryCache, FileIndex};
+
 const MATCH_LIMIT: usize = 10_000;
 const FILE_NAME_LIMIT: usize = 100;
-const FILE_LIST_BYTE_LIMIT: usize = 8 * 1024 * 1024;
 const BLOCK_BYTES: usize = 64 * 1024;
 const BEFORE_CHARS: usize = 28;
 const AFTER_CHARS: usize = 56;
@@ -62,54 +70,127 @@ enum NameMatchQuality {
     ExactStem,
     Prefix,
     Contains,
+    Fuzzy,
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct RankedFileName {
-    quality: NameMatchQuality,
-    start: usize,
-    length: usize,
+    score: NameScore,
+    recent: usize,
     depth: usize,
     path: PathBuf,
 }
 
-impl RankedFileName {
-    fn matching(name: &str, query: &str, path: impl FnOnce() -> PathBuf) -> Option<Self> {
-        let lower = name.to_lowercase();
-        let start = lower.find(query)?;
-        let quality = if lower == query {
-            NameMatchQuality::ExactName
-        } else if Path::new(&lower).file_stem().and_then(|stem| stem.to_str()) == Some(query) {
-            NameMatchQuality::ExactStem
-        } else if start == 0 {
-            NameMatchQuality::Prefix
-        } else {
-            NameMatchQuality::Contains
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct NameScore {
+    quality: NameMatchQuality,
+    folder: Reverse<u16>,
+    fuzzy: Reverse<u16>,
+    start: usize,
+    length: usize,
+}
+
+struct FileMatcher {
+    name: String,
+    folder: String,
+    name_atom: Atom,
+    folder_atom: Atom,
+    matcher: Matcher,
+    buffer: Vec<char>,
+}
+
+impl FileMatcher {
+    fn new(text: &str) -> Self {
+        let normalized = text.replace('\\', "/");
+        let (folder, name) = normalized.rsplit_once('/').unwrap_or(("", &normalized));
+        let atom = |value: &str| {
+            Atom::new(
+                value,
+                CaseMatching::Ignore,
+                Normalization::Never,
+                AtomKind::Fuzzy,
+                false,
+            )
         };
-        let path = path();
-        Some(Self {
+        Self {
+            name: name.to_owned(),
+            folder: folder.trim_matches('/').to_owned(),
+            name_atom: atom(name),
+            folder_atom: atom(folder.trim_matches('/')),
+            matcher: Matcher::new(Config::DEFAULT.match_paths()),
+            buffer: Vec::new(),
+        }
+    }
+
+    fn score(&mut self, name: &str) -> Option<NameScore> {
+        let lower = name.to_lowercase();
+        let (quality, start, fuzzy) = if let Some(start) = lower.find(&self.name) {
+            let quality = if lower == self.name {
+                NameMatchQuality::ExactName
+            } else if Path::new(&lower).file_stem().and_then(|stem| stem.to_str())
+                == Some(self.name.as_str())
+            {
+                NameMatchQuality::ExactStem
+            } else if start == 0 {
+                NameMatchQuality::Prefix
+            } else {
+                NameMatchQuality::Contains
+            };
+            (quality, start, 0)
+        } else {
+            if self.name.len() < 2 || self.name.len() > 1024 {
+                return None;
+            }
+            let score = self
+                .name_atom
+                .score(Utf32Str::new(name, &mut self.buffer), &mut self.matcher)?;
+            (NameMatchQuality::Fuzzy, 0, score)
+        };
+        Some(NameScore {
             quality,
+            folder: Reverse(0),
+            fuzzy: Reverse(fuzzy),
             start,
             length: lower.len(),
-            depth: path.components().count(),
-            path,
         })
+    }
+
+    fn in_directory(
+        &mut self,
+        mut score: NameScore,
+        directory: &Path,
+        roots: &[PathBuf],
+    ) -> Option<NameScore> {
+        if self.folder.is_empty() {
+            return Some(score);
+        }
+        let relative = relative_path(directory, roots)?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let lower = relative.to_lowercase();
+        let rank = if lower == self.folder || lower.ends_with(&format!("/{}", self.folder)) {
+            u16::MAX
+        } else if lower.contains(&self.folder) {
+            u16::MAX - 1
+        } else {
+            if self.folder.len() > 1024 {
+                return None;
+            }
+            self.folder_atom.score(
+                Utf32Str::new(&relative, &mut self.buffer),
+                &mut self.matcher,
+            )?
+        };
+        score.folder = Reverse(rank);
+        Some(score)
     }
 }
 
-pub(crate) struct FileNameList {
-    generation: u64,
-    roots: Vec<PathBuf>,
-    query: String,
-    paths: Vec<PathBuf>,
-    bytes: usize,
-    expires: Option<Instant>,
-}
-
 struct Collector {
-    file_list: Option<FileNameList>,
+    recent: HashMap<PathBuf, usize>,
     content: ContentResults,
     names: BTreeSet<RankedFileName>,
+    preview: BTreeSet<RankedFileName>,
     names_truncated: bool,
     last_sent: usize,
     last_batch: Option<Instant>,
@@ -117,18 +198,19 @@ struct Collector {
 }
 
 impl Collector {
-    fn remember_file(&mut self, path: &Path) {
-        if let Some(list) = &mut self.file_list {
-            list.bytes += size_of::<PathBuf>() + path.as_os_str().len();
-            if list.bytes <= FILE_LIST_BYTE_LIMIT {
-                list.paths.push(path.to_owned());
-            } else {
-                self.file_list = None;
-            }
+    fn add_file(&mut self, score: NameScore, path: impl FnOnce() -> PathBuf) -> bool {
+        if self.names.len() == FILE_NAME_LIMIT
+            && self.names.last().is_some_and(|last| score > last.score)
+        {
+            return !std::mem::replace(&mut self.names_truncated, true);
         }
-    }
-
-    fn add_file(&mut self, candidate: RankedFileName) -> bool {
+        let path = path();
+        let candidate = RankedFileName {
+            score,
+            recent: self.recent.get(&path).copied().unwrap_or(usize::MAX),
+            depth: path.components().count(),
+            path,
+        };
         if self.names.len() == FILE_NAME_LIMIT
             && self.names.last().is_some_and(|last| candidate > *last)
         {
@@ -147,10 +229,11 @@ impl Collector {
 
     fn can_skip_names_below(&self, directory: &Path) -> bool {
         // A later directory may still contain a better match unless the list is full of exact names.
-        self.file_list.is_none()
+        self.recent.is_empty()
             && self.names_truncated
             && self.names.last().is_some_and(|last| {
-                last.quality == NameMatchQuality::ExactName
+                last.score.folder == Reverse(0)
+                    && last.score.quality == NameMatchQuality::ExactName
                     && directory.components().count() >= last.depth
             })
     }
@@ -185,7 +268,12 @@ impl Collector {
         if let Err(error) = write_message(&Batch {
             id,
             event: "searchBatch",
-            paths: self.names.iter().map(|name| name.path.as_path()).collect(),
+            paths: self
+                .names
+                .union(&self.preview)
+                .take(FILE_NAME_LIMIT)
+                .map(|name| name.path.as_path())
+                .collect(),
             truncated: self.names_truncated,
         }) {
             self.output_error = Some(error.to_string());
@@ -587,14 +675,14 @@ pub(crate) fn find(
     request: &Request,
     generation: &AtomicU64,
 ) -> Result<Results> {
-    find_with_file_list(roots, request, generation, &mut None)
+    find_with_index(roots, request, generation, &mut FileIndex::default())
 }
 
-pub(crate) fn find_with_file_list(
+pub(crate) fn find_with_index(
     roots: Vec<PathBuf>,
     request: &Request,
     generation: &AtomicU64,
-    file_names: &mut Option<FileNameList>,
+    file_index: &mut FileIndex,
 ) -> Result<Results> {
     let content = request.method == "findContent";
     if content && request.text.contains(['\r', '\n', '\0']) {
@@ -615,12 +703,19 @@ pub(crate) fn find_with_file_list(
     let current =
         || generation.load(Ordering::Relaxed) == request.id && !stopped.load(Ordering::Relaxed);
     let mut collector = Collector {
-        file_list: None,
+        recent: request
+            .files
+            .iter()
+            .take(64)
+            .enumerate()
+            .map(|(rank, path)| (path.clone(), rank))
+            .collect(),
         content: ContentResults {
             limit: MATCH_LIMIT,
             ..ContentResults::default()
         },
         names: BTreeSet::new(),
+        preview: BTreeSet::new(),
         names_truncated: false,
         last_sent: 0,
         last_batch: None,
@@ -632,42 +727,21 @@ pub(crate) fn find_with_file_list(
     // Filename-only indexing cannot reuse a filtered or unwatched filesystem snapshot.
     if !content
         && current()
-        && !name_query.is_empty()
+        && (!name_query.is_empty() || request.method == "warmFiles")
         && !request.respect_ignore_files
         && request.include.is_empty()
         && request.exclude.is_empty()
         && let Some(version) = request.file_list_generation
     {
-        if let Some(list) = file_names.as_ref().filter(|list| {
-            list.generation == version
-                && list.roots == roots
-                && name_query.contains(&list.query)
-                && list.expires.is_none_or(|expires| Instant::now() < expires)
-        }) {
-            for path in &list.paths {
-                if !current() {
-                    break;
-                }
-                if let Some(name) = path.file_name()
-                    && let Some(candidate) =
-                        RankedFileName::matching(&name.to_string_lossy(), &name_query, || {
-                            path.clone()
-                        })
-                {
-                    collector.add_file(candidate);
-                }
-            }
-            return Ok(collector.finish_names(request.details));
-        }
-        *file_names = None;
-        collector.file_list = Some(FileNameList {
-            generation: version,
-            roots: roots.clone(),
-            query: name_query.clone(),
-            paths: Vec::new(),
-            bytes: 0,
-            expires: None,
-        });
+        file_index.search(
+            &roots,
+            version,
+            request,
+            &name_query,
+            &mut collector,
+            current,
+        )?;
+        return Ok(collector.finish_names(request.details));
     }
     let mut builder = WalkBuilder::new(first);
     for root in roots.iter().skip(1) {
@@ -721,7 +795,7 @@ pub(crate) fn find_with_file_list(
             let finder = finder.clone();
             let filters = &filters;
             let ignores = &ignores;
-            let name_query = name_query.as_str();
+            let mut names = (!content).then(|| FileMatcher::new(&name_query));
             let stopped = &stopped;
             let mut scratch = Scratch::new(request.text.len());
             Box::new(move |entry| {
@@ -746,22 +820,19 @@ pub(crate) fn find_with_file_list(
                 }
                 if !content {
                     let Ok(entry) = entry else {
-                        if let Ok(mut collector) = result.lock()
-                            && let Some(list) = &mut collector.file_list
-                        {
-                            list.expires = Some(Instant::now());
-                        }
                         return WalkState::Continue;
                     };
                     if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                         return WalkState::Continue;
                     }
                     let path = entry.path();
-                    let Some(candidate) = RankedFileName::matching(
-                        &entry.file_name().to_string_lossy(),
-                        name_query,
-                        || path.to_owned(),
-                    ) else {
+                    let Some(matcher) = names.as_mut() else {
+                        return WalkState::Quit;
+                    };
+                    let Some(score) = matcher
+                        .score(&entry.file_name().to_string_lossy())
+                        .and_then(|score| matcher.in_directory(score, path.parent()?, roots))
+                    else {
                         return WalkState::Continue;
                     };
                     let Ok(mut collector) = result.lock() else {
@@ -770,8 +841,7 @@ pub(crate) fn find_with_file_list(
                     if !current() {
                         return WalkState::Quit;
                     }
-                    collector.remember_file(path);
-                    if collector.add_file(candidate) && request.progress {
+                    if collector.add_file(score, || path.to_owned()) && request.progress {
                         collector.publish_names(request.id);
                     }
                     if collector.output_error.is_some() {
@@ -846,14 +916,6 @@ pub(crate) fn find_with_file_list(
         });
         Ok(Results::Content(collector.content))
     } else {
-        if current()
-            && let Some(mut list) = collector.file_list.take()
-        {
-            if list.expires.is_some() {
-                list.expires = Some(Instant::now() + Duration::from_secs(60));
-            }
-            *file_names = Some(list);
-        }
         Ok(collector.finish_names(request.details))
     }
 }
