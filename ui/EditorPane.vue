@@ -41,6 +41,7 @@ import {
 } from '@codemirror/language'
 import { fileSearch, openReplacePanel } from './FileFind'
 import { definitionLinks } from './editorDefinitionLinks.js'
+import { inlayHints } from './editorInlayHints.js'
 import { cppAssist } from './editorCppAssist.js'
 import { javascriptDialect } from './javascriptDialect.js'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
@@ -85,6 +86,9 @@ const props = defineProps({
   cppAssistEnabled: Boolean,
   completeCpp: Function,
   signatureCpp: Function,
+  hintCpp: Function,
+  typeHints: Boolean,
+  parameterHints: Boolean,
   fontFamily: String,
   showRuler: Boolean,
   rulerColumn: { type: Number, default: 80 },
@@ -162,6 +166,23 @@ const assist = cppAssist({
   signature: position => props.signatureCpp(current, position),
   report: message => emit('error', message),
 })
+let lastHintError
+const hintPlugin = inlayHints(doc => {
+  const tab = current
+  if (!props.cppAssistEnabled || !props.hintCpp || tab !== props.tab || props.semantic?.doc !== doc ||
+      props.semantic.error || !(props.typeHints || props.parameterHints)) return
+  return {
+    types: props.typeHints,
+    parameters: props.parameterHints,
+    request: (start, end) => props.hintCpp(tab, doc, start, end),
+  }
+}, error => {
+  if (lastHintError === error.message) return
+  lastHintError = error.message
+  emit('error', error.message)
+})
+watch([() => props.semantic, () => props.cppAssistEnabled, () => props.typeHints, () => props.parameterHints],
+  () => view?.plugin(hintPlugin)?.refresh(), { flush: 'post' })
 function updateCppAssist() {
   if (!view || current !== props.tab) return
   const extension = props.cppAssistEnabled ? assist : noAssistance
@@ -504,6 +525,7 @@ function show(tab) {
         }),
         foldControls,
         semanticMarks,
+        hintPlugin,
         diagnosticMarks,
         diagnosticHover(() => props.diagnostic, () => props.diagnosticFixes),
         definitionNavigation,
@@ -948,6 +970,19 @@ defineExpose({
   color: var(--accent-text);
   font-weight: 650;
 }
+.code-host :deep(.cm-cpp-hint) {
+  display: inline;
+  vertical-align: baseline;
+  margin-inline: 0.3em;
+  color: color-mix(in srgb, var(--muted) 90%, var(--code-canvas, var(--canvas)));
+  font-size: 0.84em;
+  line-height: 1;
+  font-weight: 400;
+  font-style: normal;
+  white-space: nowrap;
+  user-select: none;
+}
+.code-host :deep(.cm-cpp-hint::before) { content: attr(data-label); }
 .code-host :deep(.cm-chert-diagnostic) {
   text-decoration-line: underline;
   text-decoration-style: wavy;

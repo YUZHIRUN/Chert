@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
-import { existsSync } from 'node:fs'
+import { clangdPath } from './cppTools.cjs'
 
 export const coreExecutable = join(
   __dirname,
@@ -13,17 +13,9 @@ export const coreExecutable = join(
 type SearchBatch = { matches: unknown[] } | { paths: string[]; truncated: boolean }
 
 function launch(onDiagnostics: (packet: unknown) => void) {
-  const env = { ...process.env }
-  const localClangd = join(
-    __dirname,
-    '../target/tools/clangd/bin',
-    process.platform === 'win32' ? 'clangd.exe' : 'clangd',
-  )
-  if (!env.CHERT_CLANGD && existsSync(localClangd)) env.CHERT_CLANGD = localClangd
   const child = spawn(coreExecutable, [], {
     stdio: ['pipe', 'pipe', 'inherit'],
     windowsHide: true,
-    env,
   })
   const pending = new Map<
     number,
@@ -82,6 +74,7 @@ export class Backend {
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('窗口已关闭。'))
     if (!this.current) this.current = launch(this.onDiagnostics)
+    if ('compilation' in data) data.compilation = { ...(data.compilation as object), clangd: clangdPath() }
     const service = this.current
     const id = ++this.serial
     return new Promise((resolve, reject) => {

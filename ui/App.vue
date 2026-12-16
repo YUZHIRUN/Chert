@@ -204,6 +204,10 @@ const rulerColumn = ref(
 const vimMode = ref(localStorage.getItem('chert.vim') === 'true')
 const showMinimap = ref(localStorage.getItem('chert.minimap') === 'true')
 const cppHighlighting = ref(localStorage.getItem('chert.cppSyntaxHighlighting') !== 'false')
+const typeHints = ref(localStorage.getItem('chert.typeHints') !== 'false')
+const parameterHints = ref(localStorage.getItem('chert.parameterHints') !== 'false')
+watch(typeHints, value => localStorage.setItem('chert.typeHints', String(value)))
+watch(parameterHints, value => localStorage.setItem('chert.parameterHints', String(value)))
 const showDiagnosticErrors = ref(localStorage.getItem('chert.diagnosticErrors') !== 'false')
 const showDiagnosticWarnings = ref(localStorage.getItem('chert.diagnosticWarnings') !== 'false')
 const showDiagnostics = computed(() => showDiagnosticErrors.value || showDiagnosticWarnings.value)
@@ -1771,6 +1775,9 @@ async function findDefinition(tab, position) {
 }
 const hoverCppSymbol = (tab, position) => requestCppSymbol('hover', tab, position)
 const completeCpp = (tab, position, trigger, header) => requestCppSymbol('completion', tab, position, trigger, header)
+function hintCpp(tab, doc, start, end) {
+  return api.inlayHints(tab.path, { start, end, revision: diagnosticRevision(doc) }, compilationOptions(tab.path))
+}
 const signatureCpp = (tab, position) => requestCppSymbol('signatureHelp', tab, position)
 async function implementation(position = pos.value, group = focusedGroup.value, tab = active.value) {
   if (!canLocateDefinition(tab)) return
@@ -2401,6 +2408,7 @@ watch(dark, (value) => (document.documentElement.dataset.theme = value ? 'dark' 
 })
 let sessionTimer
 let sessionReady = false
+let stopTools
 let stopSessionFlush
 function scheduleSession() {
   if (!sessionReady) return
@@ -2513,6 +2521,12 @@ function outside(e) {
   if (!e.target.closest('.menus, .theme-control')) menu.value = ''
 }
 onMounted(async () => {
+  stopTools = api.onCppToolChanged(name => {
+    settings.value?.refreshTools()
+    if (name !== 'clangd') return
+    compilationGeneration.value += 1
+    for (const project of roots.value) if (iarProjects.value.has(project)) refreshIar(project, true)
+  })
   stopWorkbenchDialog = api.onWorkbenchDialog((request) => workbenchDialog.value.show(request))
   stopWatching = api.onFileChanges(filesChanged)
   stopCodeHistory = api.onCodeHistory((direction) => queueCodeHistory(direction, 'system'))
@@ -2548,6 +2562,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   iarRequests.clear()
   for (const timer of iarRefreshTimers.values()) clearTimeout(timer)
+  stopTools?.()
   stopWorkbenchDialog?.()
   stopSessionFlush?.()
   clearTimeout(sessionTimer)
@@ -2954,6 +2969,9 @@ onBeforeUnmount(() => {
                   :hover-symbol="hoverCppSymbol"
                   :complete-cpp="completeCpp"
                   :signature-cpp="signatureCpp"
+                  :hint-cpp="hintCpp"
+                  :type-hints="typeHints"
+                  :parameter-hints="parameterHints"
                   @definition="(position, pending) => safe(() => definition(position, pending, group, byId(group.activeId)))"
                   @context="(event, view) => showCodeMenu(event, view, group, byId(group.activeId))"
                   @vim-save="(tab) => safe(() => save(false, tab))"
@@ -3193,6 +3211,8 @@ onBeforeUnmount(() => {
       v-model:vim-mode="vimMode"
       v-model:show-minimap="showMinimap"
       v-model:cpp-highlighting="cppHighlighting"
+      v-model:type-hints="typeHints"
+      v-model:parameter-hints="parameterHints"
       v-model:show-diagnostic-errors="showDiagnosticErrors"
       v-model:show-diagnostic-warnings="showDiagnosticWarnings"
       :compile-projects="compileProjects"

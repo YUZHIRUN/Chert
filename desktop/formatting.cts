@@ -9,7 +9,6 @@ type Indentation = { width: number; tabs: boolean }
 
 const executableName = process.platform === 'win32' ? 'clang-format.exe' : 'clang-format'
 const run = promisify(execFile)
-let detectedFormatter: Promise<string> | undefined
 
 function visualStudioFormatter(install: string) {
   const llvm = join(install, 'VC/Tools/Llvm')
@@ -17,7 +16,7 @@ function visualStudioFormatter(install: string) {
     join(llvm, 'bin', executableName)].find(existsSync)
 }
 
-async function supportsIndentationOverrides(path: string) {
+export async function supportsIndentationOverrides(path: string) {
   return run(path, ['--style={BasedOnStyle: InheritParentConfig, IndentWidth: 4}', '--dump-config'],
     { cwd: dirname(path), windowsHide: true, timeout: 4000 })
     .then(() => true, () => false)
@@ -53,7 +52,7 @@ async function visualStudioInstallations() {
   }
 }
 
-async function findFormatter() {
+export async function findFormatter() {
   if (process.env.CHERT_CLANG_FORMAT) return process.env.CHERT_CLANG_FORMAT
   const candidates = [
     join(process.resourcesPath, 'tools', executableName),
@@ -69,7 +68,7 @@ async function findFormatter() {
   return (process.platform === 'win32' ? await visualStudioInstallations() : undefined) ?? executableName
 }
 
-export async function formatCppDocument(path: string, text: string, indentation: Indentation | null) {
+export async function formatCppDocument(path: string, text: string, indentation: Indentation | null, executable: string) {
   const buffer = Buffer.from(text, 'utf8')
   if (buffer.length > 32 * 1024 * 1024) throw Error('文档超过 32 MiB，无法格式化。')
   if (indentation && (!Number.isInteger(indentation.width) || indentation.width < 1 ||
@@ -79,7 +78,6 @@ export async function formatCppDocument(path: string, text: string, indentation:
     ? '{BasedOnStyle: InheritParentConfig, IndentWidth: ' + indentation.width +
       ', TabWidth: ' + indentation.width + ', UseTab: ' + (indentation.tabs ? 'ForIndentation' : 'Never') + '}'
     : 'file'
-  const executable = await (detectedFormatter ??= findFormatter())
   const xml = await new Promise<string>((resolve, reject) => {
     const child = execFile(executable,
       ['--assume-filename=' + path, '--style=' + style, '--output-replacements-xml'],

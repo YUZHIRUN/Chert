@@ -130,6 +130,22 @@
   margin: 0 0 12px;
   font-size: 13px;
 }
+.prefs-page h3.cpp-tools-title { margin-top: 24px; }
+.cpp-tools { display: grid; gap: 16px; }
+.cpp-tools .compile-section:first-of-type { border: 0; padding-top: 0; }
+.cpp-tools h5 span {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-text);
+}
+.cpp-tool-path {
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  user-select: text;
+}
 .compile-help {
   margin: -4px 0 13px;
   color: var(--muted);

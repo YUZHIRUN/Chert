@@ -13,6 +13,8 @@
 
 本轮覆盖欢迎页、文件树、文件标签、深浅外观和跟随系统、32 MiB 以内的 UTF-8 文本编辑与安全保存（混合换行只读），以及 C/C++ 跨文件跳转。Git、终端、Codex 聊天和更多语言的深入集成见[主计划](CHERT_DEVELOPMENT_PLAN.md)。
 
+「工作台设置 → 编辑器」可分别关闭默认开启的 C/C++ 行内类型提示和参数名。提示由 clangd 提供，不写入文件。通过「工作台设置 → C/C++ → 工具链」可查看当前程序路径和版本，选择本机 clangd 和 clang-format，或恢复自动检测。手动选择优先于环境变量，对本机当前用户的所有工程生效。
+
 C/C++ 格式化使用 clang-format。Chert 可从本机 LLVM、Visual Studio 的 LLVM 组件、PATH 或开发目录 `target/tools/clang-format/bin` 找到它。也可以用 `CHERT_CLANG_FORMAT` 指定可执行文件。
 
 构建后可运行 `npm run test:desktop` 复验真实窗口。该检查使用独立配置与临时工程，需要 clangd 和 clang-format；设置 `CHERT_TEST_NO_CLANGD=1` 可验证缺失提示。截图和采样数据保存在 `artifacts/windows-preview`。

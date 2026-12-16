@@ -17,6 +17,7 @@ import { gitRequest } from './git.cjs'
 import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from './iar.cjs'
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
+import { chooseTool, describeTools, formatterPath, loadCppTools } from './cppTools.cjs'
 import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
@@ -558,6 +559,16 @@ handle('create', async (state, text: string, name: string) => {
   state.workspace.track(created.path)
   return created
 })
+handle('cppTools', () => describeTools())
+handle('chooseCppTool', async (state, name: Parameters<typeof chooseTool>[1], automatic: boolean) => {
+  if (!await chooseTool(state.win, name, automatic)) return
+  for (const other of windows.values()) {
+    if (!other.win.isDestroyed()) other.win.webContents.send('chert:cppToolChanged', name)
+  }
+})
+handle('inlayHints', (state, path: string, hint_range: unknown, compilation: CompilationOptions) =>
+  state.workspace.backend.request('inlayHints', { path, hint_range, compilation }),
+)
 type CompilationOptions = { database?: string; generation?: number }
 for (const method of ['indexCompilation', 'indexProgress', 'stopIndexing']) {
   handle(method, (state, root: string, path: string, compilation?: CompilationOptions) => {
@@ -593,7 +604,7 @@ handle('formatDocument', async (state, path: string, text: string, indentation: 
   if (!state.workspace.opened.has(path) || relative(path, await realpath(path)) !== '' ||
       !/\.(?:c|h|cc|cpp|cxx|hpp|hh)$/i.test(path))
     throw Error('请先打开 C/C++ 文件。')
-  return formatCppDocument(path, text, indentation)
+  return formatCppDocument(path, text, indentation, await formatterPath())
 })
 handle('editSnapshots', (state, path: string, files: string[]) =>
   state.workspace.backend.request('editSnapshots', { path, files }),
@@ -879,6 +890,7 @@ else {
     .whenReady()
     .then(async () => {
       Menu.setApplicationMenu(null)
+      await loadCppTools()
       try {
         const entries: unknown = JSON.parse(readFileSync(profile(), 'utf8'))
         if (Array.isArray(entries))

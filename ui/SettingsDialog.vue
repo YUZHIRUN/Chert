@@ -1,5 +1,5 @@
 <script setup>
-import { ref, nextTick } from 'vue'
+import { ref, nextTick, watch } from 'vue'
 import {
   Monitor,
   Sun,
@@ -49,6 +49,8 @@ const fontSize = defineModel('fontSize', { required: true })
 const lineNumbers = defineModel('lineNumbers', { required: true })
 const wrap = defineModel('wrap', { required: true })
 const autoSave = defineModel('autoSave', { required: true })
+const typeHints = defineModel('typeHints', { type: Boolean, required: true })
+const parameterHints = defineModel('parameterHints', { type: Boolean, required: true })
 const cppFormatOnSave = defineModel('cppFormatOnSave', { type: Boolean, required: true })
 const showWhitespace = defineModel('showWhitespace', { required: true })
 const showRuler = defineModel('showRuler', { required: true })
@@ -90,6 +92,10 @@ const editorSwitches = [
     model: cppHighlighting,
     hint: '使用 Tree-sitter 识别语法，连接 clangd 后按工程信息补充语义着色。关闭后以单色显示代码。',
   },
+  { id: 'type-hints', label: 'C/C++ 行内类型提示', model: typeHints,
+    hint: '显示自动推导出的类型，例如 C++ 的 auto 变量。' },
+  { id: 'parameter-hints', label: 'C/C++ 行内参数名', model: parameterHints,
+    hint: '在函数调用处显示参数名。提示不写入源文件。' },
   { id: 'diagnostic-errors', label: '显示错误提示', model: showDiagnosticErrors },
   { id: 'diagnostic-warnings', label: '显示警告提示', model: showDiagnosticWarnings },
   { id: 'ruler', label: '显示列参考线', model: showRuler },
@@ -112,7 +118,7 @@ const opened = ref(false)
 const sections = [
   ['appearance', '外观', Palette, '主题、字体与图标'],
   ['editor', '编辑器', TextCursorInput, '文字与排版'],
-  ['cpp', 'C/C++', FileCode2, '工程与编译数据库'],
+  ['cpp', 'C/C++', FileCode2, '编译数据库与工具链'],
   ['layout', '工作台布局', PanelsTopLeft, '标题栏与侧栏'],
 ]
 const modes = [
@@ -172,7 +178,37 @@ function setSize(value) {
   if (value !== '' && Number.isFinite(number))
     fontSize.value = Math.min(26, Math.max(10, Math.round(number)))
 }
-defineExpose({ showModal, opened })
+const tools = ref([])
+const choosingTool = ref(false)
+const toolError = ref('')
+let toolRequest = 0
+function toolMessage(error) {
+  return String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+async function refreshTools() {
+  const request = ++toolRequest
+  if (!opened.value || panel.value !== 'cpp') return
+  toolError.value = ''
+  try {
+    const result = await window.chert.cppTools()
+    if (request === toolRequest) tools.value = result
+  } catch (error) {
+    if (request === toolRequest) toolError.value = toolMessage(error)
+  }
+}
+async function chooseTool(name, automatic) {
+  choosingTool.value = true
+  toolError.value = ''
+  try {
+    await window.chert.chooseCppTool(name, automatic)
+  } catch (error) {
+    toolError.value = toolMessage(error)
+  } finally {
+    choosingTool.value = false
+  }
+}
+watch([panel, opened], refreshTools)
+defineExpose({ showModal, opened, refreshTools })
 </script>
 <template>
   <Teleport to="body">
@@ -464,6 +500,31 @@ defineExpose({ showModal, opened })
                     </ul>
                   </details>
                 </div>
+              </section>
+            </div>
+            <h3 class="cpp-tools-title">工具链</h3>
+            <p class="compile-help">应用于本机所有工程。更换 clangd 后会重新加载语言服务。</p>
+            <div class="prefs-group cpp-tools">
+              <p v-if="toolError" role="alert" class="compile-error">{{ toolError }}</p>
+              <span v-else-if="!tools.length" role="status">正在检测本机工具…</span>
+              <section v-for="tool in tools" :key="tool.name" :data-tool="tool.name" class="compile-section">
+                <div class="compile-source-actions">
+                  <h5>{{ tool.name === 'clangd' ? '语言服务' : '代码格式化' }}
+                    <span>{{ tool.name }} {{ tool.version }}</span>
+                  </h5>
+                  <div class="compile-actions">
+                    <button class="compile-action" :disabled="choosingTool"
+                      :aria-pressed="!tool.manual" @click="chooseTool(tool.name, true)">
+                      <RotateCw :size="13" />自动检测
+                    </button>
+                    <button class="compile-action" :disabled="choosingTool"
+                      :aria-pressed="tool.manual" @click="chooseTool(tool.name, false)">
+                      <FolderOpen :size="14" />选择程序…
+                    </button>
+                  </div>
+                </div>
+                <div class="cpp-tool-path" :title="tool.path">{{ tool.path }}</div>
+                <span v-if="tool.error" class="compile-error">{{ tool.error }}</span>
               </section>
             </div>
           </section>

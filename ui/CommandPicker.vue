@@ -21,7 +21,7 @@ watch([opened, query, () => props.loadEntries, () => props.searchRevision], ([is
   remoteEntries.value = []
   if (!isOpen || !load) return
   const term = value.trim()
-  searchStatus.value = term ? '正在查找…' : '输入函数、类型或变量名'
+  searchStatus.value = term ? '正在查找…' : '目前仅支持 C/C++，请输入函数、类型或变量名'
   if (!term) return
   let current = true
   let timer = setTimeout(refresh, 150)
@@ -30,7 +30,7 @@ watch([opened, query, () => props.loadEntries, () => props.searchRevision], ([is
       const { entries, indexing } = await load(term)
       if (!current) return
       remoteEntries.value = entries
-      searchStatus.value = indexing ? '工程正在索引…' : '没有匹配的工程符号'
+      searchStatus.value = indexing ? '工程正在索引…' : '没有匹配的工程符号，目前仅支持 C/C++'
       if (indexing) timer = setTimeout(refresh, 850)
     } catch (error) {
       if (current) searchStatus.value = error.message || String(error)

@@ -51,6 +51,9 @@ const methods = [
   'implementation',
   'completion',
   'signatureHelp',
+  'inlayHints',
+  'cppTools',
+  'chooseCppTool',
   'prepareRename',
   'renameSymbol',
   'codeActions',
@@ -73,6 +76,11 @@ const bridge = Object.fromEntries(
 )
 contextBridge.exposeInMainWorld('chert', {
   ...bridge,
+  onCppToolChanged(listener: (name: string) => void) {
+    const receive = (_event: Electron.IpcRendererEvent, name: string) => listener(name)
+    ipcRenderer.on('chert:cppToolChanged', receive)
+    return () => ipcRenderer.removeListener('chert:cppToolChanged', receive)
+  },
   onTerminalEvent(listener: (data: unknown) => void) {
     if (typeof listener !== 'function') throw new TypeError('需要终端事件处理函数。')
     const receive = (_event: Electron.IpcRendererEvent, data: unknown) => listener(data)

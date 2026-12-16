@@ -42,6 +42,8 @@ struct Request {
     #[serde(default)]
     language_edit: Value,
     #[serde(default)]
+    hint_range: Option<definition::HintRange>,
+    #[serde(default)]
     documents: HashMap<PathBuf, String>,
     #[serde(default, rename = "diagnosticRevisions")]
     diagnostic_revisions: HashMap<PathBuf, u64>,
@@ -547,6 +549,7 @@ fn main() -> io::Result<()> {
                 | "compilationStatus"
                 | "completion"
                 | "signatureHelp"
+                | "inlayHints"
                 | "prepareRename"
                 | "renameSymbol"
                 | "codeActions"
@@ -557,6 +560,7 @@ fn main() -> io::Result<()> {
                     | "compilationStatus"
                     | "completion"
                     | "signatureHelp"
+                    | "inlayHints"
                     | "codeActions"
             );
             let root = workspace
@@ -592,14 +596,16 @@ fn main() -> io::Result<()> {
                     request.navigation_roots = workspace.roots.clone();
                     request.files.retain(|file| belongs(file));
                     request.documents.retain(|file, _| belongs(file));
-                    for path in request.files.iter().chain(std::iter::once(&request.path)) {
-                        if !request.documents.contains_key(path)
-                            && let Some(bytes) = workspace.opened.get(path)
-                            && let Ok((text, _, _)) = decode(bytes)
-                        {
-                            request
-                                .documents
-                                .insert(path.clone(), text.replace("\r\n", "\n"));
+                    if request.method != "inlayHints" {
+                        for path in request.files.iter().chain(std::iter::once(&request.path)) {
+                            if !request.documents.contains_key(path)
+                                && let Some(bytes) = workspace.opened.get(path)
+                                && let Ok((text, _, _)) = decode(bytes)
+                            {
+                                request
+                                    .documents
+                                    .insert(path.clone(), text.replace("\r\n", "\n"));
+                            }
                         }
                     }
                     if send.send(LanguageTask::Request(root, request)).is_err() {

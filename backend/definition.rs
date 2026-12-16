@@ -13,8 +13,17 @@ use url::Url;
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct CompilationOptions {
     database: Option<PathBuf>,
+    #[serde(skip_serializing)]
+    clangd: Option<PathBuf>,
     #[serde(default)]
     generation: u64,
+}
+
+#[derive(Deserialize)]
+pub struct HintRange {
+    start: usize,
+    end: usize,
+    revision: u64,
 }
 
 #[derive(Default)]
@@ -216,6 +225,22 @@ pub struct Service {
 
 impl Service {
     pub fn request(&mut self, root: PathBuf, request: Request) -> Result<Value> {
+        if request.method == "inlayHints" {
+            // Scrolling must not start a second server or resynchronize all open files.
+            let client = self
+                .indexes
+                .get_mut(&root)
+                .filter(|client| client.compilation == request.compilation)
+                .or_else(|| {
+                    self.editor.as_mut().filter(|client| {
+                        client.root == root && client.compilation == request.compilation
+                    })
+                });
+            return match client {
+                Some(client) => client.inlay_hints(&request),
+                None => Ok(Value::Null),
+            };
+        }
         match request.method.as_str() {
             "stopIndexing" => {
                 self.indexes.remove(&root);
@@ -315,6 +340,7 @@ struct Client {
     serial: u64,
     document_version: u64,
     semantic_legend: Option<Value>,
+    supports_inlay_hints: bool,
     compilation: CompilationOptions,
     compilation_observer: CompilationObserver,
 }
@@ -392,7 +418,11 @@ fn read_message(reader: &mut impl BufRead) -> Result<Value> {
 
 impl Client {
     fn start(root: PathBuf, compilation: CompilationOptions) -> Result<Self> {
-        let executable = std::env::var_os("CHERT_CLANGD").unwrap_or_else(|| "clangd".into());
+        let executable = compilation
+            .clangd
+            .clone()
+            .or_else(|| std::env::var_os("CHERT_CLANGD").map(PathBuf::from))
+            .unwrap_or_else(|| "clangd".into());
         let mut command = Command::new(executable);
         command
             .current_dir(&root)
@@ -427,7 +457,7 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("无法启动 clangd，请安装后加入 PATH，或设置 CHERT_CLANGD。{e}"))?;
+            .map_err(|e| format!("无法启动 clangd，请在设置的 C/C++ 工具链中选择 clangd。{e}"))?;
         let stdout = child.stdout.take().ok_or("无法读取 clangd 输出。")?;
         let input = child.stdin.take().ok_or("无法连接 clangd 输入。")?;
         let stderr = child.stderr.take().ok_or("无法读取 clangd 日志。")?;
@@ -513,6 +543,7 @@ impl Client {
             serial: 0,
             document_version: 0,
             semantic_legend: None,
+            supports_inlay_hints: false,
             compilation,
             compilation_observer,
         };
@@ -534,6 +565,7 @@ impl Client {
                             "contextSupport": true,
                             "completionItem": {"documentationFormat": ["plaintext"], "insertReplaceSupport": true}
                         },
+                        "inlayHint": {"dynamicRegistration": false},
                         "signatureHelp": {
                             "signatureInformation": {
                                 "documentationFormat": ["plaintext"],
@@ -569,6 +601,9 @@ impl Client {
         if encoding.is_some_and(|encoding| encoding != "utf-16") {
             return Err("clangd 返回了不支持的位置编码。".into());
         }
+        client.supports_inlay_hints = initialized
+            .pointer("/capabilities/inlayHintProvider")
+            .is_some_and(|value| value == true || value.is_object());
         let provider = initialized.pointer("/capabilities/semanticTokensProvider");
         if provider
             .and_then(|provider| provider.get("full"))
@@ -747,6 +782,36 @@ impl Client {
         }
         self.documents.insert(path, OpenDocument { text, version });
         Ok(())
+    }
+
+    fn inlay_hints(&mut self, request: &Request) -> Result<Value> {
+        if !self.supports_inlay_hints {
+            return Err("当前 clangd 不支持行内提示，请在 C/C++ 设置中更换版本。".into());
+        }
+        let range = request.hint_range.as_ref().ok_or("缺少行内提示范围。")?;
+        if range.end <= range.start || range.end - range.start > 1000 {
+            return Err("无效的行内提示范围。".into());
+        }
+        let key = log_path_key(&request.path.to_string_lossy());
+        let revision = self
+            .compilation_observer
+            .0
+            .lock()
+            .map_err(|error| error.to_string())?
+            .diagnostics
+            .get(&key)
+            .and_then(|doc| doc.revision);
+        if revision != Some(range.revision) {
+            return Ok(Value::Null);
+        }
+        self.call(
+            "textDocument/inlayHint",
+            json!({
+                "textDocument": {"uri":uri(&request.path)?},
+                "range":{"start":{"line":range.start,"character":0},
+                         "end":{"line":range.end,"character":0}}
+            }),
+        )
     }
 
     fn request(&mut self, mut request: Request) -> Result<Value> {
