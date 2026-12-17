@@ -1,6 +1,6 @@
 .preferences {
-  width: min(960px, calc(100vw - 48px));
-  height: min(620px, calc(100vh - 48px));
+  width: min(1140px, calc(100vw - 40px));
+  height: min(716px, calc(100vh - 40px));
   max-width: none;
   max-height: none;
   padding: 0;
@@ -131,9 +131,22 @@
   font-size: 13px;
 }
 .prefs-page h3.cpp-tools-title { margin-top: 24px; }
-.cpp-tools { display: grid; gap: 16px; }
-.cpp-tools .compile-section:first-of-type { border: 0; padding-top: 0; }
-.cpp-tools h5 span {
+#prefs-languages { padding: 0; overflow: hidden; }
+.cpp-options .setting-row { padding: 10px 0; }
+.cpp-options .setting-row:first-child { padding-top: 0; }
+.cpp-options .setting-row:last-child { border-bottom: none; padding-bottom: 0; }
+.cpp-options .switch { flex: none; }
+.cpp-options small { line-height: 1.5; }
+#prefs-languages .compile-project { padding: 14px; }
+#prefs-languages .compile-project-head { min-width: 0; }
+#prefs-languages .language-tools { gap: 12px; }
+#prefs-languages .compile-section { gap: 6px; }
+#prefs-languages .compile-section + .compile-section { padding-top: 10px; }
+.tool-unavailable { color: var(--diagnostic-warning); }
+.tool-unavailable { font-size: 12px; line-height: 1.6; }
+.language-tools { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); }
+.language-tools .compile-section:first-of-type { border: 0; padding-top: 0; }
+.language-tools h5 span {
   margin-left: 8px;
   font-size: 12px;
   font-weight: 500;

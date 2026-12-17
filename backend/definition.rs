@@ -219,104 +219,84 @@ const REFERENCE_PREVIEW_FILE_LIMIT: u64 = 2 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct Service {
-    editor: Option<Client>,
-    indexes: HashMap<PathBuf, Client>,
+    clients: HashMap<PathBuf, Client>,
 }
 
 impl Service {
     pub fn request(&mut self, root: PathBuf, request: Request) -> Result<Value> {
-        if request.method == "inlayHints" {
-            // Scrolling must not start a second server or resynchronize all open files.
-            let client = self
-                .indexes
-                .get_mut(&root)
-                .filter(|client| client.compilation == request.compilation)
-                .or_else(|| {
-                    self.editor.as_mut().filter(|client| {
-                        client.root == root && client.compilation == request.compilation
-                    })
-                });
-            return match client {
-                Some(client) => client.inlay_hints(&request),
-                None => Ok(Value::Null),
-            };
+        if request.method == "stopIndexing" {
+            self.clients.remove(&root);
+            return Ok(Value::Null);
         }
+        let current = self
+            .clients
+            .get_mut(&root)
+            .filter(|client| client.compilation == request.compilation);
         match request.method.as_str() {
-            "stopIndexing" => {
-                self.indexes.remove(&root);
-                return Ok(Value::Null);
+            "inlayHints" => {
+                // Viewport changes must never launch a server.
+                return match current {
+                    Some(client) => client.inlay_hints(&request),
+                    None => Ok(Value::Null),
+                };
             }
             "indexProgress" => {
-                return self
-                    .indexes
-                    .get_mut(&root)
-                    .filter(|client| client.compilation == request.compilation)
+                return current
                     .ok_or("当前编译配置的后台索引已停止。".into())
-                    .and_then(|client| client.index_status());
-            }
-            "indexCompilation" => {
-                if self
-                    .indexes
-                    .get(&root)
-                    .is_none_or(|client| client.compilation != request.compilation)
-                {
-                    let mut client = Client::start(root.clone(), request.compilation)?;
-                    client.warm_index(request.path)?;
-                    self.indexes.insert(root.clone(), client);
-                    if self
-                        .editor
-                        .as_ref()
-                        .is_some_and(|client| client.root == root)
-                    {
-                        self.editor = None;
-                    }
-                }
-                return self
-                    .indexes
-                    .get_mut(&root)
-                    .ok_or("语言服务尚未启动。".into())
-                    .and_then(|client| client.index_status());
+                    .and_then(|client| {
+                        client.last_use = Instant::now();
+                        client.index_status()
+                    });
             }
             _ => {}
         }
-        if let Some(client) = self.indexes.get_mut(&root)
-            && client.compilation == request.compilation
-        {
-            return client.request(request);
+        if current.is_none() {
+            self.clients.remove(&root);
+            let client = Client::start(root.clone(), request.compilation.clone())?;
+            self.clients.insert(root.clone(), client);
         }
-        if self
-            .editor
-            .as_ref()
-            .is_none_or(|client| client.root != root || client.compilation != request.compilation)
-        {
-            self.editor = Some(Client::start(root, request.compilation.clone())?);
-        }
-        let result = self
-            .editor
-            .as_mut()
-            .ok_or("语言服务尚未启动。")?
-            .request(request);
-        if result.is_err() {
-            self.editor = None;
+        let client = self.clients.get_mut(&root).ok_or("语言服务尚未启动。")?;
+        let result = if request.method == "indexCompilation" {
+            if client.documents.is_empty() && !client.warmed {
+                client.warm_index(request.path).and_then(|()| {
+                    client.warmed = true;
+                    client.index_status()
+                })
+            } else {
+                client.index_status()
+            }
+        } else {
+            client.request(request)
+        };
+        client.last_use = Instant::now();
+        if result.is_err() && (!client.warmed || !matches!(client.child.try_wait(), Ok(None))) {
+            self.clients.remove(&root);
         }
         result
     }
 
+    pub fn release_idle(&mut self) {
+        self.clients.retain(|_, client| {
+            !client.documents.is_empty() || client.last_use.elapsed() < Duration::from_secs(300)
+        });
+    }
+
     pub fn retain_roots(&mut self, roots: &[PathBuf]) {
-        self.indexes.retain(|root, _| roots.contains(root));
+        self.clients.retain(|root, _| roots.contains(root));
     }
 
     pub fn close(&mut self, path: &Path) -> Result<()> {
-        for client in self.editor.iter_mut().chain(self.indexes.values_mut()) {
+        for client in self.clients.values_mut() {
             if client.documents.contains_key(path) {
                 client.close(path)?;
+                client.last_use = Instant::now();
             }
         }
         Ok(())
     }
 
     pub fn saved(&mut self, path: PathBuf, text: String) -> Result<()> {
-        for client in self.editor.iter_mut().chain(self.indexes.values_mut()) {
+        for client in self.clients.values_mut() {
             if client.documents.contains_key(&path) {
                 let file_uri = uri(&path)?;
                 client.update_document(path.clone(), text.clone(), None)?;
@@ -332,6 +312,8 @@ impl Service {
 
 struct Client {
     child: Child,
+    last_use: Instant,
+    warmed: bool,
     symbol_index_checked: bool,
     input: ChildStdin,
     messages: Receiver<Result<Value>>,
@@ -535,6 +517,8 @@ impl Client {
         let root_uri = uri(&root)?;
         let mut client = Self {
             child,
+            last_use: Instant::now(),
+            warmed: false,
             symbol_index_checked: false,
             input,
             messages,

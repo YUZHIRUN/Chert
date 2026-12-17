@@ -35,7 +35,8 @@ const compiler = (name) => settings().getByRole('group', { name, exact: true })
 const control = (name) => page.getByRole('button', { name, exact: true })
 async function openSettings() {
   await control('工作台设置').click()
-  await settings().getByRole('tab', { name: 'C/C++', exact: true }).click()
+  await settings().getByRole('tab', { name: '语言工具', exact: true }).click()
+  await settings().getByRole('button', { name: 'C/C++', exact: true }).click()
 }
 async function choose(project, file) {
   await app.evaluate(({ dialog }, selected) => {

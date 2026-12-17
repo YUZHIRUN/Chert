@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 const work = await mkdtemp(join(tmpdir(), 'chert-diagnostics-'))
-const actual = process.argv[2] && resolve(process.argv[2])
+const actual = process.argv[2] && process.argv[2] !== '-' && resolve(process.argv[2])
 const artifacts = process.argv[3] && resolve(process.argv[3])
 const root = actual || join(work, 'workspace')
 const source = actual ? join(root, 'ASW', 'CDD', 'CDD_DRV8705.c') : join(root, 'src', 'drivers', 'sample.c')
 const sibling = join(root, 'src', 'other.c')
+const alpha = join(dirname(source), 'alpha.c')
+const beta = join(dirname(source), 'beta.c')
+const clean = join(dirname(source), 'clean.c')
 const directories = [dirname(dirname(source)), dirname(source)]
 const database = actual ? join(root, '.chert', 'compile', 'Debug', 'compile_commands.json') : join(root, 'compile_commands.json')
 const contents = 'int test_diagnostics(void) {\n    return 1;\n}\n'
@@ -18,7 +21,10 @@ if (!actual) {
   await mkdir(dirname(source), { recursive: true })
   await writeFile(source, contents)
   await writeFile(sibling, '#warning Sibling file warning\n')
-  await writeFile(database, JSON.stringify([source, sibling].map(file => ({
+  const previewFiles = [alpha, beta]
+  for (const path of previewFiles) await writeFile(path, contents.replace('return 1;', 'return 1'))
+  await writeFile(clean, contents)
+  await writeFile(database, JSON.stringify([source, sibling, clean, ...previewFiles].map(file => ({
     directory: root, file, arguments: ['clang', '-c', file],
   }))))
 }
@@ -116,8 +122,13 @@ try {
     item => item.title.toLowerCase() === path.toLowerCase(),
   ), database, { timeout: 90000 })
   assert.ok(await compilation.count())
+  await project.waitFor()
   await page.getByRole('button', { name: '定位当前文件', exact: true }).click()
-  await file.waitFor()
+  await file.waitFor({ timeout: 4000 }).catch(async () => {
+    // clangd creating .cache can interrupt tree expansion on the first launch.
+    await page.getByRole('button', { name: '定位当前文件', exact: true }).click()
+    await file.waitFor()
+  })
   if (artifacts) {
     await page.getByRole('button', { name: '切换主题', exact: true }).click()
     await page.getByRole('menuitemradio', { name: '深色', exact: true }).click()
@@ -223,6 +234,35 @@ try {
   await file.waitFor()
   await file.and(page.locator('[data-diagnostic]')).waitFor({ state: 'detached' })
   if (!actual) {
+    const groupFor = name => problems.locator('.problem-group').filter({ hasText: name })
+    await treeRow(alpha).click()
+    await groupFor('alpha.c').locator('.problem-item').waitFor()
+    await treeRow(beta).click()
+    await groupFor('beta.c').locator('.problem-item').waitFor()
+    assert.equal(await finding.count(), 2, '单击切换预览后应保留两个文件的诊断')
+    assert.equal(await problemButton.getAttribute('aria-description'), '2 个错误，0 个警告')
+    await expectFolders(2, 0)
+    await treeRow(alpha).and(page.locator('[data-diagnostic=error]')).waitFor()
+    await capture('preview-diagnostics.png')
+    await groupFor('alpha.c').locator('.problem-item').click()
+    await page.locator('.tab-current').filter({ hasText: 'alpha.c' }).waitFor()
+    await squiggle.first().waitFor()
+    await editor.locator('.cm-line').filter({ hasText: 'return 1' }).click()
+    await page.keyboard.press('End')
+    await page.keyboard.insertText(';')
+    await editor.locator('.cm-line').filter({ hasText: 'return 1;' }).waitFor()
+    await groupFor('alpha.c').waitFor({ state: 'detached' })
+    await expectFolders(1, 0)
+    assert.equal(await problemButton.getAttribute('aria-description'), '1 个错误，0 个警告')
+    assert.equal(await groupFor('beta.c').count(), 1)
+    await capture('preview-after-fix.png')
+    await treeRow(clean).click()
+    await page.locator('.tab-current').filter({ hasText: 'clean.c' }).waitFor()
+    assert.equal(await groupFor('beta.c').count(), 1)
+    await writeFile(beta, contents)
+    await problems.getByText('暂无问题', { exact: true }).waitFor()
+    await expectFolders(0, 0)
+    console.log('连续预览、跨文件跳转、单文件修复和外部变更清理通过。')
     await treeRow(sibling).dblclick()
     await problems.locator('.problem-item[data-severity=warning]').filter({ hasText: 'Sibling file warning' }).waitFor()
     await expectFolders(0, 1, directories.slice(0, -1))

@@ -1,5 +1,8 @@
 import { HighlightStyle } from '@codemirror/language'
 import { tagHighlighter, tags } from '@lezer/highlight'
+import { loadMode, syntaxVersion } from './languagePackages.js'
+import { languages } from '../desktop/languages.ts'
+export { isCpp } from '../desktop/languages.ts'
 import { javascriptDialect } from './javascriptDialect.js'
 
 function javascriptLanguage(tab) {
@@ -7,17 +10,14 @@ function javascriptLanguage(tab) {
     module.javascript(javascriptDialect(tab.language, tab.path)),
   )
 }
-export function isCpp(languageName) {
-  return languageName === 'c' || languageName === 'cpp'
-}
 const loadCpp = () => import('@codemirror/lang-cpp').then(({ cpp }) => cpp())
 const langs = {
-  c: loadCpp,
   cpp: loadCpp,
   rust: () => import('@codemirror/lang-rust').then((m) => m.rust()),
+  html: () => import('@codemirror/lang-html').then(module => module.html()),
+  css: () => import('@codemirror/lang-css').then(module => module.css()),
   json: () => import('@codemirror/lang-json').then((m) => m.json()),
   javascript: javascriptLanguage,
-  typescript: javascriptLanguage,
   markdown: () => import('@codemirror/lang-markdown').then((m) => m.markdown()),
 }
 const syntaxRules = [
@@ -75,5 +75,8 @@ export function previewStyle(classes) {
 }
 
 export function loadSyntaxLanguage(tab) {
-  return langs[tab.language]?.(tab)
+  const version = syntaxVersion(tab.language)
+  if (version === 'off') return
+  if (version !== 'base') return loadMode(tab.language, version)
+  return langs[languages[tab.language]?.syntax]?.(tab)
 }

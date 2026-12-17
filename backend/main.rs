@@ -405,26 +405,38 @@ fn main() -> io::Result<()> {
         Close(PathBuf),
         Save(PathBuf, String),
         Roots(Vec<PathBuf>),
+        Stop(u64),
     }
     let (send, receive) = mpsc::channel::<LanguageTask>();
     let worker = std::thread::spawn(move || {
         let mut service = definition::Service::default();
-        while let Ok(task) = receive.recv() {
+        loop {
+            let task = receive.recv_timeout(std::time::Duration::from_secs(30));
+            service.release_idle();
             match task {
-                LanguageTask::Request(root, request) => {
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(LanguageTask::Stop(id)) => {
+                    service = definition::Service::default();
+                    if let Err(error) = reply(id, Ok(Value::Null)) {
+                        eprintln!("{error}");
+                        break;
+                    }
+                }
+                Ok(LanguageTask::Request(root, request)) => {
                     let id = request.id;
                     if let Err(error) = reply(id, service.request(root, request)) {
                         eprintln!("{error}");
                         break;
                     }
                 }
-                LanguageTask::Roots(roots) => service.retain_roots(&roots),
-                LanguageTask::Close(path) => {
+                Ok(LanguageTask::Roots(roots)) => service.retain_roots(&roots),
+                Ok(LanguageTask::Close(path)) => {
                     if let Err(error) = service.close(&path) {
                         eprintln!("关闭语言服务文档：{error}");
                     }
                 }
-                LanguageTask::Save(path, text) => {
+                Ok(LanguageTask::Save(path, text)) => {
                     if let Err(error) = service.saved(path, text) {
                         eprintln!("同步保存后的语言服务文档：{error}");
                     }
@@ -509,7 +521,11 @@ fn main() -> io::Result<()> {
         ) {
             search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
         }
-        if request.method == "syntaxTokens" {
+        if request.method == "stopLanguageServices" {
+            if send.send(LanguageTask::Stop(id)).is_err() {
+                reply(id, Err("语言服务已退出。".into()))?;
+            }
+        } else if request.method == "syntaxTokens" {
             if let Some(syntax) = request.syntax {
                 if syntax_send.send((id, syntax)).is_err() {
                     reply(id, Err("语法着色线程已退出。".into()))?;

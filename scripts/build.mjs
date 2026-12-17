@@ -69,14 +69,15 @@ export function buildDevelopmentApp({ onlyIfNeeded = false } = {}) {
   ])
   const shellOutputs = readdirSync('desktop', { recursive: true })
     .filter(name => name.endsWith('.cts')).map(name => join('dist-shell', name.slice(0, -4) + '.cjs'))
-  const shell = needsBuild(['desktop', 'tsconfig.json', ...packageInputs], shellOutputs)
+  const registry = 'desktop/languages.ts'
+  const shell = needsBuild(['desktop', 'tsconfig.json', ...packageInputs], [...shellOutputs, 'dist-shell/languages.js'])
   const uiOutputs = ['dist/index.html', 'dist/chert-window.png']
   if (windows) {
     for (const file of readdirSync('public/terminal/posh-git', { recursive: true, withFileTypes: true })) {
       if (file.isFile()) uiOutputs.push(join('dist', relative('public', join(file.parentPath, file.name))))
     }
   }
-  const ui = needsBuild(['ui', 'public', 'index.html', 'vite.config.mjs', ...packageInputs], uiOutputs)
+  const ui = needsBuild(['ui', registry, 'public', 'index.html', 'vite.config.mjs', ...packageInputs], uiOutputs)
   if (!core && !shell && !ui) return
   if (core) buildCore()
   if (shell) run(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'])

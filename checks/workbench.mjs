@@ -104,8 +104,8 @@ try {
     return {
       width: frame.width,
       height: frame.height,
-      availableWidth: window.innerWidth - 48,
-      availableHeight: window.innerHeight - 48,
+      availableWidth: window.innerWidth - 40,
+      availableHeight: window.innerHeight - 40,
       appearanceOverflow: appearance.scrollHeight - appearance.clientHeight,
       footerInside: footer.bottom <= frame.bottom,
     }
@@ -121,8 +121,8 @@ try {
       [width, height],
     )
     const settings = await measureSettings()
-    assert.ok(Math.abs(settings.width - Math.min(960, settings.availableWidth)) < 1)
-    assert.ok(Math.abs(settings.height - Math.min(620, settings.availableHeight)) < 1)
+    assert.ok(Math.abs(settings.width - Math.min(1140, settings.availableWidth)) < 1)
+    assert.ok(Math.abs(settings.height - Math.min(716, settings.availableHeight)) < 1)
     assert.equal(settings.appearanceOverflow, 0)
     assert.ok(settings.footerInside)
   }

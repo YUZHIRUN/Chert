@@ -41,7 +41,8 @@ const editor = () => page.getByLabel('代码编辑区', { exact: true })
 async function openSettings() {
   if (await settings().isVisible()) return
   await page.getByRole('button', { name: '工作台设置', exact: true }).click()
-  await settings().getByRole('tab', { name: 'C/C++', exact: true }).click()
+  await settings().getByRole('tab', { name: '语言工具', exact: true }).click()
+  await settings().getByRole('button', { name: 'C/C++', exact: true }).click()
 }
 async function loaded(expected = database) {
   await settings().getByText(expected, { exact: true }).first().waitFor()

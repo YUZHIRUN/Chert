@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
-import { clangdPath } from './cppTools.cjs'
+import { cppEnabled } from './languagePacks.cjs'
+import { clangdPath } from './languageTools.cjs'
+import { languageOf, serviceFor } from './languages.js'
 
 export const coreExecutable = join(
   __dirname,
@@ -67,6 +69,23 @@ export class Backend {
 
   constructor(private readonly onDiagnostics: (packet: unknown) => void) {}
 
+  stopLanguages() {
+    return this.current ? this.request('stopLanguageServices') : Promise.resolve()
+  }
+
+  requestLanguage(method: string, data: Record<string, unknown> & { path: string }) {
+    const language = method === 'workspaceSymbols' ? 'cpp' : languageOf(data.path)
+    switch (serviceFor(language, method)) {
+      case 'clangd':
+        if (!cppEnabled()) return Promise.reject(new Error('C/C++ 语言服务已停用。'))
+        return this.request(method, {
+          ...data, compilation: { ...(data.compilation as object), clangd: clangdPath() },
+        })
+      default:
+        return Promise.reject(new Error('当前文件尚不支持此语言服务操作。'))
+    }
+  }
+
   request(
     method: string,
     data: Record<string, unknown> = {},
@@ -74,7 +93,6 @@ export class Backend {
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('窗口已关闭。'))
     if (!this.current) this.current = launch(this.onDiagnostics)
-    if ('compilation' in data) data.compilation = { ...(data.compilation as object), clangd: clangdPath() }
     const service = this.current
     const id = ++this.serial
     return new Promise((resolve, reject) => {

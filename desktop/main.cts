@@ -17,7 +17,9 @@ import { gitRequest } from './git.cjs'
 import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from './iar.cjs'
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
-import { chooseTool, describeTools, formatterPath, loadCppTools } from './cppTools.cjs'
+import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
+import { chooseTool, describeTools, formatterPath, loadLanguageTools } from './languageTools.cjs'
+import { languageOf, serviceFor, type Tool, type Toolchain } from './languages.js'
 import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
@@ -72,6 +74,7 @@ let nextConfirmation = 0
 let quitting = false
 let quitReady = false
 
+let languageWarning: string | undefined
 function argumentPaths(args: string[], workingDirectory = process.cwd()) {
   const launchArgs = args.slice(1)
   const appIndex = app.isPackaged
@@ -184,7 +187,8 @@ handle('syntaxTokens', (state, syntax: unknown) =>
 )
 
 handle('initial', async (state) => {
-  const warnings: string[] = []
+  const warnings: string[] = languageWarning ? [languageWarning] : []
+  languageWarning = undefined
   const files = []
   if (!state.initialized) {
     state.initialized = true
@@ -205,6 +209,7 @@ handle('initial', async (state) => {
     }
   }
   return {
+    languageState: languageState(),
     root: state.workspace.roots[0],
     roots: state.workspace.roots,
     recent,
@@ -562,26 +567,36 @@ handle('create', async (state, text: string, name: string) => {
   state.workspace.track(created.path)
   return created
 })
-handle('cppTools', () => describeTools())
-handle('chooseCppTool', async (state, name: Parameters<typeof chooseTool>[1], automatic: boolean) => {
-  if (!await chooseTool(state.win, name, automatic)) return
+handle('changeLanguage', async (state, id: string, action: string) => {
+  if (!await changePackage(state.win, id, action)) return
+  const tasks = []
   for (const other of windows.values()) {
-    if (!other.win.isDestroyed()) other.win.webContents.send('chert:cppToolChanged', name)
+    if (other.win.isDestroyed()) continue
+    if (id === 'cpp' && !cppEnabled()) tasks.push(other.workspace.backend.stopLanguages())
+    other.win.webContents.send('chert:languagesChanged', languageState())
+  }
+  await Promise.all(tasks)
+})
+handle('languageTools', (_state, group: Toolchain) => describeTools(group))
+handle('chooseLanguageTool', async (state, group: Toolchain, name: Tool, automatic: boolean) => {
+  if (!await chooseTool(state.win, group, name, automatic)) return
+  for (const other of windows.values()) {
+    if (!other.win.isDestroyed()) other.win.webContents.send('chert:languageToolChanged', name)
   }
 })
 handle('inlayHints', (state, path: string, hint_range: unknown, compilation: CompilationOptions) =>
-  state.workspace.backend.request('inlayHints', { path, hint_range, compilation }),
+  state.workspace.backend.requestLanguage('inlayHints', { path, hint_range, compilation }),
 )
 type CompilationOptions = { database?: string; generation?: number }
 for (const method of ['indexCompilation', 'indexProgress', 'stopIndexing']) {
   handle(method, (state, root: string, path: string, compilation?: CompilationOptions) => {
     if (!state.workspace.roots.includes(root) || !within(root, path)) throw Error('请先打开对应工程。')
-    return state.workspace.backend.request(method, { target: root, path, compilation })
+    return state.workspace.backend.requestLanguage(method, { target: root, path, compilation })
   })
 }
 handle('workspaceSymbols', (state, root: string, query: string, compilation?: CompilationOptions) => {
   if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
-  return state.workspace.backend.request('workspaceSymbols', { target: root, path: root, text: query, compilation })
+  return state.workspace.backend.requestLanguage('workspaceSymbols', { target: root, path: root, text: query, compilation })
 })
 for (const method of ['definition', 'implementation', 'hover', 'references', 'completion', 'signatureHelp'])
   handle(
@@ -596,16 +611,17 @@ for (const method of ['definition', 'implementation', 'hover', 'references', 'co
       compilation?: CompilationOptions,
       triggerCharacter?: string,
       headerCompletion?: boolean,
-    ) => state.workspace.backend.request(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion }),
+    ) => state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion }),
   )
 for (const method of ['prepareRename', 'renameSymbol', 'codeActions'])
   handle(method, (state, path: string, line: number, column: number, documents: Record<string, string>,
     files: string[], compilation?: CompilationOptions, language_edit?: unknown) =>
-    state.workspace.backend.request(method, { path, line, column, documents, files, compilation, language_edit }),
+    state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, language_edit }),
   )
 handle('formatDocument', async (state, path: string, text: string, indentation: Parameters<typeof formatCppDocument>[2]) => {
+  if (!cppEnabled()) throw Error('C/C++ 语言服务已停用。')
   if (!state.workspace.opened.has(path) || relative(path, await realpath(path)) !== '' ||
-      !/\.(?:c|h|cc|cpp|cxx|hpp|hh)$/i.test(path))
+      serviceFor(languageOf(path), 'formatDocument') !== 'clang-format')
     throw Error('请先打开 C/C++ 文件。')
   return formatCppDocument(path, text, indentation, await formatterPath())
 })
@@ -622,7 +638,7 @@ for (const method of ['semanticTokens', 'compilationStatus'])
       files: string[],
       compilation?: CompilationOptions,
       diagnosticRevisions?: Record<string, number>,
-    ) => state.workspace.backend.request(method, { path, documents, files, compilation, diagnosticRevisions }),
+    ) => state.workspace.backend.requestLanguage(method, { path, documents, files, compilation, diagnosticRevisions }),
   )
 type Confirmation = {
   title: string
@@ -893,7 +909,8 @@ else {
     .whenReady()
     .then(async () => {
       Menu.setApplicationMenu(null)
-      await loadCppTools()
+      await loadLanguageTools()
+      languageWarning = await loadPackages()
       try {
         const entries: unknown = JSON.parse(readFileSync(profile(), 'utf8'))
         if (Array.isArray(entries))

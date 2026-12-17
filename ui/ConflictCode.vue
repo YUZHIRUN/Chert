@@ -2,6 +2,7 @@
 import { computed, h, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { FileX2 } from '@lucide/vue'
 import { highlightTree } from '@lezer/highlight'
+import { syntaxVersion } from './languagePackages.js'
 import { isCpp, loadSyntaxLanguage, previewInk, previewStyle } from './editorSyntax.js'
 
 const props = defineProps({
@@ -86,9 +87,10 @@ async function cppRows(document, language, from, to) {
 }
 
 async function lezerRows(document, language, path, from, to) {
-  if (lezerDocument?.doc !== document || lezerDocument.language !== language || lezerDocument.path !== path) {
+  const version = syntaxVersion(language)
+  if (lezerDocument?.version !== version || lezerDocument?.doc !== document || lezerDocument.language !== language || lezerDocument.path !== path) {
     const support = await loadSyntaxLanguage({ language, path })
-    lezerDocument = { doc: document, language, path, tree: support?.language.parser.parse(document.toString()) }
+    lezerDocument = { version, doc: document, language, path, tree: support?.language.parser.parse(document.toString()) }
   }
   const { tree } = lezerDocument
   if (!tree) return []
@@ -106,7 +108,7 @@ async function lezerRows(document, language, path, from, to) {
 }
 
 watch([() => props.document, () => props.language, () => props.path, () => props.cppHighlighting,
-  () => colorWindow.value[0], () => colorWindow.value[1]],
+  () => colorWindow.value[0], () => colorWindow.value[1], () => syntaxVersion(props.language)],
 async ([document, language, path, cppHighlighting, from, to], _, onCleanup) => {
   let stale = false
   onCleanup(() => { stale = true })

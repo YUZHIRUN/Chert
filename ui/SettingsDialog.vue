@@ -1,5 +1,5 @@
 <script setup>
-import { ref, nextTick, watch } from 'vue'
+import { ref, nextTick } from 'vue'
 import {
   Monitor,
   Sun,
@@ -7,7 +7,7 @@ import {
   Palette,
   TextCursorInput,
   PanelsTopLeft,
-  FileCode2,
+  Wrench,
   FolderOpen,
   RotateCw,
   Check,
@@ -16,11 +16,16 @@ import {
 } from '@lucide/vue'
 
 import { editorFonts, interfaceFonts, iconThemes, panelSides } from './workbenchPreferences.js'
+import PreferenceSwitch from './PreferenceSwitch.vue'
 import PreferenceChoices from './PreferenceChoices.vue'
 import IarTargetList from './IarTargetList.vue'
 import { pathKey, workspacePathLabel, workspaceRootLabels } from './workspacePaths.js'
 
-defineProps({
+import { languageGroup } from '../desktop/languages.ts'
+import LanguageManager from './LanguageManager.vue'
+
+const props = defineProps({
+  activeLanguage: String,
   compileProjects: { type: Array, default: () => [] },
   choosingDatabase: String,
 })
@@ -78,24 +83,26 @@ const layoutSwitches = [
   { id: 'project-title', label: '在标题栏显示工程名', model: showProjectTitle },
   { id: 'status-bar', label: '显示底部状态栏', model: showStatusBar },
 ]
-const editorSwitches = [
-  { id: 'line-numbers', label: '显示行号', model: lineNumbers },
-  { id: 'auto-save', label: '自动保存', model: autoSave },
-  { id: 'cpp-format-on-save', label: '保存时格式化 C/C++', model: cppFormatOnSave,
-    hint: '使用当前文件的缩进和工程 .clang-format 中的其他样式。' },
-  { id: 'wrap-lines', label: '长行自动折行', model: wrap },
-  { id: 'whitespace', label: '显示空白字符', model: showWhitespace },
-  { id: 'minimap', label: '显示小地图', model: showMinimap },
+const cppSwitches = [
   {
     id: 'cpp-highlighting',
-    label: 'C/C++ 语法着色',
+    label: '语法着色',
     model: cppHighlighting,
     hint: '使用 Tree-sitter 识别语法，连接 clangd 后按工程信息补充语义着色。关闭后以单色显示代码。',
   },
-  { id: 'type-hints', label: 'C/C++ 行内类型提示', model: typeHints,
+  { id: 'type-hints', label: '行内类型提示', model: typeHints,
     hint: '显示自动推导出的类型，例如 C++ 的 auto 变量。' },
-  { id: 'parameter-hints', label: 'C/C++ 行内参数名', model: parameterHints,
+  { id: 'parameter-hints', label: '行内参数名', model: parameterHints,
     hint: '在函数调用处显示参数名。提示不写入源文件。' },
+  { id: 'cpp-format-on-save', label: '保存时格式化', model: cppFormatOnSave,
+    hint: '使用当前文件的缩进和工程 .clang-format 中的其他样式。' },
+]
+const editorSwitches = [
+  { id: 'line-numbers', label: '显示行号', model: lineNumbers },
+  { id: 'auto-save', label: '自动保存', model: autoSave },
+  { id: 'wrap-lines', label: '长行自动折行', model: wrap },
+  { id: 'whitespace', label: '显示空白字符', model: showWhitespace },
+  { id: 'minimap', label: '显示小地图', model: showMinimap },
   { id: 'diagnostic-errors', label: '显示错误提示', model: showDiagnosticErrors },
   { id: 'diagnostic-warnings', label: '显示警告提示', model: showDiagnosticWarnings },
   { id: 'ruler', label: '显示列参考线', model: showRuler },
@@ -118,7 +125,7 @@ const opened = ref(false)
 const sections = [
   ['appearance', '外观', Palette, '主题、字体与图标'],
   ['editor', '编辑器', TextCursorInput, '文字与排版'],
-  ['cpp', 'C/C++', FileCode2, '编译数据库与工具链'],
+  ['languages', '语言工具', Wrench, '语法包与工具链'],
   ['layout', '工作台布局', PanelsTopLeft, '标题栏与侧栏'],
 ]
 const modes = [
@@ -127,10 +134,12 @@ const modes = [
   ['dark', '深色', Moon, '始终使用深色界面'],
 ]
 let opener
+const pathParts = path => path.split(/(?<=[\\/])/)
 function showModal(trigger = document.activeElement, initialPanel = 'appearance') {
   if (dialog.value.open) return
   opener = trigger
-  panel.value = initialPanel
+  selectedGroup.value = initialPanel === 'cpp' ? 'cpp' : languageGroup(props.activeLanguage)
+  panel.value = initialPanel === 'cpp' ? 'languages' : initialPanel
   dialog.value.showModal()
   opened.value = true
   heading.value.focus()
@@ -146,7 +155,7 @@ function restoreFocus() {
   else document.querySelector('.rail-bottom')?.focus()
 }
 function containFocus(event) {
-  const controls = [...dialog.value.querySelectorAll('button, input')].filter(
+  const controls = [...dialog.value.querySelectorAll('button, input, [role="separator"]')].filter(
     (element) => !element.disabled && element.tabIndex >= 0 && element.getClientRects().length,
   )
   const first = controls[0],
@@ -178,37 +187,8 @@ function setSize(value) {
   if (value !== '' && Number.isFinite(number))
     fontSize.value = Math.min(26, Math.max(10, Math.round(number)))
 }
-const tools = ref([])
-const choosingTool = ref(false)
-const toolError = ref('')
-let toolRequest = 0
-function toolMessage(error) {
-  return String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
-}
-async function refreshTools() {
-  const request = ++toolRequest
-  if (!opened.value || panel.value !== 'cpp') return
-  toolError.value = ''
-  try {
-    const result = await window.chert.cppTools()
-    if (request === toolRequest) tools.value = result
-  } catch (error) {
-    if (request === toolRequest) toolError.value = toolMessage(error)
-  }
-}
-async function chooseTool(name, automatic) {
-  choosingTool.value = true
-  toolError.value = ''
-  try {
-    await window.chert.chooseCppTool(name, automatic)
-  } catch (error) {
-    toolError.value = toolMessage(error)
-  } finally {
-    choosingTool.value = false
-  }
-}
-watch([panel, opened], refreshTools)
-defineExpose({ showModal, opened, refreshTools })
+const selectedGroup = ref('cpp')
+defineExpose({ showModal, opened })
 </script>
 <template>
   <Teleport to="body">
@@ -318,23 +298,7 @@ defineExpose({ showModal, opened, refreshTools })
                 </div>
               </div>
               <template v-for="setting in editorSwitches" :key="setting.id">
-                <div class="setting-row">
-                  <div>
-                    <label :for="'switch-' + setting.id">{{ setting.label }}</label>
-                    <small v-if="setting.hint" :id="'hint-' + setting.id">{{ setting.hint }}</small>
-                  </div>
-                  <button
-                    :id="'switch-' + setting.id"
-                    class="switch"
-                    role="switch"
-                    :aria-label="setting.label"
-                    :aria-checked="setting.model.value"
-                    :aria-describedby="setting.hint ? 'hint-' + setting.id : undefined"
-                    @click="setting.model.value = !setting.model.value"
-                  >
-                    <i />
-                  </button>
-                </div>
+                <PreferenceSwitch :id="setting.id" v-model="setting.model.value" :label="setting.label" :hint="setting.hint" />
                 <div v-if="setting.id === 'ruler' && showRuler" class="setting-row">
                   <label for="chert-ruler-column">参考线列号</label>
                   <div class="stepper column-stepper">
@@ -366,13 +330,9 @@ defineExpose({ showModal, opened, refreshTools })
             </div>
             <PreferenceChoices :rows="choiceRows.editor" />
           </section>
-          <section
-            v-show="panel === 'cpp'"
-            id="prefs-cpp"
-            class="prefs-page"
-            role="tabpanel"
-            aria-labelledby="tab-cpp"
-          >
+          <section v-show="panel === 'languages'" id="prefs-languages" class="prefs-page"
+            role="tabpanel" aria-labelledby="tab-languages">
+            <LanguageManager v-if="opened && panel === 'languages'" :initial="selectedGroup">
             <h3>编译数据库</h3>
             <p class="compile-help">用工程的编译参数查找头文件、跳转定义和识别代码类型。</p>
             <p v-if="!compileProjects.length" class="compile-help">打开工程后可查看它的编译配置。</p>
@@ -450,14 +410,14 @@ defineExpose({ showModal, opened, refreshTools })
                       </strong>
                       <span>{{ project.iar.count }} 个源文件</span>
                     </div>
-                    <code :title="project.iar.database">{{ project.iar.database }}</code>
+                    <code :title="project.iar.database"><template v-for="(part, index) in pathParts(project.iar.database)" :key="index">{{ part }}<wbr /></template></code>
                     <p v-if="project.compilation?.status === 'fallback'">
                       当前文件使用 clangd 默认编译参数。
                     </p>
                   </template>
                   <template v-else-if="project.compilation?.status === 'loaded'">
                     <strong class="compile-index-title" role="status">clangd 已加载</strong>
-                    <code v-for="path in project.compilation.files" :key="path" :title="path">{{ path }}</code>
+                    <code v-for="path in project.compilation.files" :key="path" :title="path"><template v-for="(part, index) in pathParts(path)" :key="index">{{ part }}<wbr /></template></code>
                   </template>
                   <p v-else-if="project.compilation?.status === 'fallback'" role="status">
                     未找到可用的编译数据库。clangd 正在使用默认编译参数。
@@ -502,31 +462,12 @@ defineExpose({ showModal, opened, refreshTools })
                 </div>
               </section>
             </div>
-            <h3 class="cpp-tools-title">工具链</h3>
-            <p class="compile-help">应用于本机所有工程。更换 clangd 后会重新加载语言服务。</p>
-            <div class="prefs-group cpp-tools">
-              <p v-if="toolError" role="alert" class="compile-error">{{ toolError }}</p>
-              <span v-else-if="!tools.length" role="status">正在检测本机工具…</span>
-              <section v-for="tool in tools" :key="tool.name" :data-tool="tool.name" class="compile-section">
-                <div class="compile-source-actions">
-                  <h5>{{ tool.name === 'clangd' ? '语言服务' : '代码格式化' }}
-                    <span>{{ tool.name }} {{ tool.version }}</span>
-                  </h5>
-                  <div class="compile-actions">
-                    <button class="compile-action" :disabled="choosingTool"
-                      :aria-pressed="!tool.manual" @click="chooseTool(tool.name, true)">
-                      <RotateCw :size="13" />自动检测
-                    </button>
-                    <button class="compile-action" :disabled="choosingTool"
-                      :aria-pressed="tool.manual" @click="chooseTool(tool.name, false)">
-                      <FolderOpen :size="14" />选择程序…
-                    </button>
-                  </div>
-                </div>
-                <div class="cpp-tool-path" :title="tool.path">{{ tool.path }}</div>
-                <span v-if="tool.error" class="compile-error">{{ tool.error }}</span>
-              </section>
-            </div>
+              <h3 class="cpp-tools-title">编辑与显示</h3>
+              <div class="prefs-group cpp-options">
+                <PreferenceSwitch v-for="setting in cppSwitches" :key="setting.id"
+                  :id="setting.id" v-model="setting.model.value" :label="setting.label" :hint="setting.hint" />
+              </div>
+            </LanguageManager>
           </section>
           <section
             v-show="panel === 'layout'"

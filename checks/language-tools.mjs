@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { _electron as electron } from 'playwright-core'
+import executablePath from 'electron'
+import registry from '../dist-shell/languages.js'
+
+const { languageOf, serviceFor, languages } = registry
+const extensions = new Set()
+for (const [id, language] of Object.entries(languages)) {
+  for (const extension of language.extensions) {
+    assert(!extensions.has(extension), extension)
+    extensions.add(extension)
+    assert.equal(languageOf('dir.with.dots/name.' + extension.toUpperCase()), id)
+  }
+  assert.equal(serviceFor(id, 'completion'), ['c', 'cpp'].includes(id) ? 'clangd' : undefined)
+}
+for (const path of [null, '', 'ts', 'src.c\\Makefile', 'test.constructor', 'demo.c.backup'])
+  assert.equal(languageOf(path), 'text')
+assert.equal(serviceFor('cpp', 'unknown'), undefined)
+assert.equal(serviceFor('c', 'formatDocument'), 'clang-format')
+assert.equal(serviceFor('c', 'references'), 'clangd')
+
+const work = await mkdtemp(join(tmpdir(), 'chert-language-'))
+const root = join(work, 'workspace')
+const profile = join(work, 'profile')
+const source = join(root, 'sample.py')
+const manifest = join(work, 'sdk', 'package.json')
+const server = join(work, 'sdk', 'lib', 'tsserver.js')
+const saved = join(profile, 'language-tools.json')
+const previous = join(work, process.platform === 'win32' ? 'clangd.exe' : 'clangd')
+const env = { ...process.env }
+delete env.ELECTRON_RUN_AS_NODE
+const errors = []
+const artifacts = process.argv[2] && resolve(process.argv[2])
+let app
+try {
+  await mkdir(root)
+  await mkdir(profile)
+  if (artifacts) await mkdir(artifacts, { recursive: true })
+  await writeFile(join(profile, 'cpp-tools.json'), JSON.stringify({ clangd: previous }))
+  await writeFile(source, 'def sample():\n    return 42\n')
+  await mkdir(join(work, 'sdk', 'lib'), { recursive: true })
+  await writeFile(server, 'throw Error("must not execute during discovery")')
+  for (const restart of [false, true]) {
+    app = await electron.launch({ executablePath, env, args: ['.', '--user-data-dir=' + profile, root, source] })
+    const page = await app.firstWindow()
+    page.setDefaultTimeout(15000)
+    page.on('pageerror', error => errors.push(error.message))
+    await page.getByLabel('代码编辑区', { exact: true }).waitFor()
+    await page.locator('.shell > footer').getByText('Python', { exact: true }).waitFor()
+    await page.getByRole('button', { name: '工作台设置', exact: true }).click()
+    await page.getByRole('tab', { name: '语言工具', exact: true }).click()
+    const panel = page.locator('#prefs-languages')
+    const select = name => panel.getByRole('button', { name, exact: true }).click()
+    const row = name => panel.locator('[data-tool="' + name + '"]')
+    await row('python').waitFor()
+    if (!restart && artifacts) await page.locator('dialog.preferences').screenshot({ path: join(artifacts, 'python.png') })
+    if (!restart) {
+      for (const invalid of ['constructor', 'toString', '__proto__', 'shell']) {
+        await assert.rejects(page.evaluate(group => window.chert.languageTools(group), invalid), /未知语言工具组/)
+      }
+      await assert.rejects(page.evaluate(() => window.chert.chooseLanguageTool('web', 'clangd', true)), /未知工具/)
+      await assert.rejects(page.evaluate(path => window.chert.definition(path, 0, 0, {}, []), source), /尚不支持/)
+      await select('Rust')
+      await select('Python')
+      await select('Rust')
+      for (const tool of ['cargo', 'rust-analyzer', 'rustfmt']) await row(tool).waitFor()
+      assert.equal(await row('python').count(), 0)
+      console.log(await panel.locator('.language-tools').innerText())
+      if (artifacts) await page.locator('dialog.preferences').screenshot({ path: join(artifacts, 'rust.png') })
+    }
+    await select('JavaScript / TypeScript')
+    const ts = row('typescript')
+    const manual = ts.locator('button[aria-pressed="true"]').filter({ hasText: '选择文件' })
+    if (!restart) {
+      await row('node').waitFor()
+      console.log(await panel.locator('.language-tools').innerText())
+      if (artifacts) await page.locator('dialog.preferences').screenshot({ path: join(artifacts, 'web.png') })
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+      }, server)
+      await ts.getByText('选择文件…').click()
+      await panel.getByRole('alert').filter({ hasText: '无法确认 TypeScript 版本' }).waitFor()
+      await writeFile(manifest, JSON.stringify({ name: 'typescript', version: '5.8.3' }))
+      await ts.getByText('选择文件…').click()
+    }
+    await manual.waitFor()
+    await ts.getByText('typescript 5.8.3').waitFor()
+    assert.equal(await ts.locator('.cpp-tool-path').innerText(), server)
+    assert.deepEqual(JSON.parse(await readFile(saved, 'utf8')), { clangd: previous, typescript: server })
+    if (restart) {
+      await ts.getByText('自动检测').click()
+      await ts.locator('button[aria-pressed="true"]').filter({ hasText: '自动检测' }).waitFor()
+      assert.deepEqual(JSON.parse(await readFile(saved, 'utf8')), { clangd: previous })
+      await page.getByRole('button', { name: 'C/C++', exact: true }).click()
+      await page.locator('[data-tool="clangd"]').getByText('找不到 clangd', { exact: false }).waitFor()
+    }
+    await page.getByRole('button', { name: '完成', exact: true }).click()
+    await app.close()
+    app = undefined
+  }
+  assert.deepEqual(errors, [])
+  console.log('语言识别、服务隔离、并发切换、工具校验、旧设置兼容、重启及自动检测通过。')
+} finally {
+  if (app) await app.close()
+  await rm(work, { recursive: true, force: true })
+}

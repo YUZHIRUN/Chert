@@ -1,0 +1,29 @@
+import { shallowRef } from 'vue'
+import { languageGroup, modeCatalog } from '../desktop/languages.ts'
+
+export const languageState = shallowRef({ disabled: [], packages: {} })
+export function enabled(group) {
+  return !languageState.value.disabled.includes(group)
+}
+export function syntaxVersion(language) {
+  const group = languageGroup(language)
+  if (group !== 'cpp' && !enabled(group)) return 'off'
+  return languageState.value.packages[language] ?? 'base'
+}
+
+const retries = new Map()
+export async function loadMode(language, version) {
+  const path = 'chert-mode://' + language + '/' + version + '.js'
+  const attempt = retries.get(path) ?? 0
+  const url = attempt ? path + '?retry=' + attempt : path
+  try {
+    const [{ StreamLanguage, LanguageSupport }, mode] = await Promise.all([
+      import('@codemirror/language'), import(/* @vite-ignore */ url),
+    ])
+    return new LanguageSupport(StreamLanguage.define(mode[modeCatalog[language].parser]))
+  } catch (error) {
+    // Chromium caches failed module imports, even after a damaged archive is repaired.
+    retries.set(path, attempt + 1)
+    throw Error('语法包不可用，请在语言工具中重新安装。', { cause: error })
+  }
+}

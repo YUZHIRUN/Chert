@@ -44,6 +44,7 @@ import { definitionLinks } from './editorDefinitionLinks.js'
 import { inlayHints } from './editorInlayHints.js'
 import { cppAssist } from './editorCppAssist.js'
 import { javascriptDialect } from './javascriptDialect.js'
+import { languageState, syntaxVersion } from './languagePackages.js'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
 import { diagnosticDecorations, diagnosticHover, diagnosticMarks, diagnosticsAt, showDiagnosticMarks } from './editorDiagnostics.js'
@@ -298,6 +299,8 @@ const historyEvents = Prec.highest(
   }),
 )
 function languageKey(tab) {
+  const version = syntaxVersion(tab.language)
+  if (version !== 'base') return tab.language + ':' + version
   if (isCpp(tab.language) && props.cppHighlighting) return tab.language + ':tree-sitter'
   if (tab.language === 'text') return 'text:' + (tab.path || tab.name)
   if (tab.language === 'javascript' || tab.language === 'typescript') {
@@ -681,7 +684,12 @@ function loadLanguage() {
   }
   if (loading)
     loading.then(apply)
-      .catch((error) => emit('error', '加载语法着色失败。' + error.message))
+      .catch((error) => {
+        if (!isCurrent()) return
+        configure([])
+        entry.language = null
+        emit('error', '加载语法着色失败。' + error.message)
+      })
   else apply([])
 }
 function currentMatch(doc, row, position, match) {
@@ -781,7 +789,7 @@ function applyDiagnosticMarks() {
 }
 watch(() => props.diagnostic, applyDiagnosticMarks, { flush: 'post' })
 watch(() => props.cppAssistEnabled, updateCppAssist, { flush: 'post' })
-watch([() => props.tab?.language, () => props.tab?.path, () => props.cppHighlighting], loadLanguage)
+watch([() => props.tab?.language, () => props.tab?.path, () => props.cppHighlighting, languageState], loadLanguage)
 watch(
   () => [
     props.dark,

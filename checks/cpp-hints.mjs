@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -134,7 +135,7 @@ try {
     await page.getByRole('button', { name: 'signal.cpp', exact: true }).first().dblclick()
     await parameter.waitFor()
     await press('Control+,')
-    await page.locator('#tab-editor').click()
+    await page.locator('#tab-languages').click()
     await page.locator('#switch-type-hints').click()
     await type.waitFor({ state: 'detached' })
     await parameter.waitFor()
@@ -144,10 +145,39 @@ try {
     await type.waitFor()
     assert.equal(await parameter.count(), 0)
     await page.locator('#switch-parameter-hints').click()
-  } else await press('Control+,')
-  await page.locator('#tab-cpp').click()
+  } else {
+    await press('Control+,')
+    await page.locator('#tab-languages').click()
+  }
   const tools = page.locator('.cpp-tools')
   await tools.locator('[data-tool="clangd"]').waitFor()
+  if (actual && artifacts) {
+    await page.locator('dialog.preferences').screenshot({ path: join(artifacts, 'iar-language.png') })
+    await page.locator('.cpp-options').evaluate(element => element.scrollIntoView({ block: 'center' }))
+    await page.locator('dialog.preferences').screenshot({ path: join(artifacts, 'iar-options.png') })
+  }
+  if (!actual && process.platform === 'win32' && process.env.CHERT_CHECK_PROCESSES === '1') {
+    const mainPid = await app.evaluate(() => process.pid)
+    const clangdProcesses = () => {
+      const command = `$cores = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${mainPid}" | Select-Object -ExpandProperty ProcessId)
+        Get-CimInstance Win32_Process -Filter "Name = 'clangd.exe'" | Where-Object { $cores -contains $_.ParentProcessId } | Select-Object -ExpandProperty ProcessId`
+      return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
+        { encoding: 'utf8', windowsHide: true }).trim().split(/\s+/).filter(Boolean)
+    }
+    const toggle = page.getByRole('switch', { name: 'C/C++ 语言服务', exact: true })
+    await parameter.waitFor()
+    const before = clangdProcesses()
+    assert.equal(before.length, 1)
+    await toggle.click()
+    await parameter.waitFor({ state: 'detached' })
+    assert.deepEqual(clangdProcesses(), [])
+    await toggle.click()
+    await parameter.waitFor()
+    const after = clangdProcesses()
+    assert.equal(after.length, 1)
+    assert.notDeepEqual(after, before)
+    console.log('clangd:', before, '→ [] →', after)
+  }
   await tools.scrollIntoViewIfNeeded()
   console.log(await tools.innerText())
   await shot(actual ? 'iar-tools' : 'cpp-tools')
@@ -166,7 +196,7 @@ try {
       await choose(path)
       await row.getByText('选择程序…').click()
       await row.locator('button[aria-pressed="true"]').filter({ hasText: '选择程序' }).waitFor()
-      const saved = async () => JSON.parse(await readFile(join(profile, 'cpp-tools.json'), 'utf8'))
+      const saved = async () => JSON.parse(await readFile(join(profile, 'language-tools.json'), 'utf8'))
       assert.equal((await saved())[name], path)
       await row.getByText('自动检测').click()
       await row.locator('button[aria-pressed="true"]').filter({ hasText: '自动检测' }).waitFor()
@@ -176,7 +206,7 @@ try {
   await page.getByRole('button', { name: '完成', exact: true }).click()
   await parameter.waitFor()
   if (!actual) {
-    const installed = await page.evaluate(() => window.chert.cppTools())
+    const installed = await page.evaluate(() => window.chert.languageTools('cpp'))
     const clangd = installed.find(tool => tool.name === 'clangd').path
     await app.close()
     app = undefined

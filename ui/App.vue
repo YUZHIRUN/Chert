@@ -1,4 +1,6 @@
 <script setup>
+import { enabled, languageState } from './languagePackages.js'
+import { languageOf, languages, modeCatalog, serviceFor } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -103,6 +105,7 @@ function toggleTerminal() {
 }
 
 const api = window.chert
+const cppEnabled = computed(() => enabled('cpp'))
 const roots = ref([])
 const root = computed(() => roots.value[0] || ''),
   recent = ref([]),
@@ -272,6 +275,7 @@ function setIarState(project, value) {
 }
 
 async function refreshIar(project, reload = false) {
+  if (!cppEnabled.value) return
   const request = Symbol()
   iarRequests.set(project, request)
   const current = () => iarRequests.get(project) === request && roots.value.includes(project)
@@ -308,7 +312,7 @@ async function refreshIar(project, reload = false) {
     const compilation = { database: generated.database, generation }
     const result = { targets, selected, generation, ...generated }
     setIarState(project, { ...result, index: { status: 'waiting' } })
-    const indexing = () => roots.value.includes(project) && iarProjects.value.get(project)?.generation === generation
+    const indexing = () => cppEnabled.value && roots.value.includes(project) && iarProjects.value.get(project)?.generation === generation
     let index = await api.indexCompilation(project, generated.source, compilation)
     while (indexing()) {
       setIarState(project, { ...result, index })
@@ -347,7 +351,14 @@ function selectIarCompilation(project, target) {
   saveIarTarget(project, target)
   refreshIar(project)
 }
+let stopLanguages
 const compilationGeneration = ref(0)
+watch(cppEnabled, active => {
+  compilationGeneration.value++
+  iarRequests.clear()
+  iarProjects.value = new Map()
+  if (active) for (const project of roots.value) refreshIar(project, true)
+}, { flush: 'sync' })
 const iarCompilationOptions = computed((previous) => {
   const entries = [...iarProjects.value].flatMap(([project, value]) =>
     value?.database ? [[project, value.database, value.generation]] : [],
@@ -358,7 +369,7 @@ const iarCompilationOptions = computed((previous) => {
   return entries
 })
 const compilationChange = computed(() => [
-  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value,
+  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
@@ -369,12 +380,12 @@ function compilationOptions(path) {
   if (!manual && iar?.database) return { database: iar.database, generation: iar.generation }
   return { database: manual || undefined, generation: compilationGeneration.value }
 }
-const { records: allDiagnostics, revision: diagnosticRevision } = useDocumentDiagnostics(api, tabs, (path) => {
+const { records: allDiagnostics, revision: diagnosticRevision, releaseDocument, invalidatePreviews } = useDocumentDiagnostics(api, tabs, (path) => {
   const project = owningRoot(path, roots.value)
   const iar = iarProjects.value.get(project)
   const compilation = compilationOptions(path)
-  if (iar?.targets.length && !compilation.database) return null
-  return compilation
+  if (!cppEnabled.value || (iar?.targets.length && !compilation.database)) return null
+  return { ...compilation, project }
 })
 const diagnostics = computed(() => {
   const errors = showDiagnosticErrors.value
@@ -430,7 +441,7 @@ const treeProblems = computed(() => {
   return counts
 })
 const clangdTokens = useClangdTokens(
-  cppHighlighting, roots, tabs, () => editorGroups.map((group) => documentFor(byId(group.activeId))),
+  cppHighlighting, roots, tabs, () => cppEnabled.value ? editorGroups.map((group) => documentFor(byId(group.activeId))) : [],
   compilationChange, diagnosticRevision,
   (path, documents, files, coloring, revisions) =>
     api[coloring ? 'semanticTokens' : 'compilationStatus'](path, documents, files, compilationOptions(path), revisions),
@@ -500,6 +511,7 @@ function openCompilationStatus(event) {
   requestedIarPrompt.value = iarStatusProject.value.root
 }
 const compileStatus = computed(() => {
+  if (!cppEnabled.value) return null
   if (iarStatusProject.value)
     return { label: '选择 IAR 构建配置', title: '选择用于 C/C++ 分析的 IAR 构建配置。' }
   const project = owningRoot(activeDocument.value?.path, roots.value)
@@ -528,7 +540,7 @@ const compileStatus = computed(() => {
   if (status === 'fallback')
     return {
       label: '编译数据库未找到',
-      title: 'clangd 正在使用默认编译参数。可在工作台设置的 C/C++ 页面选择工程的编译数据库。',
+      title: 'clangd 正在使用默认编译参数。可在工作台设置的「语言工具 → C/C++」页面选择工程的编译数据库。',
       warning: true,
     }
   return { label: 'clangd 已连接', title: '暂未确认数据库路径。' }
@@ -567,40 +579,6 @@ async function browseCompileDatabase(project) {
   }
 }
 
-const codeLanguages = {
-  c: 'c',
-  h: 'cpp',
-  cc: 'cpp',
-  cpp: 'cpp',
-  cxx: 'cpp',
-  hpp: 'cpp',
-  hh: 'cpp',
-  rs: 'rust',
-  js: 'javascript',
-  jsx: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  ts: 'typescript',
-  cts: 'typescript',
-  mts: 'typescript',
-  tsx: 'typescript',
-  json: 'json',
-  md: 'markdown',
-  markdown: 'markdown',
-  mdown: 'markdown',
-}
-const names = {
-  c: 'C',
-  cpp: 'C++',
-  rust: 'Rust',
-  javascript: 'JavaScript',
-  typescript: 'TypeScript',
-  json: 'JSON',
-  markdown: 'Markdown',
-  text: '纯文本',
-}
-const languageOf = (path) =>
-  codeLanguages[(fileName(path).split('.').pop() || '').toLowerCase()] || 'text'
 const treeRevision = ref(0)
 const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
 const cppFormatOnSave = ref(localStorage.getItem('chert.cppFormatOnSave') === 'true')
@@ -633,12 +611,45 @@ function notify(notice) {
       if (previewId.value === id) previewId.value = null
     }, 3000)
   }
+  return id
 }
 
 function removeNotification(id) {
   notifications.value = notifications.value.filter((notice) => notice.id !== id)
   if (previewId.value === id) hideNotification()
 }
+
+const offeredLanguages = new Set()
+watch(() => activeDocument.value?.language, language => {
+  if (!language || !Object.hasOwn(modeCatalog, language) || offeredLanguages.has(language)) return
+  const preference = 'chert.ignoreSyntaxOffer.' + language
+  offeredLanguages.add(language)
+  if (languageState.value.packages[language] || localStorage.getItem(preference)) return
+  const label = languages[language].label
+  const dismiss = () => removeNotification(id)
+  const install = async () => {
+    dismiss()
+    if (languageState.value.packages[language]) return
+    try {
+      await api.changeLanguage(language, 'install')
+      notify({ tone: 'info', title: label + ' 语法包已安装' })
+    } catch (error) { notify(operationFailure(error, label + ' 语法包安装失败')) }
+  }
+  const id = notify({
+    offeredLanguage: language, tone: 'info', title: '为 ' + label + ' 开启语法着色？',
+    description: '安装可选语法包后生效。也可以稍后在「语言工具」中离线安装。',
+    actions: [
+      { label: '安装', run: install },
+      { label: '稍后', run: dismiss },
+      { label: '不再提示', run: () => { localStorage.setItem(preference, 'true'); dismiss() } },
+    ],
+  })
+})
+watch(languageState, state => {
+  for (const item of notifications.value) {
+    if (item.offeredLanguage && state.packages[item.offeredLanguage]) removeNotification(item.id)
+  }
+})
 
 function clearNotifications() {
   notifications.value = []
@@ -679,11 +690,14 @@ function tabLabel(tab) {
     ? workspacePathLabel(tab.path, roots.value)
     : tab.name
 }
-function retire(tab) {
+function retire(tab, replaced = false) {
   if (!tab || editorGroups.some((group) => group.ids.includes(tab.id)) ||
     tabs.some((candidate) => candidate.sourceDocument === tab)) return
   const index = tabs.indexOf(tab)
-  if (index >= 0) tabs.splice(index, 1)
+  if (index >= 0) {
+    if (tab.path && !tab.gitDiff) releaseDocument(tab, replaced)
+    tabs.splice(index, 1)
+  }
   layout.recentIds.value = layout.recentIds.value.filter((id) => id !== tab.id)
   if (tab.sourceDocument) return retire(tab.sourceDocument)
   if (tab.path) return api.closeFile(tab.path)
@@ -694,7 +708,7 @@ function activate(tab, group = focusedGroup.value, preview = false) {
   pendingJump = null
   lineBar.value = false
   const previous = layout.open(group, tab, preview)
-  if (previous) Promise.resolve(retire(byId(previous))).catch(fail)
+  if (previous) Promise.resolve(retire(byId(previous), true)).catch(fail)
   nextTick(() => {
     if (group.activeId !== tab.id || focusedId.value !== group.id) return
     if (tab.gitDiff) {
@@ -1298,7 +1312,7 @@ async function closeTabs(selections, { confirmDiscard, beforeDetach } = {}) {
     for (const group of removing) layout.detach(group, tab.id)
   }
   layout.dropEmptyGroups()
-  await Promise.all([...documents.keys()].map(retire))
+  await Promise.all([...documents.keys()].map(tab => retire(tab)))
   if (!applyingRootRemoval.value) nextTick(() => pane.value?.focus())
   return true
 }
@@ -1432,6 +1446,7 @@ function filesChanged(change) {
   }
   scheduleGit([...(change.paths ?? []), ...(change.gitPaths ?? [])])
   if (change.git) return
+  invalidatePreviews(change.paths)
   if (change.structure) {
     treeRevision.value++
     searchPanel.value?.filesChanged(change.pendingChanges)
@@ -1498,10 +1513,10 @@ async function fileOperation(operation, ...args) {
   }
 }
 function isCppDocument(tab) {
-  return !!tab?.path && !tab.missing && ['c', 'cpp'].includes(tab.language)
+  return cppEnabled.value && !!tab?.path && !tab.missing && serviceFor(tab.language) === 'clangd'
 }
 function canLocateDefinition(tab) {
-  return isCppDocument(tab) && !!owningRoot(tab.path, roots.value)
+  return cppEnabled.value && !!tab?.path && !tab.missing && !!serviceFor(tab.language, 'definition') && !!owningRoot(tab.path, roots.value)
 }
 function canUseCppAssist(tab) {
   if (!isCppDocument(tab) || tab.readOnly) return false
@@ -1511,7 +1526,7 @@ function canUseCppAssist(tab) {
 async function requestCppSymbol(method, tab, position, options, headerCompletion) {
   const assistance = ['completion', 'signatureHelp', 'codeActions'].includes(method)
   const available = assistance ? canUseCppAssist(tab) : canLocateDefinition(tab)
-  if (!position || !available) return null
+  if (!position || !available || !serviceFor(tab.language, method)) return null
   const { line, column } = position
   const path = tab.path
   const document = tab.state?.doc
@@ -1548,7 +1563,8 @@ async function requestCppSymbol(method, tab, position, options, headerCompletion
   return result
 }
 function canFormatCpp(tab, saving = false) {
-  return isCppDocument(tab) && !tab.readOnly && !tab.conflict && (!tab.saving || saving) &&
+  return cppEnabled.value && !!tab?.path && !tab.missing && serviceFor(tab.language, 'formatDocument') === 'clang-format' &&
+    !tab.readOnly && !tab.conflict && (!tab.saving || saving) &&
     !treeMutation.value && !rootRemovalPending.value
 }
 
@@ -2041,6 +2057,7 @@ const symbolKinds = { 2: '模块', 3: '命名空间', 5: '类', 6: '方法', 7: 
   9: '构造函数', 10: '枚举', 11: '接口', 12: '函数', 13: '变量', 14: '常量', 22: '枚举成员',
   23: '结构体', 25: '运算符', 26: '类型参数' }
 async function searchSymbols(query) {
+  if (!cppEnabled.value) throw Error('C/C++ 语言服务已停用。')
   const project = symbolProject.value
   if (!project) return { entries: [] }
   const options = compilationOptions(project)
@@ -2533,8 +2550,8 @@ function outside(e) {
   if (!e.target.closest('.menus, .theme-control')) menu.value = ''
 }
 onMounted(async () => {
-  stopTools = api.onCppToolChanged(name => {
-    settings.value?.refreshTools()
+  stopLanguages = api.onLanguagesChanged(state => { languageState.value = state })
+  stopTools = api.onLanguageToolChanged(name => {
     if (name !== 'clangd') return
     compilationGeneration.value += 1
     for (const project of roots.value) if (iarProjects.value.has(project)) refreshIar(project, true)
@@ -2551,6 +2568,7 @@ onMounted(async () => {
   media.addEventListener('change', systemChange)
   try {
     const initial = await api.initial()
+    languageState.value = initial.languageState
     roots.value = initial.roots || (initial.root ? [initial.root] : [])
     const warnings = [...(initial.warnings || [])]
     recent.value = initial.recent
@@ -2574,6 +2592,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   iarRequests.clear()
   for (const timer of iarRefreshTimers.values()) clearTimeout(timer)
+  stopLanguages?.()
   stopTools?.()
   stopWorkbenchDialog?.()
   stopSessionFlush?.()
@@ -3108,7 +3127,7 @@ onBeforeUnmount(() => {
           :title="indentationFor(activeDocument) ? '设置当前文件的缩进' : '自动缩进 · 格式化时读取工程样式'"
           @click="openIndentation">{{ indentationLabel(indentationFor(activeDocument) ?? defaultIndentation) }}</button
         ><span>{{ activeDocument.eol }}</span
-        ><span>UTF-8</span><span>{{ names[activeDocument.language] }}</span>
+        ><span>UTF-8</span><span>{{ languages[activeDocument.language].label }}</span>
       </template>
       <button v-if="compileStatus" type="button" class="compilation-status"
         :class="{ 'compilation-warning': compileStatus.warning }" :title="compileStatus.title"
@@ -3212,6 +3231,7 @@ onBeforeUnmount(() => {
     />
     <SettingsDialog
       ref="settings"
+      :active-language="activeDocument?.language"
       v-model:appearance="appearance"
       v-model:font-size="fontSize"
       v-model:line-numbers="showLineNumbers"

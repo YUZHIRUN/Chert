@@ -24,6 +24,9 @@ async function copyDetails() {
         <strong>{{ notice.title }}</strong>
         <p v-if="notice.description">{{ notice.description }}</p>
       </div>
+      <div v-if="notice.actions" class="notice-detail-actions">
+        <button v-for="action in notice.actions" :key="action.label" type="button" @click="action.run()">{{ action.label }}</button>
+      </div>
       <details v-if="notice.detail" class="notice-details">
         <summary>技术详情</summary>
         <pre>{{ notice.detail }}</pre>
@@ -66,6 +69,8 @@ async function copyDetails() {
   overflow-wrap: anywhere;
   user-select: text;
 }
-.notice-detail-actions { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.notice-detail-actions { margin-top: 6px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .notice-detail-actions button { padding: 3px 5px; border-radius: 4px; color: var(--accent-text); }
+.notice-detail-actions button:hover { background: var(--panel); }
+.notice-detail-actions button:first-child { background: color-mix(in srgb, var(--primary) 10%, transparent); }
 </style>

@@ -52,8 +52,9 @@ const methods = [
   'completion',
   'signatureHelp',
   'inlayHints',
-  'cppTools',
-  'chooseCppTool',
+  'changeLanguage',
+  'languageTools',
+  'chooseLanguageTool',
   'prepareRename',
   'renameSymbol',
   'codeActions',
@@ -76,10 +77,15 @@ const bridge = Object.fromEntries(
 )
 contextBridge.exposeInMainWorld('chert', {
   ...bridge,
-  onCppToolChanged(listener: (name: string) => void) {
+  onLanguagesChanged(listener: (settings: unknown) => void) {
+    const receive = (_event: Electron.IpcRendererEvent, settings: unknown) => listener(settings)
+    ipcRenderer.on('chert:languagesChanged', receive)
+    return () => ipcRenderer.removeListener('chert:languagesChanged', receive)
+  },
+  onLanguageToolChanged(listener: (name: string) => void) {
     const receive = (_event: Electron.IpcRendererEvent, name: string) => listener(name)
-    ipcRenderer.on('chert:cppToolChanged', receive)
-    return () => ipcRenderer.removeListener('chert:cppToolChanged', receive)
+    ipcRenderer.on('chert:languageToolChanged', receive)
+    return () => ipcRenderer.removeListener('chert:languageToolChanged', receive)
   },
   onTerminalEvent(listener: (data: unknown) => void) {
     if (typeof listener !== 'function') throw new TypeError('需要终端事件处理函数。')
