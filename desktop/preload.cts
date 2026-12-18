@@ -53,6 +53,8 @@ const methods = [
   'signatureHelp',
   'inlayHints',
   'changeLanguage',
+  'inspectSupport',
+  'changeSupport',
   'languageTools',
   'chooseLanguageTool',
   'prepareRename',

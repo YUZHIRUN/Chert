@@ -1,0 +1,313 @@
+import { app, dialog, type BrowserWindow } from 'electron'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { delimiter, isAbsolute, join } from 'node:path'
+import { homedir } from 'node:os'
+import { promisify } from 'node:util'
+import { gunzip } from 'node:zlib'
+import { execFile } from 'node:child_process'
+import { Worker } from 'node:worker_threads'
+import { downloadBytes, readPackage } from './languagePacks.cjs'
+import { supportCatalog, type SupportGroup } from './languages.js'
+
+type Tool = typeof supportCatalog[SupportGroup]['tool']
+type Release = { version: string; url: string; archive: string; files: string }
+type Binding = {
+  version: string
+  source: 'online' | 'offline' | 'local'
+  folder: string
+  enabled: boolean
+  generation: number
+}
+const releases: Record<Tool, Release[]> = {
+  taplo: [
+    { version: '0.10.0', url: 'https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-windows-x86_64.gz',
+      archive: '550fdc955343f8a196447a05346ecf8827e391726e4ded577bb00a0a36cf220c',
+      files: '12660d24becf05a78b39133112e91d1bd319b22b8e49660448c222a6858a6827' },
+    { version: '0.9.3', url: 'https://github.com/tamasfe/taplo/releases/download/0.9.3/taplo-full-windows-x86_64.gz',
+      archive: '7fe00275adbb6685bcc08d41a12dc29917970daaf41e83568a75de99739eace4',
+      files: 'a0a0b60a5c9cfb419d1f1530ce0bd405caa20985e791e84ac6d39ad705578d64' },
+  ],
+  prettier: [
+    { version: '3.10.3', url: 'https://registry.npmjs.org/prettier/-/prettier-3.10.3.tgz',
+      archive: 'BTnIlluKDaNehpeqxmLdnGWzqQymkp9A7bk0oPcKBeXaTGreVa0Kc/Wmu/T1baKNCbxvDPBVCaRP4ZGCfL16QA==',
+      files: '9d0fcfbfd49f279de2508d243fc8cb81a344fce25fe6a6fb9e9df4c89653d06b' },
+    { version: '3.7.4', url: 'https://registry.npmjs.org/prettier/-/prettier-3.7.4.tgz',
+      archive: 'v6UNi1+3hSlVvv8fSaoUbggEM5VErKmmpGA7Pl3HF8V6uKY7rvClBOJlH6yNwQtfTueNkGVpOv/mtWL9L4bgRA==',
+      files: '8c98bec232dcc60aadddc910e1e2d966fed3597c79921b70373b2dbe25fd430a' },
+  ],
+}
+const files = ['standalone.js', 'plugins/markdown.js', 'plugins/babel.js', 'plugins/estree.js']
+const unpack = promisify(gunzip)
+const maxArchive = 8 * 1024 * 1024
+const directory = () => join(app.getPath('userData'), 'language-support')
+const preferences = () => join(directory(), 'services.json')
+type Installed = Partial<Record<SupportGroup, Binding>>
+let installed: Installed = {}
+let busy = false
+let generation = 0
+
+function checkGroup(group: string): asserts group is SupportGroup {
+  if (typeof group !== 'string' || !Object.hasOwn(supportCatalog, group)) throw Error('未知语言支持包。')
+}
+function supported(tool: Tool) {
+  return tool === 'prettier' || (process.platform === 'win32' && process.arch === 'x64')
+}
+function location(binding: Binding) {
+  return binding.source === 'local' ? binding.folder : join(directory(), binding.folder)
+}
+function validBinding(binding: Binding, tool: Tool) {
+  return binding && typeof binding.folder === 'string' && typeof binding.enabled === 'boolean' &&
+    releases[tool].some(release => release.version === binding.version) &&
+    (binding.source === 'local' ? isAbsolute(binding.folder) :
+      (binding.source === 'online' || binding.source === 'offline') &&
+      binding.folder.startsWith(tool + '-') && /^(taplo|prettier)-[a-f0-9-]{36}$/.test(binding.folder))
+}
+async function identify(tool: Tool, folder: string) {
+  const hash = createHash('sha256')
+  for (const file of tool === 'taplo' ? ['taplo.exe'] : files) {
+    const path = join(folder, file)
+    const info = await lstat(path)
+    if (!info.isFile() || info.size > 20 * 1024 * 1024) throw Error('无效的工具文件。')
+    hash.update(await readFile(path))
+    if (tool === 'prettier') hash.update('\0')
+  }
+  const digest = hash.digest('hex')
+  return releases[tool].find(item => item.files === digest)
+}
+async function verify(tool: Tool, binding: Binding) {
+  if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
+  const found = await identify(tool, location(binding)).catch(() => undefined)
+  if (found?.version !== binding.version) throw Error('工具文件缺失或校验失败，请重新安装。')
+}
+
+export function supportState() {
+  return installed
+}
+
+export async function loadSupport() {
+  try {
+    const saved = JSON.parse(await readFile(preferences(), 'utf8'))
+    const invalid: string[] = []
+    for (const group of Object.keys(supportCatalog) as SupportGroup[]) {
+      const binding = saved?.[group] as Binding
+      if (!binding) continue
+      const { tool } = supportCatalog[group]
+      if (!validBinding(binding, tool)) {
+        invalid.push(group)
+        continue
+      }
+      const { source, folder, version, enabled } = binding
+      installed[group] = { source, folder, version, enabled, generation: ++generation }
+    }
+    if (invalid.length) return '已跳过无效的语言工具记录，请在设置中重新关联 ' + invalid.join('、') + '。'
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      installed = {}
+      console.error('读取语言支持包记录失败', error)
+      return '语言支持包记录无法读取。已暂停使用可选工具，请检查语言工具设置。'
+    }
+  }
+}
+
+async function findLocal(tool: Tool) {
+  const paths = new Set((process.env.PATH ?? '').split(delimiter)
+    .map(path => path.replace(/^"|"$/g, '')).filter(isAbsolute))
+  if (tool === 'taplo') paths.add(join(homedir(), '.cargo', 'bin'))
+  else if (process.env.APPDATA) paths.add(join(process.env.APPDATA, 'npm'))
+  for (const path of paths) {
+    const folder = tool === 'taplo' ? path : join(path, process.platform === 'win32' ? '.' : '../lib', 'node_modules/prettier')
+    const match = await identify(tool, folder).catch(() => undefined)
+    if (match) return { folder, version: match.version, source: 'local' as const, enabled: true, generation: 0 }
+  }
+}
+
+async function reusable(group: SupportGroup) {
+  const { tool, version } = supportCatalog[group]
+  const current = installed[group]
+  for (const id of Object.keys(installed) as SupportGroup[]) {
+    const candidate = installed[id]
+    if (id === group || !candidate || supportCatalog[id].tool !== tool ||
+        candidate.version !== version) continue
+    if (await verify(tool, candidate).then(() => true, () => false)) return candidate
+  }
+  const local = await findLocal(tool)
+  if (local && (!current || local.version === version)) return local
+}
+
+export async function inspectSupport(group: string) {
+  checkGroup(group)
+  const { tool } = supportCatalog[group]
+  const available = supported(tool)
+  const current = installed[group]
+  const error = current && await verify(tool, current).then(() => undefined, reason => String(reason.message))
+  const item = available && (!current || error || current.version !== supportCatalog[group].version) && await reusable(group)
+  return {
+    available, error, versions: releases[tool].map(r => r.version),
+    reuse: item ? { source: item.source, version: item.version } : null,
+    path: current && location(current),
+  }
+}
+
+// npm archives are verified before parsing. Only catalogued members can become files on disk.
+function prettierMembers(tar: Buffer) {
+  const members = new Map<string, Buffer>()
+  const wanted = [...files, 'LICENSE']
+  for (let offset = 0; offset + 512 <= tar.length;) {
+    const name = tar.toString('ascii', offset, offset + 100).split('\0')[0]
+    const size = parseInt(tar.toString('ascii', offset + 124, offset + 136), 8)
+    if (!name || !Number.isSafeInteger(size) || size < 0 || offset + 512 + size > tar.length) break
+    const member = wanted.find(file => name === 'package/' + file)
+    if (member) members.set(member, tar.subarray(offset + 512, offset + 512 + size))
+    offset += 512 + Math.ceil(size / 512) * 512
+  }
+  if (members.size !== wanted.length) throw Error('格式化工具包不完整。')
+  return members
+}
+
+async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) {
+  const { tool, name, version } = supportCatalog[group]
+  if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
+  let bytes: Buffer
+  if (offline) {
+    const result = await dialog.showOpenDialog(win, {
+      title: '选择 ' + name + ' 官方压缩包', properties: ['openFile'],
+      filters: [{ name, extensions: [tool === 'taplo' ? 'gz' : 'tgz'] }],
+    })
+    if (result.canceled || !result.filePaths[0]) return
+    bytes = await readPackage(result.filePaths[0], maxArchive)
+  } else {
+    const reused = await reusable(group)
+    if (reused) return { ...reused }
+    const release = releases[tool].find(item => item.version === version)
+    if (!release) throw Error('未登记所需版本。')
+    try { bytes = await downloadBytes(release.url, maxArchive, tool === 'taplo' ? 'follow' : 'error') }
+    catch { throw Error('无法下载 ' + name + '，请检查网络或选择离线安装。') }
+  }
+  const digest = tool === 'taplo' ? createHash('sha256').update(bytes).digest('hex') :
+    createHash('sha512').update(bytes).digest('base64')
+  const release = releases[tool].find(item => item.archive === digest)
+  if (!release || (!offline && release.version !== version))
+    throw Error(name + ' 校验失败，请选择支持版本的官方原包。')
+  for (const id of Object.keys(installed) as SupportGroup[]) {
+    const candidate = installed[id]
+    if (candidate && candidate.source !== 'local' && supportCatalog[id].tool === tool &&
+        candidate.version === release.version && await verify(tool, candidate).then(() => true, () => false))
+      return { ...candidate }
+  }
+  const folder = tool + '-' + randomUUID()
+  const target = join(directory(), folder)
+  const payload = await unpack(bytes, { maxOutputLength: 24 * 1024 * 1024 })
+  const binding: Binding = { source: offline ? 'offline' : 'online', folder, version: release.version, enabled: true, generation: 0 }
+  await mkdir(target)
+  try {
+    if (tool === 'taplo') {
+      await writeFile(join(target, 'taplo.exe'), payload)
+      await writeFile(join(target, 'LICENSE'), taploLicense)
+    } else {
+      await mkdir(join(target, 'plugins'))
+      for (const [file, data] of prettierMembers(payload)) await writeFile(join(target, file), data)
+    }
+    await verify(tool, binding)
+    if (tool === 'taplo') {
+      const { stdout } = await promisify(execFile)(join(target, 'taplo.exe'), ['lsp', '--help'],
+        { cwd: target, windowsHide: true, timeout: 6000, maxBuffer: 65536 })
+      if (!stdout.includes('stdio')) throw Error('此 Taplo 构建不支持语言服务。')
+    } else await runFormatter(target, group, group === 'json' ? '{}' : '# Test', 2, false)
+    return binding
+  } catch (error) {
+    await discard(binding, installed)
+    throw error
+  }
+}
+
+async function discard(binding: Binding, keep: Installed) {
+  if (binding.source === 'local' || !/^(taplo|prettier)-[a-f0-9-]{36}$/.test(binding.folder) ||
+      Object.values(keep).some(item => item.folder === binding.folder)) return
+  await rm(location(binding), { force: true, recursive: true, maxRetries: 4, retryDelay: 150 })
+}
+
+export async function changeSupport(win: BrowserWindow, group: string, action: string, changed: () => Promise<void>) {
+  checkGroup(group)
+  if (busy) throw Error('请等待上一次工具操作完成。')
+  busy = true
+  const previous = installed[group]
+  const next = { ...installed }
+  let candidate: Binding | undefined
+  const temporary = preferences() + '.' + randomUUID()
+  try {
+    await mkdir(directory(), { recursive: true })
+    if (action === 'install' || action === 'offline') {
+      candidate = await stage(win, group, action === 'offline')
+      if (!candidate) return false
+      next[group] = { ...candidate, enabled: previous?.enabled ?? true, generation: ++generation }
+    } else if (action === 'uninstall' && previous) delete next[group]
+    else if ((action === 'enable' || action === 'disable') && previous) {
+      if (action === 'enable') await verify(supportCatalog[group].tool, previous)
+      next[group] = { ...previous, enabled: action === 'enable', generation: ++generation }
+    } else throw Error('无效的工具操作。')
+    try {
+      await writeFile(temporary, JSON.stringify(next), { flag: 'wx' })
+      await rename(temporary, preferences())
+    } catch (error) {
+      console.error('保存语言工具安装记录失败', error)
+      try { await rm(temporary, { force: true }) }
+      finally { if (candidate) await discard(candidate, installed) }
+      throw Error('无法保存安装记录。原有工具和设置已保留。')
+    }
+    installed = next
+    await changed()
+    if (previous) await discard(previous, installed)
+    return true
+  } finally { busy = false }
+}
+
+const verified = new WeakMap<Binding, string>()
+export async function supportServer(group: string) {
+  checkGroup(group)
+  const { tool } = supportCatalog[group]
+  if (tool !== 'taplo') throw Error('此工具不提供语言服务。')
+  const item = installed[group]
+  if (!item?.enabled) throw Error('请在语言工具中启用 Taplo。')
+  const path = join(location(item), 'taplo.exe')
+  const info = await lstat(path).catch(() => { throw Error('找不到 Taplo，请在语言工具中重新安装。') })
+  const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':')
+  if (verified.get(item) !== stamp) {
+    await verify(tool, item)
+    verified.set(item, stamp)
+  }
+  if (item !== installed[group]) throw Error('语言服务已切换。')
+  return { executable: path, generation: item.generation }
+}
+
+async function runFormatter(folder: string, group: string, text: string, width: number, tabs: boolean) {
+  const worker = new Worker(join(__dirname, 'prettierWorker.cjs'), {
+    workerData: { folder, group, text, width, tabs }, execArgv: [],
+  })
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(Error('格式化超时。')), 15000)
+      worker.once('message', result => result.error ? reject(Error(result.error)) : resolve(result.text))
+      worker.once('error', reject)
+      worker.once('exit', () => {
+        clearTimeout(timer)
+        reject(Error('格式化工具已退出。'))
+      })
+    })
+  } finally { await worker.terminate() }
+}
+
+export async function formatWithPrettier(group: string, text: string, indentation: { width: number; tabs: boolean } | null) {
+  if (group !== 'json' && group !== 'markdown') throw Error('不支持此文件类型。')
+  const binding = installed[group]
+  if (!binding?.enabled) throw Error('请在语言工具中启用 Prettier。')
+  const { width, tabs } = indentation ?? { width: 2, tabs: false }
+  if (!Number.isInteger(width) || width < 1 || width > 8 || typeof tabs !== 'boolean' ||
+      typeof text !== 'string' || Buffer.byteLength(text) > 32 * 1024 * 1024) throw Error('无效的文档或缩进设置。')
+  await verify('prettier', binding)
+  const result = await runFormatter(location(binding), group, text, width, tabs)
+  if (binding !== installed[group]) throw Error('格式化工具已切换。')
+  return result === text ? [] : [{ from: 0, to: text.length, insert: result }]
+}
+
+const taploLicense = "MIT License\n\nCopyright (c) 2020 Ferenc Tamás\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"

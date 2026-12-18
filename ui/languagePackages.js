@@ -1,9 +1,14 @@
 import { shallowRef } from 'vue'
-import { languageGroup, modeCatalog } from '../desktop/languages.ts'
+import { languageGroup, modeCatalog, supportCatalog } from '../desktop/languages.ts'
 
 export const languageState = shallowRef({ disabled: [], packages: {} })
 export function enabled(group) {
   return !languageState.value.disabled.includes(group)
+}
+export function serviceEnabled(group) {
+  if (!Object.hasOwn(supportCatalog, group)) return enabled(group)
+  const support = languageState.value.support?.[group]
+  return !!support?.enabled
 }
 export function syntaxVersion(language) {
   const group = languageGroup(language)

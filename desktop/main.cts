@@ -18,6 +18,7 @@ import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from '.
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
+import { loadSupport, changeSupport, inspectSupport, supportState, formatWithPrettier } from './languageSupport.cjs'
 import { chooseTool, describeTools, formatterPath, loadLanguageTools } from './languageTools.cjs'
 import { languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
 import { formatCppDocument } from './formatting.cjs'
@@ -209,7 +210,7 @@ handle('initial', async (state) => {
     }
   }
   return {
-    languageState: languageState(),
+    languageState: { ...languageState(), support: supportState() },
     root: state.workspace.roots[0],
     roots: state.workspace.roots,
     recent,
@@ -567,14 +568,29 @@ handle('create', async (state, text: string, name: string) => {
   state.workspace.track(created.path)
   return created
 })
+handle('inspectSupport', (_state, group: string) => inspectSupport(group))
+handle('changeSupport', (state, group: string, action: string) =>
+  changeSupport(state.win, group, action, async () => {
+    const provider = serviceForGroup(group)?.provider
+    await Promise.all([...windows.values()].map(async other => {
+      if (other.win.isDestroyed()) return
+      try {
+        if (provider) await other.workspace.backend.stopLanguages(provider)
+      } finally {
+        if (!other.win.isDestroyed())
+          other.win.webContents.send('chert:languagesChanged', { ...languageState(), support: supportState() })
+      }
+    }))
+  }),
+)
 handle('changeLanguage', async (state, id: string, action: string) => {
   if (!await changePackage(state.win, id, action)) return
   const tasks = []
   const provider = serviceForGroup(id)?.provider
   for (const other of windows.values()) {
     if (other.win.isDestroyed()) continue
-    if (provider && languageState().disabled.includes(id)) tasks.push(other.workspace.backend.stopLanguages(provider))
-    other.win.webContents.send('chert:languagesChanged', languageState())
+    if (provider === 'clangd' && languageState().disabled.includes(id)) tasks.push(other.workspace.backend.stopLanguages(provider))
+    other.win.webContents.send('chert:languagesChanged', { ...languageState(), support: supportState() })
   }
   await Promise.all(tasks)
 })
@@ -620,10 +636,12 @@ for (const method of ['prepareRename', 'renameSymbol', 'codeActions', 'formatLan
     state.workspace.backend.requestLanguage(method === 'formatLanguageDocument' ? 'formatDocument' : method, { path, line, column, documents, files, compilation, language_edit }),
   )
 handle('formatDocument', async (state, path: string, text: string, indentation: Parameters<typeof formatCppDocument>[2]) => {
+  if (!state.workspace.opened.has(path) || relative(path, await realpath(path)) !== '') throw Error('请先打开文件。')
+  const language = languageOf(path)
+  const formatter = serviceFor(language, 'formatDocument')
+  if (formatter === 'prettier') return formatWithPrettier(language, text, indentation)
+  if (formatter !== 'clang-format') throw Error('此文件没有可用的格式化工具。')
   if (!cppEnabled()) throw Error('C/C++ 语言服务已停用。')
-  if (!state.workspace.opened.has(path) || relative(path, await realpath(path)) !== '' ||
-      serviceFor(languageOf(path), 'formatDocument') !== 'clang-format')
-    throw Error('请先打开 C/C++ 文件。')
   return formatCppDocument(path, text, indentation, await formatterPath())
 })
 handle('editSnapshots', (state, path: string, files: string[]) =>
@@ -912,6 +930,8 @@ else {
       Menu.setApplicationMenu(null)
       await loadLanguageTools()
       languageWarning = await loadPackages()
+      const supportWarning = await loadSupport()
+      if (supportWarning) languageWarning = [languageWarning, supportWarning].filter(Boolean).join(' ')
       try {
         const entries: unknown = JSON.parse(readFileSync(profile(), 'utf8'))
         if (Array.isArray(entries))

@@ -2,8 +2,9 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { languageState } from './languagePacks.cjs'
-import { clangdPath, toolPath } from './languageTools.cjs'
-import { languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, type Tool } from './languages.js'
+import { supportServer } from './languageSupport.cjs'
+import { clangdPath } from './languageTools.cjs'
+import { languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, type Provider } from './languages.js'
 
 export const coreExecutable = join(
   __dirname,
@@ -69,7 +70,7 @@ export class Backend {
 
   constructor(private readonly onDiagnostics: (packet: unknown) => void) {}
 
-  stopLanguages(provider: Tool) {
+  stopLanguages(provider: Provider) {
     return this.current ? this.request('stopLanguageServices', { provider }) : Promise.resolve()
   }
 
@@ -80,17 +81,17 @@ export class Backend {
     const operation = serviceFor(language, method)
     if (!provider || (operation !== provider && operation !== 'lsp'))
       throw Error('当前文件尚不支持此语言服务操作。')
-    if (languageState().disabled.includes(group)) throw Error('语言服务已停用。')
-    const executable = provider === 'clangd' ? clangdPath() : await toolPath(provider)
+    if (provider === 'clangd' && languageState().disabled.includes(group)) throw Error('语言服务已停用。')
+    const managed = provider === 'clangd' ? undefined : await supportServer(group)
+    const executable = managed ? managed.executable : clangdPath()
     if (!executable) throw Error('未找到语言服务器 ' + provider + '，请在语言工具中选择。')
-    if (languageState().disabled.includes(group)) throw Error('语言服务已停用。')
     // Executables and arguments are resolved in the main process, never supplied by the renderer.
     const options = data.compilation as { database?: string; generation?: number } | undefined
     return this.request(method, {
       ...data, server: serverFor(group, executable),
       compilation: provider === 'clangd'
         ? { database: options?.database, generation: options?.generation, clangd: executable }
-        : { generation: options?.generation },
+        : { generation: managed?.generation },
     })
   }
 

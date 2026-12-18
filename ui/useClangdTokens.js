@@ -1,4 +1,4 @@
-import { enabled as groupEnabled } from './languagePackages.js'
+import { serviceEnabled as groupEnabled } from './languagePackages.js'
 import { languageGroup, serviceFor } from '../desktop/languages.ts'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { owningRoot, pathKey } from './workspacePaths.js'

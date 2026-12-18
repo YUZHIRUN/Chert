@@ -47,15 +47,27 @@ export function languageOf(path?: string) {
   return (suffix && byExtension.get(suffix)) || 'text'
 }
 
+export const supportCatalog = {
+  toml: { tool: 'taplo', name: 'Taplo', version: '0.10.0', capabilities: ['实时诊断', '文档格式化'], source: 'GitHub · tamasfe/taplo', size: '4.9 MiB' },
+  json: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['文档格式化'], source: 'npm · prettier', size: '3.2 MiB' },
+  markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
+} as const
+export type SupportGroup = keyof typeof supportCatalog
+export type Provider = 'clangd' | 'taplo'
+
 type LanguageService = {
-  provider: Tool
+  provider: Provider
   formatter?: Tool | 'lsp'
   methods: readonly string[]
   arguments?: readonly string[]
   initializationOptions?: object
   settings?: object
 }
-const services: Partial<Record<Toolchain, LanguageService>> = {
+const services: Record<string, LanguageService> = {
+  toml: {
+    provider: 'taplo', formatter: 'lsp', methods: [], arguments: ['lsp', 'stdio'],
+    settings: { evenBetterToml: { schema: { enabled: false, catalogs: [] } } },
+  },
   cpp: {
     provider: 'clangd', formatter: 'clang-format',
     methods: [
@@ -67,14 +79,14 @@ const services: Partial<Record<Toolchain, LanguageService>> = {
 }
 
 export function serviceForGroup(group: string) {
-  return Object.hasOwn(services, group) ? services[group as Toolchain] : undefined
+  return Object.hasOwn(services, group) ? services[group] : undefined
 }
 
 export function serverFor(group: string, executable: string) {
   const service = serviceForGroup(group)
   if (!service) throw Error('未登记语言服务。')
   if (service.provider === 'clangd') return { kind: 'clangd' }
-  const ids = Object.entries(languages).filter(([, language]) => language.toolchain === group)
+  const ids = Object.entries(languages).filter(([id]) => languageGroup(id) === group)
     .flatMap(([id, language]) => language.extensions.map(extension => [extension, id]))
   return {
     kind: 'standard', id: service.provider, executable, languages: Object.fromEntries(ids),
@@ -83,8 +95,9 @@ export function serverFor(group: string, executable: string) {
 }
 
 export function serviceFor(language: string, method?: string) {
-  const group = languages[language]?.toolchain
-  const service = group && services[group]
+  const group = languageGroup(language)
+  if (method === 'formatDocument' && (group === 'json' || group === 'markdown')) return 'prettier'
+  const service = serviceForGroup(group)
   if (method === 'formatDocument') return service?.formatter
   return service && (!method || method === 'syncDocument' || service.methods.includes(method)) ? service.provider : undefined
 }

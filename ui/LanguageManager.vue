@@ -1,10 +1,11 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { Search, Download, FolderOpen, Trash2, X, Check, ArrowUpCircle } from '@lucide/vue'
-import { languages, languageGroup, toolchains, modeCatalog, latestModeVersion } from '../desktop/languages.ts'
+import { languages, languageGroup, toolchains, modeCatalog, latestModeVersion, supportCatalog } from '../desktop/languages.ts'
 import { languageState, enabled } from './languagePackages.js'
 import FileGlyph from './FileGlyph.vue'
 import PaneDivider from './PaneDivider.vue'
+import LanguageSupport from './LanguageSupport.vue'
 import LanguageTools from './LanguageTools.vue'
 
 const props = defineProps({ initial: String })
@@ -51,12 +52,13 @@ const busy = ref('')
 const failure = ref('')
 const confirming = ref(false)
 const current = computed(() => entries.get(choice.value))
-const installed = item => !item.optional || !!languageState.value.packages[item.id]
+const hasSyntax = item => !item.optional || !!languageState.value.packages[item.id]
+const installed = item => hasSyntax(item) || !!languageState.value.support?.[item.id]
 const version = computed(() => languageState.value.packages[choice.value])
 const groups = computed(() => {
   const query = filter.value.trim().toLowerCase().replace(/^\./, '')
   const results = [...entries.values()].filter(item =>
-    [item.label, item.id, ...item.extensions, ...(toolchains[item.id]?.tools ?? [])]
+    [item.label, item.id, ...item.extensions, supportCatalog[item.id]?.name ?? '', ...(toolchains[item.id]?.tools ?? [])]
       .some(value => value.toLowerCase().includes(query)))
   return [
     { id: 'installed', label: '已安装', items: results.filter(installed) },
@@ -70,7 +72,7 @@ const information = computed(() => {
     : '语言服务已停用。保留基础着色、工程配置和工具路径。'
   if (current.value.optional) return version.value
     ? '按需加载语法着色，停用后保留已安装的文件。'
-    : '安装后支持语法着色。未安装时仍可打开和编辑文件。'
+    : supportCatalog[choice.value] ? '语法着色和语言服务可以分别安装和停用。' : '安装后支持语法着色。未安装时仍可打开和编辑文件。'
   return '内置语法着色，打开这类文件时加载。'
 })
 function reveal() {
@@ -139,7 +141,7 @@ watch(filter, query => {
             <FileGlyph :name="'sample.' + item.extensions[0]" :size="16" />
             <span>{{ item.label }}</span>
             <Download v-if="!installed(item)" :size="13" />
-            <small v-else-if="!enabled(item.id)">停用</small>
+            <small v-else-if="!enabled(item.id) && !languageState.support?.[item.id]?.enabled">停用</small>
           </button>
         </section>
       </div>
@@ -151,8 +153,8 @@ watch(filter, query => {
     <div id="language-detail" ref="pane" class="language-detail">
       <header>
         <h3>{{ current.label }}</h3>
-        <span>{{ current.optional ? (version ? 'v' + version : '可安装') : '内置' }}</span>
-        <label v-if="installed(current)" class="language-toggle">
+        <span>{{ current.optional ? (version ? '语法包 v' + version : languageState.support?.[choice] ? '已安装工具' : '可安装') : '内置' }}</span>
+        <label v-if="hasSyntax(current)" class="language-toggle">
           {{ choice === 'cpp' ? '语言服务' : '语法着色' }}
           <button type="button" role="switch" class="switch" :aria-label="toggleLabel"
             :aria-checked="enabled(choice)" :disabled="!!busy"
@@ -184,6 +186,8 @@ watch(filter, query => {
       </div>
       <p v-if="busy === choice" role="status">正在处理…</p>
       <p v-if="failure" role="alert" class="compile-error">{{ failure }}</p>
+      <LanguageSupport v-if="supportCatalog[choice]" :key="choice" :group="choice" :locked="!!busy"
+        @pending="pending => busy = pending ? 'support' : ''" />
       <slot v-if="choice === 'cpp'" />
       <template v-if="toolchains[choice]">
         <h3 class="cpp-tools-title">工具链</h3>

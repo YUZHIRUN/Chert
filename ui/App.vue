@@ -1,5 +1,5 @@
 <script setup>
-import { enabled, languageState } from './languagePackages.js'
+import { enabled, languageState, serviceEnabled } from './languagePackages.js'
 import { languageOf, languageGroup, languages, modeCatalog, serviceFor } from '../desktop/languages.ts'
 import {
   ref,
@@ -369,12 +369,12 @@ const iarCompilationOptions = computed((previous) => {
   return entries
 })
 const compilationChange = computed(() => [
-  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, languageState.value.disabled,
+  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value, languageState.value.support?.toml?.generation,
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
 function compilationOptions(path, provider = serviceFor(languageOf(path))) {
-  if (provider !== 'clangd') return { generation: 0 }
+  if (provider !== 'clangd') return { generation: languageState.value.support?.[languageGroup(languageOf(path))]?.generation ?? 0 }
   const project = owningRoot(path, roots.value)
   const manual = project && compileDatabases.value[pathKey(project)]?.selected
   const iar = iarProjects.value.get(project)
@@ -387,7 +387,7 @@ const { records: allDiagnostics, revision: diagnosticRevision, releaseDocument, 
   const compilation = compilationOptions(path)
   const language = languageOf(path)
   const provider = serviceFor(language)
-  if (!provider || !enabled(languageGroup(language))) return null
+  if (!provider || !serviceEnabled(languageGroup(language))) return null
   if (provider === 'clangd' && iar?.targets.length && !compilation.database) return null
   return { ...compilation, project, provider }
 })
@@ -1519,7 +1519,7 @@ async function fileOperation(operation, ...args) {
   }
 }
 function documentProvider(tab) {
-  if (tab?.path && !tab.missing && enabled(languageGroup(tab.language))) return serviceFor(tab.language)
+  if (tab?.path && !tab.missing && serviceEnabled(languageGroup(tab.language))) return serviceFor(tab.language)
 }
 function canNavigate(tab, method = 'definition') {
   return !!documentProvider(tab) && !!serviceFor(tab.language, method) && !!owningRoot(tab.path, roots.value)
@@ -1572,7 +1572,7 @@ async function requestLanguageFeature(method, tab, position, options, headerComp
   return result
 }
 function canChangeDocument(tab, saving = false) {
-  return !!documentProvider(tab) &&
+  return !!tab?.path && !tab.missing && serviceEnabled(languageGroup(tab.language)) &&
     !tab.readOnly && !tab.conflict && (!tab.saving || saving) &&
     !treeMutation.value && !rootRemovalPending.value
 }
@@ -2091,7 +2091,7 @@ const symbolKinds = { 2: '模块', 3: '命名空间', 5: '类', 6: '方法', 7: 
   23: '结构体', 25: '运算符', 26: '类型参数' }
 async function searchSymbols(query) {
   const language = symbolLanguage.value
-  if (!enabled(languageGroup(language))) throw Error('语言服务已停用。')
+  if (!serviceEnabled(languageGroup(language))) throw Error('语言服务已停用。')
   const project = symbolProject.value
   if (!project) return { entries: [] }
   const provider = serviceFor(language)

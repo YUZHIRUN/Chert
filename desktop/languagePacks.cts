@@ -30,11 +30,11 @@ function verifiedVersion(bytes: Buffer) {
   throw Error('语言包校验失败。请选择原版 @codemirror/legacy-modes 6.5.4 或 6.5.5 压缩包。')
 }
 
-async function readPackage(path: string) {
+export async function readPackage(path: string, maxBytes = limit) {
   const file = await open(path, 'r')
   try {
     const info = await file.stat()
-    if (!info.isFile() || info.size > limit) throw Error('语言包大小无效。')
+    if (!info.isFile() || info.size > maxBytes) throw Error('语言包大小无效。')
     const bytes = Buffer.alloc(info.size)
     let offset = 0
     while (offset < bytes.length) {
@@ -60,6 +60,27 @@ function moduleSource(bytes: Buffer, version: string, file: string) {
   throw Error('语言包中缺少对应的语法模块。')
 }
 
+export async function downloadBytes(url: string, maxBytes: number, redirect: RequestRedirect = 'error') {
+  const response = await net.fetch(url, {
+    signal: AbortSignal.timeout(45000), redirect, credentials: 'omit',
+  })
+  if (!response.ok || !response.body) throw Error('下载失败，HTTP ' + response.status)
+  const reader = response.body.getReader()
+  const chunks: Buffer[] = []
+  let size = 0
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > maxBytes) {
+      await reader.cancel()
+      throw Error('文件过大')
+    }
+    chunks.push(Buffer.from(value))
+  }
+  return Buffer.concat(chunks)
+}
+
 async function download() {
   const version = latestModeVersion
   try {
@@ -69,23 +90,7 @@ async function download() {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('语言包缓存失效', error)
   }
   try {
-    const response = await net.fetch('https://registry.npmjs.org/@codemirror/legacy-modes/-/legacy-modes-' + version + '.tgz',
-      { signal: AbortSignal.timeout(20000), redirect: 'error', credentials: 'omit' })
-    if (!response.ok || !response.body) throw Error('下载失败')
-    const reader = response.body.getReader()
-    const chunks: Buffer[] = []
-    let size = 0
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      size += value.length
-      if (size > limit) {
-        await reader.cancel()
-        throw Error('文件过大')
-      }
-      chunks.push(Buffer.from(value))
-    }
-    return Buffer.concat(chunks)
+    return await downloadBytes('https://registry.npmjs.org/@codemirror/legacy-modes/-/legacy-modes-' + version + '.tgz', limit)
   } catch {
     throw Error('无法下载语言包，请检查网络，或从本地安装官方 .tgz 文件。')
   }

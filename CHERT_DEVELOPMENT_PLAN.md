@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。下一步为 R12.3 按需安装语言支持包。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。下一步为 R12.4 JavaScript / TypeScript 与 Python。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -351,6 +351,13 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 - 区分只用语法和启用智能服务。优先复用本机工具，缺失时在用户确认后安装所需语言服务器、格式化工具和依赖。显示来源、版本和可用能力，支持离线、校验、更新、停用和卸载。验证安装失败回滚和共享依赖清理。
 - 只从可信登记项启动工具。按平台核对来源、许可证和分发条件，不随安装包预装所有服务。
+
+#### R12.3 Windows 验证记录
+
+- 「工作台设置 → 语言工具」可以按工具名搜索。TOML 使用 [Taplo](https://github.com/tamasfe/taplo/releases) 提供实时诊断和格式化，当前登记 Windows x64 版本。JSON 和 Markdown 源码共用一份 [Prettier](https://www.npmjs.com/package/prettier)，按 `Ctrl+Alt+L` 时启动独立线程，完成后释放。使用内置解析器和编辑器缩进设置，不加载工程配置或第三方插件。
+- 语法包与服务独立启停。启动时只读取安装记录，进入详情时检查已登记版本的本机工具和共享缓存。两款工具均保留 MIT 许可，下载或导入时核对压缩包摘要，启用前校验实际文件。更新后保留原有开关，卸载最后一个使用者才移除托管文件，本机工具只解除关联。
+- Windows 桌面实测 Taplo 0.9.3 → 0.10.0 和 Prettier 3.7.4 → 3.10.3。覆盖离线导入、在线升级、取消、错误包拒绝、安装记录写入失败回滚、缓存损坏与重装、本机复用、跨语言共享与清理。重复 TOML 键触发问题列表和红线，修正后消失。验证三种文件的格式化、JSON 和 Markdown 撤销，以及重启后的工具状态。
+- 复测时在 `artifacts/r12-support/sources` 执行 `npm pack prettier@3.7.4 prettier@3.10.3 --ignore-scripts`，将 Taplo [0.9.3](https://github.com/tamasfe/taplo/releases/download/0.9.3/taplo-full-windows-x86_64.gz) 和 [0.10.0](https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-windows-x86_64.gz) 的原包分别保存为 `taplo-0.9.3-windows-x86_64.gz` 和 `taplo-0.10.0-windows-x86_64.gz`。构建后在根目录执行 `node checks/language-support.mjs artifacts/r12-support/sources artifacts/r12-support/screens`。追加 `--online` 走联网升级，追加 `--syntax` 使用 R12.1B 的 6.5.5 语法包检查独立启停与深色界面。
 
 ### R12.4 JavaScript / TypeScript 与 Python
 
