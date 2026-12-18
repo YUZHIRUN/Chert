@@ -5,6 +5,82 @@ import { join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
 
+const syntaxSamples = {
+  py: [`@cached
+class Sensor:
+    def read(self, channel: list[float]) -> str:
+        gain = max(channel[0], self.limit)
+        self.update(speed=gain)
+        return f"level={gain:.2f}"  # return 42
+`, {
+    cached: 'directive', Sensor: 'type', read: 'fn', channel: 'parameter', float: 'type',
+    max: 'fn', limit: 'member', update: 'fn', speed: 'parameter', return: 'key', level: 'str', '# return': 'comment', '0': 'num',
+  }],
+  js: ['class Device { read(volts) { return this.convert(volts) } }', { Device: 'type', read: 'fn', volts: 'parameter', convert: 'fn' }],
+  ts: ['function scale(signal: number) { return signal * 2 }', { scale: 'fn', signal: 'parameter', number: 'type', '2': 'num' }],
+  html: ['<button id="task">read</button>', { button: 'type', id: 'member', task: 'str' }],
+  css: ['.sensor { width: 12px; color: #ccc; }', { sensor: 'type', width: 'member', '12': 'num', px: 'macro', '#ccc': 'macro' }],
+  json: ['{"value":42,"name":"test"}', { value: 'member', '42': 'num', test: 'str' }],
+  md: ['# Sensor\n\nSee `code` and [view](local.md)', { Sensor: 'type', code: 'str', view: 'type' }],
+  rs: ['fn sample(level: f64) -> f64 { return level.round(); }', { sample: 'fn', level: 'parameter', f64: 'type', round: 'fn' }],
+  java: ['@Deprecated class Sensor { int sample = 42; }', { Deprecated: 'directive', Sensor: 'definition', int: 'type', '42': 'num' }],
+  cs: ['class Sensor { int sample = 42; }', { Sensor: 'definition', int: 'type', '42': 'num' }],
+  sh: ['count=42\necho "$count"', { count: 'definition', echo: 'fn', '42': 'num' }],
+  ps1: ['function Read-Data { Write-Host "test" }', { function: 'key', 'Write-Host': 'fn', test: 'str' }],
+  rb: ['class Sensor\n  def read(value)\n    return value\n  end\nend', { Sensor: 'type', read: 'definition', return: 'key' }],
+  sql: ['SELECT x.name FROM users x WHERE x.id = 42;', { SELECT: 'key', WHERE: 'key', '42': 'num' }],
+  xml: ['<sensor id="temp"/>', { sensor: 'type', id: 'member', temp: 'str' }],
+  yaml: ['enabled: true\ncount: 42', { enabled: 'member', true: 'key', '42': 'num' }],
+  toml: ['[section]\nname = "sensor"\ncount = 42', { section: 'type', name: 'member', sensor: 'str', '42': 'num' }],
+}
+
+async function checkRoles() {
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  for (const theme of ['浅色', '深色']) {
+    await page.getByRole('button', { name: '切换主题' }).click()
+    await page.getByRole('menuitemradio', { name: theme, exact: true }).click()
+    for (const [extension, [sourceText, expected]] of Object.entries(syntaxSamples)) {
+      const name = 'roles.' + extension
+      await page.locator('.tree-row').getByText(name, { exact: true }).click()
+      await page.locator('.tab-current').filter({ hasText: name }).waitFor()
+      if (extension === 'md') {
+        const preview = page.locator('.markdown-tools button[aria-pressed="true"]')
+        if (await preview.count()) await preview.click()
+      }
+      const readColors = ({ sourceText, expected }) => {
+        const lines = [...document.querySelectorAll('.cm-content .cm-line')]
+        if (!lines.length || lines[0].textContent !== sourceText.split('\n')[0]) return ['文件尚未打开']
+        const mismatches = []
+        for (const [token, role] of Object.entries(expected)) {
+          const line = lines.find(line => line.textContent.includes(token))
+          if (!line) { mismatches.push(token); continue }
+          let offset = line.textContent.indexOf(token)
+          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+          let node
+          while ((node = walker.nextNode()) && offset >= node.length) offset -= node.length
+          const probe = document.createElement('span')
+          probe.style.color = 'var(--syntax-' + role + ')'
+          line.appendChild(probe)
+          const target = getComputedStyle(probe).color
+          probe.remove()
+          const actual = node && getComputedStyle(node.parentElement).color
+          if (actual !== target) mismatches.push({ token, role, actual, target })
+        }
+        return mismatches
+      }
+      const args = { sourceText, expected }
+      await page.locator('.cm-content .cm-line span').first().waitFor()
+      const actual = await page.evaluate(readColors, args)
+      assert.deepEqual(actual, [], theme + ' ' + name + ' ' + JSON.stringify(actual))
+    }
+    console.log(theme + ' 语法颜色实际渲染通过', Object.keys(syntaxSamples).join(' '))
+  }
+  await page.locator('.tree-row').getByText('signal.py', { exact: true }).click()
+  await page.keyboard.press('Control+,')
+  await page.locator('#tab-languages').click()
+  await panel().waitFor()
+}
+
 const work = await mkdtemp(join(tmpdir(), 'chert-packs-'))
 const root = join(work, 'files')
 const profile = join(work, 'profile')
@@ -55,6 +131,8 @@ try {
   await mkdir(root)
   if (artifacts) await mkdir(artifacts, { recursive: true })
   await writeFile(source, original)
+  for (const [extension, [text]] of Object.entries(syntaxSamples))
+    await writeFile(join(root, 'roles.' + extension), text)
   await launch(true)
   const search = panel().getByLabel('搜索语言或扩展名')
   const divider = panel().getByRole('separator', { name: '调整语言列表和详情宽度' })
@@ -141,6 +219,7 @@ try {
   for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp', 'yaml', 'xml', 'toml']) {
     await page.evaluate(id => window.chert.changeLanguage(id, 'install'), id)
   }
+  await checkRoles()
   for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp', 'yaml', 'xml', 'toml', 'sql']) {
     const exports = await page.evaluate(async id => Object.keys(await import('chert-mode://' + id + '/6.5.5.js')), id)
     const parser = { powershell: 'powerShell', sql: 'standardSQL' }[id] ?? id

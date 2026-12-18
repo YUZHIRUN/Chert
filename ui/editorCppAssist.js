@@ -119,18 +119,18 @@ const signatureState = StateField.define({
   provide: field => showTooltip.from(field),
 })
 
-export function cppAssist({ enabled, complete, signature, report }) {
+export function cppAssist({ enabled, complete, signature, report, cpp }) {
   async function source(context) {
     if (!enabled() || context.state.readOnly) return null
     const { state, pos } = context
     const word = context.matchBefore(/[\p{ID_Continue}]+/u)
     const line = state.doc.lineAt(pos)
     const prefix = state.sliceDoc(line.from, pos)
-    const header = /^\s*#\s*(?:include|include_next)\s*(?:"([^"]*)|<([^>]*))$/.exec(prefix)
+    const header = cpp() && /^\s*#\s*(?:include|include_next)\s*(?:"([^"]*)|<([^>]*))$/.exec(prefix)
     const headerPath = header?.[1] ?? header?.[2]
     const from = header ? pos - headerPath.split('/').at(-1).length : word?.from ?? pos
     const before = state.sliceDoc(Math.max(line.from, from - 2), from)
-    const member = before.endsWith('.') || before.endsWith('->') || before.endsWith('::')
+    const member = before.endsWith('.') || (cpp() && (before.endsWith('->') || before.endsWith('::')))
     if (!header && !context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
       return null
     const syntaxPosition = header ? line.from + prefix.indexOf('#') + 1 : pos
@@ -148,8 +148,8 @@ export function cppAssist({ enabled, complete, signature, report }) {
       return options.length ? { from, options } : null
     } catch (error) {
       if (!cancelled) {
-        if (context.explicit) report('无法获取 C/C++ 补全。' + error.message)
-        else console.warn('无法获取 C/C++ 补全。', error)
+        if (context.explicit) report('无法获取补全。' + error.message)
+        else console.warn('无法获取补全。', error)
       }
       return null
     }
@@ -190,7 +190,7 @@ export function cppAssist({ enabled, complete, signature, report }) {
             this.view.dispatch({ effects: setSignature.of(tooltip) })
           } catch (error) {
             if (generation !== this.generation) return
-            console.warn('无法获取 C/C++ 参数提示。', error)
+            console.warn('无法获取参数提示。', error)
             this.view.dispatch({ effects: setSignature.of(null) })
           }
         }, 135)

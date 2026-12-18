@@ -23,6 +23,8 @@ pub enum Server {
     Standard {
         id: String,
         executable: PathBuf,
+        #[serde(default, rename = "electronNode")]
+        electron_node: bool,
         #[serde(default)]
         arguments: Vec<String>,
         languages: HashMap<String, String>,
@@ -75,12 +77,17 @@ impl Server {
             Self::Clangd => Ok((clangd::command(compilation)?, Value::Null, Value::Null)),
             Self::Standard {
                 executable,
+                electron_node,
                 arguments,
                 initialization_options,
                 settings,
                 ..
             } => {
                 let mut command = Command::new(executable);
+                if *electron_node {
+                    command.env("ELECTRON_RUN_AS_NODE", "1");
+                }
+                command.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
                 command.args(arguments);
                 Ok((command, initialization_options.clone(), settings.clone()))
             }

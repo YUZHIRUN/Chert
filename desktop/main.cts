@@ -5,6 +5,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  protocol,
   shell,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -18,13 +19,16 @@ import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from '.
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
-import { loadSupport, changeSupport, inspectSupport, supportState, formatWithPrettier } from './languageSupport.cjs'
+import { loadSupport, changeSupport, inspectSupport, supportState, invalidateSupport, formatWithTool } from './languageSupport.cjs'
 import { chooseTool, describeTools, formatterPath, loadLanguageTools } from './languageTools.cjs'
 import { languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
 import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
 app.setName('Chert')
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'chert-mode', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+}])
 const resource = join(__dirname, '../dist/index.html')
 
 class WindowState {
@@ -597,9 +601,22 @@ handle('changeLanguage', async (state, id: string, action: string) => {
 handle('languageTools', (_state, group: Toolchain) => describeTools(group))
 handle('chooseLanguageTool', async (state, group: Toolchain, name: Tool, automatic: boolean) => {
   if (!await chooseTool(state.win, group, name, automatic)) return
-  for (const other of windows.values()) {
-    if (!other.win.isDestroyed()) other.win.webContents.send('chert:languageToolChanged', name)
-  }
+  const groups = name === 'node' ? ['web', 'python'] : ['web', 'python'].filter(id => id === group)
+  for (const id of groups) invalidateSupport(id)
+  await Promise.all([...windows.values()].map(async other => {
+    if (other.win.isDestroyed()) return
+    try {
+      for (const id of groups) {
+        const provider = serviceForGroup(id)?.provider
+        if (provider) await other.workspace.backend.stopLanguages(provider)
+      }
+    } finally {
+      if (!other.win.isDestroyed()) {
+        if (groups.length) other.win.webContents.send('chert:languagesChanged', { ...languageState(), support: supportState() })
+        other.win.webContents.send('chert:languageToolChanged', name)
+      }
+    }
+  }))
 })
 handle('inlayHints', (state, path: string, hint_range: unknown, compilation: CompilationOptions) =>
   state.workspace.backend.requestLanguage('inlayHints', { path, hint_range, compilation }),
@@ -639,7 +656,7 @@ handle('formatDocument', async (state, path: string, text: string, indentation: 
   if (!state.workspace.opened.has(path) || relative(path, await realpath(path)) !== '') throw Error('请先打开文件。')
   const language = languageOf(path)
   const formatter = serviceFor(language, 'formatDocument')
-  if (formatter === 'prettier') return formatWithPrettier(language, text, indentation)
+  if (formatter === 'prettier' || formatter === 'ruff') return formatWithTool(language, text, indentation)
   if (formatter !== 'clang-format') throw Error('此文件没有可用的格式化工具。')
   if (!cppEnabled()) throw Error('C/C++ 语言服务已停用。')
   return formatCppDocument(path, text, indentation, await formatterPath())

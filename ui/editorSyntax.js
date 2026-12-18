@@ -1,19 +1,28 @@
-import { HighlightStyle } from '@codemirror/language'
-import { tagHighlighter, tags } from '@lezer/highlight'
+import { HighlightStyle, LanguageSupport } from '@codemirror/language'
+import { styleTags, tagHighlighter, tags } from '@lezer/highlight'
 import { loadMode, syntaxVersion } from './languagePackages.js'
 import { languages } from '../desktop/languages.ts'
 export { isCpp } from '../desktop/languages.ts'
 import { javascriptDialect } from './javascriptDialect.js'
 
-function javascriptLanguage(tab) {
-  return import('@codemirror/lang-javascript').then((module) =>
-    module.javascript(javascriptDialect(tab.language, tab.path)),
-  )
+function withRoles(support, roles) {
+  const language = support.language.configure({ props: [styleTags(roles)] })
+  return new LanguageSupport(language, support.support)
+}
+
+async function javascriptLanguage(tab) {
+  const { javascript } = await import('@codemirror/lang-javascript')
+  return withRoles(javascript(javascriptDialect(tab.language, tab.path)), {
+    'ParamList/VariableDefinition ArrowFunction/VariableDefinition': tags.special(tags.variableName),
+    'MethodDeclaration/PropertyDefinition': tags.function(tags.propertyName),
+  })
 }
 const loadCpp = () => import('@codemirror/lang-cpp').then(({ cpp }) => cpp())
 const langs = {
   cpp: loadCpp,
-  rust: () => import('@codemirror/lang-rust').then((m) => m.rust()),
+  rust: () => import('@codemirror/lang-rust').then(({ rust }) => withRoles(rust(), {
+    'Parameter/BoundIdentifier': tags.special(tags.variableName),
+  })),
   html: () => import('@codemirror/lang-html').then(module => module.html()),
   css: () => import('@codemirror/lang-css').then(module => module.css()),
   json: () => import('@codemirror/lang-json').then((m) => m.json()),
@@ -33,7 +42,11 @@ const syntaxRules = [
     fontWeight: 'var(--code-symbol-weight)',
   },
   { tag: [tags.propertyName, tags.attributeName, tags.labelName], color: 'var(--syntax-member)' },
-  { tag: tags.processingInstruction, color: 'var(--syntax-directive)' },
+  { tag: [tags.processingInstruction, tags.meta, tags.annotation, tags.moduleKeyword], color: 'var(--syntax-directive)' },
+  { tag: [tags.special(tags.variableName), tags.self], color: 'var(--syntax-parameter)' },
+  { tag: tags.definition(tags.variableName), color: 'var(--syntax-definition)' },
+  { tag: tags.standard(tags.variableName), color: 'var(--syntax-fn)' },
+  { tag: [tags.escape, tags.unit, tags.color], color: 'var(--syntax-macro)' },
   {
     tag: [
       tags.function(tags.variableName),
@@ -45,17 +58,18 @@ const syntaxRules = [
     fontWeight: 'var(--code-symbol-weight)',
   },
   {
-    tag: [tags.string, tags.character, tags.regexp, tags.attributeValue, tags.escape],
+    tag: [tags.string, tags.character, tags.regexp, tags.attributeValue],
     color: 'var(--syntax-str)',
   },
   {
     tag: [tags.number, tags.bool, tags.atom, tags.null, tags.constant(tags.variableName)],
     color: 'var(--syntax-num)',
   },
-  { tag: tags.meta, color: 'var(--syntax-comment)' },
   { tag: tags.comment, color: 'var(--syntax-comment)', fontStyle: 'italic' },
   { tag: tags.operator, color: 'var(--syntax-operator)' },
   { tag: [tags.punctuation, tags.separator, tags.bracket], color: 'var(--syntax-punctuation)' },
+  { tag: tags.squareBracket, color: 'var(--syntax-bracket-2)' },
+  { tag: tags.brace, color: 'var(--syntax-bracket-3)' },
   { tag: tags.heading, color: 'var(--syntax-type)', fontWeight: '650' },
   { tag: [tags.link, tags.url], color: 'var(--syntax-type)' },
   { tag: tags.monospace, color: 'var(--syntax-str)' },

@@ -47,6 +47,7 @@ import { javascriptDialect } from './javascriptDialect.js'
 import { languageState, syntaxVersion } from './languagePackages.js'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
+import { severityNames, severityLabels } from './diagnosticLevels.js'
 import { diagnosticDecorations, diagnosticHover, diagnosticMarks, diagnosticsAt, showDiagnosticMarks } from './editorDiagnostics.js'
 import EditorMinimap from './EditorMinimap.vue'
 import {
@@ -162,6 +163,7 @@ const definitionNavigation = definitionLinks({
   navigate: (position, pending) => emit('definition', position, pending),
 })
 const assist = cppAssist({
+  cpp: () => isCpp(current?.language),
   enabled: () => props.cppAssistEnabled && !!props.completeCpp && !!props.signatureCpp && current === props.tab,
   complete: (position, trigger, header) => props.completeCpp(current, position, trigger, header),
   signature: position => props.signatureCpp(current, position),
@@ -897,10 +899,10 @@ defineExpose({
     />
     <div v-if="diagnosticOverview" class="diagnostic-overview" role="group" aria-label="诊断位置">
       <button v-for="item in diagnosticTicks" :key="item.line" type="button" class="diagnostic-tick"
-        :data-severity="item.severity === 1 ? 'error' : 'warning'"
+        :data-severity="severityNames[item.severity]"
         :style="{ '--diagnostic-position': (item.line / Math.max(1, (tab.state?.doc.lines ?? 1) - 1) * 100) + '%' }"
         :title="item.message"
-        :aria-label="'跳到第 ' + (item.line + 1) + ' 行' + (item.severity === 1 ? '的错误' : '的警告')"
+        :aria-label="'跳到第 ' + (item.line + 1) + ' 行的' + severityLabels[item.severity]"
         @click="jump(item.line, item.column)"
       />
     </div>
@@ -998,6 +1000,10 @@ defineExpose({
   text-underline-offset: 2px;
   text-decoration-thickness: 1px;
 }
+.code-host :deep(.cm-chert-diagnostic[data-severity='hint']) {
+  text-decoration-color: var(--diagnostic-hint);
+  text-decoration-style: dotted;
+}
 .code-host :deep(.cm-chert-diagnostic[data-severity='error']) {
   text-decoration-color: var(--diagnostic-error);
 }
@@ -1035,6 +1041,7 @@ defineExpose({
   align-self: start;
   margin-top: 6px;
 }
+.code-host :deep(.diagnostic-tooltip-entry p[data-severity="hint"]::before) { background: var(--diagnostic-hint); }
 .code-host :deep(.diagnostic-tooltip-entry p[data-severity="warning"]::before) { background: var(--diagnostic-warning); }
 .code-host :deep(.diagnostic-tooltip-actions) {
   border-top: 1px solid var(--fine);
@@ -1061,6 +1068,7 @@ defineExpose({
   border-radius: 1px;
   background: var(--diagnostic-warning);
 }
+.diagnostic-tick[data-severity='hint']::before { background: var(--diagnostic-hint); }
 .diagnostic-tick[data-severity='error']::before { background: var(--diagnostic-error); }
 .code-editor {
   background: var(--code-canvas);

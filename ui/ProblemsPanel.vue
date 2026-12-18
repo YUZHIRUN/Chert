@@ -1,10 +1,11 @@
 <script setup>
 import { nextTick, ref } from 'vue'
-import { ChevronDown, ChevronRight, CircleAlert, TriangleAlert, X } from '@lucide/vue'
+import { ChevronDown, ChevronRight, CircleAlert, TriangleAlert, Info, X } from '@lucide/vue'
+import { severityNames, severityLabels } from './diagnosticLevels.js'
 import FileGlyph from './FileGlyph.vue'
 import DiagnosticFixes from './DiagnosticFixes.vue'
 
-const props = defineProps({ groups: Array, errors: Number, warnings: Number, showErrors: Boolean,
+const props = defineProps({ groups: Array, errors: Number, warnings: Number, hints: Number, showErrors: Boolean,
   showWarnings: Boolean, requestFixes: Function })
 defineEmits(['hide', 'reveal'])
 const panel = ref(null)
@@ -42,6 +43,9 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
         <span v-if="showWarnings" :data-severity="warnings ? 'warning' : undefined">
           <TriangleAlert :size="13" aria-hidden="true" />{{ warnings }} 个警告
         </span>
+        <span v-if="hints" data-severity="hint">
+          <Info :size="13" aria-hidden="true" />{{ hints }} 个提示
+        </span>
       </div>
       <button type="button" aria-label="关闭问题面板" title="关闭问题面板" @click="$emit('hide')"><X :size="16" /></button>
     </header>
@@ -59,9 +63,10 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
         </button>
         <ul v-if="!collapsed.has(group.path)">
           <li v-for="(item, index) in group.items" :key="index + ':' + JSON.stringify(item)" class="problem-row">
-            <button class="problem-item" :data-severity="item.severity === 1 ? 'error' : 'warning'"
+            <button class="problem-item" :data-severity="severityNames[item.severity]"
+              :title="[severityLabels[item.severity], group.provider, item.code].filter(Boolean).join(' · ')"
               @click="$emit('reveal', group.path, item)">
-              <component :is="item.severity === 1 ? CircleAlert : TriangleAlert" :size="14" aria-hidden="true" />
+              <component :is="item.severity === 1 ? CircleAlert : item.severity === 2 ? TriangleAlert : Info" :size="14" aria-hidden="true" />
               <span class="problem-message">{{ item.message }}</span>
               <span class="problem-position">第 {{ item.line + 1 }} 行，{{ item.column + 1 }} 列</span>
             </button>
@@ -131,4 +136,5 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
 .problem-position { flex: none; white-space: nowrap; }
 [data-severity='error'] { color: var(--diagnostic-error); }
 [data-severity='warning'] { color: var(--diagnostic-warning); }
+[data-severity='hint'] { color: var(--diagnostic-hint); }
 </style>

@@ -2,6 +2,7 @@ import { StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, hoverTooltip } from '@codemirror/view'
 import { createApp } from 'vue'
 import DiagnosticFixes from './DiagnosticFixes.vue'
+import { severityNames, severityLabels } from './diagnosticLevels.js'
 
 export const showDiagnosticMarks = StateEffect.define()
 export const diagnosticMarks = StateField.define({
@@ -31,7 +32,7 @@ export function diagnosticDecorations(doc, items) {
     const range = diagnosticRange(doc, item)
     if (range) marks.push(Decoration.mark({
       class: 'cm-chert-diagnostic',
-      attributes: { 'data-severity': item.severity === 1 ? 'error' : 'warning' },
+      attributes: { 'data-severity': severityNames[item.severity] },
     }).range(range.from, range.to))
   }
   return Decoration.set(marks, true)
@@ -65,7 +66,8 @@ export function diagnosticHover(currentPacket, requestFixes) {
           entry.className = 'diagnostic-tooltip-entry'
           const message = document.createElement('p')
           message.textContent = item.message
-          message.dataset.severity = item.severity === 1 ? 'error' : 'warning'
+          message.dataset.severity = severityNames[item.severity]
+          message.title = [severityLabels[item.severity], packet.provider, item.code].filter(Boolean).join(' · ')
           entry.append(message)
           if (request) {
             const host = document.createElement('div')

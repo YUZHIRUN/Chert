@@ -17,10 +17,6 @@ const groups = new Set([...Object.keys(toolchains), ...Object.keys(modeCatalog),
 let state: LanguageState = { disabled: [], packages: {} }
 let busy = false
 
-protocol.registerSchemesAsPrivileged([{
-  scheme: 'chert-mode', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
-}])
-
 export function languageState() { return state }
 export function cppEnabled() { return !state.disabled.includes('cpp') }
 

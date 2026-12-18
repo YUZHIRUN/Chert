@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
 import registry from '../dist-shell/languages.js'
@@ -14,7 +14,8 @@ for (const [id, language] of Object.entries(languages)) {
     extensions.add(extension)
     assert.equal(languageOf('dir.with.dots/name.' + extension.toUpperCase()), id)
   }
-  assert.equal(serviceFor(id, 'completion'), ['c', 'cpp'].includes(id) ? 'clangd' : undefined)
+  const providers = { c: 'clangd', cpp: 'clangd', javascript: 'typescript-language-server', typescript: 'typescript-language-server', python: 'pyright' }
+  assert.equal(serviceFor(id, 'completion'), providers[id])
 }
 for (const path of [null, '', 'ts', 'src.c\\Makefile', 'test.constructor', 'demo.c.backup'])
   assert.equal(languageOf(path), 'text')
@@ -38,6 +39,21 @@ let app
 try {
   await mkdir(root)
   await mkdir(profile)
+  if (process.platform === 'win32') {
+    const pathKey = Object.keys(env).find(name => name.toLowerCase() === 'path')
+    const directories = [join(work, 'stale'), join(work, 'working')]
+    for (const directory of directories) {
+      const entry = join(directory, 'node_modules', 'typescript')
+      await mkdir(join(entry, 'lib'), { recursive: true })
+      await writeFile(join(entry, 'lib', 'tsserver.js'), 'throw Error("do not execute")')
+      if (directory === directories[1])
+        await writeFile(join(entry, 'package.json'), JSON.stringify({ name: 'typescript', version: '5.9.3' }))
+    }
+    for (const command of ['python', 'node', 'cargo']) {
+      await copyFile(join(env.SystemRoot, 'System32', 'where.exe'), join(directories[0], command + '.exe'))
+    }
+    env[pathKey] = [...directories, env[pathKey]].join(delimiter)
+  }
   if (artifacts) await mkdir(artifacts, { recursive: true })
   await writeFile(join(profile, 'cpp-tools.json'), JSON.stringify({ clangd: previous }))
   await writeFile(source, 'def sample():\n    return 42\n')
@@ -56,13 +72,23 @@ try {
     const select = name => panel.getByRole('button', { name, exact: true }).click()
     const row = name => panel.locator('[data-tool="' + name + '"]')
     await row('python').waitFor()
+    if (!restart && process.platform === 'win32') {
+      const tools = await page.evaluate(async () => (await Promise.all(['python', 'web', 'rust'].map(
+        group => window.chert.languageTools(group)))).flat())
+      for (const name of ['python', 'node', 'cargo', 'typescript']) {
+        const tool = tools.find(tool => tool.name === name)
+        assert.ok(tool.version && !tool.path.includes('stale'), JSON.stringify(tool))
+        if (name === 'typescript') assert.ok(tool.path.startsWith(join(work, 'working')))
+      }
+      console.log('已跳过 PATH 中同名失效的 Python、Node、Cargo 和不完整的 TypeScript。')
+    }
     if (!restart && artifacts) await page.locator('dialog.preferences').screenshot({ path: join(artifacts, 'python.png') })
     if (!restart) {
       for (const invalid of ['constructor', 'toString', '__proto__', 'shell']) {
         await assert.rejects(page.evaluate(group => window.chert.languageTools(group), invalid), /未知语言工具组/)
       }
       await assert.rejects(page.evaluate(() => window.chert.chooseLanguageTool('web', 'clangd', true)), /未知工具/)
-      await assert.rejects(page.evaluate(path => window.chert.definition(path, 0, 0, {}, []), source), /尚不支持/)
+      await assert.rejects(page.evaluate(path => window.chert.definition(path, 0, 0, {}, []), source), /请在语言工具中启用 Pyright/)
       await select('Rust')
       await select('Python')
       await select('Rust')

@@ -47,23 +47,37 @@ export function languageOf(path?: string) {
   return (suffix && byExtension.get(suffix)) || 'text'
 }
 
+const assistance = ['定义跳转', '自动补全', '签名提示', '查找引用', '跨文件重命名', '实时诊断']
 export const supportCatalog = {
+  web: { tool: 'typescript-language-server', name: 'TypeScript Language Server', version: '4.4.1',
+    capabilities: [...assistance, '文档格式化'], source: 'npm · typescript-language-server + typescript 5.9.3', size: '4.7 MiB' },
+  python: { tool: 'pyright', name: 'Pyright', version: '1.1.414', capabilities: assistance, source: 'npm · pyright', size: '4.1 MiB' },
+  pythonFormat: { tool: 'ruff', name: 'Ruff', version: '0.17.8', capabilities: ['文档格式化'], source: 'PyPI · ruff', size: '10 MiB' },
   toml: { tool: 'taplo', name: 'Taplo', version: '0.10.0', capabilities: ['实时诊断', '文档格式化'], source: 'GitHub · tamasfe/taplo', size: '4.9 MiB' },
   json: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['文档格式化'], source: 'npm · prettier', size: '3.2 MiB' },
   markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
 } as const
 export type SupportGroup = keyof typeof supportCatalog
-export type Provider = 'clangd' | 'taplo'
+export type Provider = 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
 
 type LanguageService = {
   provider: Provider
-  formatter?: Tool | 'lsp'
+  formatter?: Tool | 'lsp' | 'ruff'
   methods: readonly string[]
   arguments?: readonly string[]
   initializationOptions?: object
   settings?: object
 }
+const navigation = [
+  'definition', 'references', 'hover', 'completion', 'signatureHelp', 'prepareRename', 'renameSymbol',
+]
 const services: Record<string, LanguageService> = {
+  web: {
+    provider: 'typescript-language-server', formatter: 'lsp', methods: navigation,
+  },
+  python: {
+    provider: 'pyright', formatter: 'ruff', methods: navigation,
+  },
   toml: {
     provider: 'taplo', formatter: 'lsp', methods: [], arguments: ['lsp', 'stdio'],
     settings: { evenBetterToml: { schema: { enabled: false, catalogs: [] } } },
@@ -87,7 +101,8 @@ export function serverFor(group: string, executable: string) {
   if (!service) throw Error('未登记语言服务。')
   if (service.provider === 'clangd') return { kind: 'clangd' }
   const ids = Object.entries(languages).filter(([id]) => languageGroup(id) === group)
-    .flatMap(([id, language]) => language.extensions.map(extension => [extension, id]))
+    .flatMap(([id, language]) => language.extensions.map(extension =>
+      [extension, extension === 'jsx' || extension === 'tsx' ? id + 'react' : id]))
   return {
     kind: 'standard', id: service.provider, executable, languages: Object.fromEntries(ids),
     arguments: service.arguments, initializationOptions: service.initializationOptions, settings: service.settings,

@@ -1,13 +1,15 @@
 import { app, dialog, type BrowserWindow } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { execFile } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
 import { downloadBytes, readPackage } from './languagePacks.cjs'
+import { formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
+import { manualSdk, typescriptPath } from './languageTools.cjs'
 import { supportCatalog, type SupportGroup } from './languages.js'
 
 type Tool = typeof supportCatalog[SupportGroup]['tool']
@@ -20,6 +22,9 @@ type Binding = {
   generation: number
 }
 const releases: Record<Tool, Release[]> = {
+  'typescript-language-server': [nodeReleases['typescript-language-server']],
+  pyright: [nodeReleases.pyright],
+  ruff: [ruffRelease],
   taplo: [
     { version: '0.10.0', url: 'https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-windows-x86_64.gz',
       archive: '550fdc955343f8a196447a05346ecf8827e391726e4ded577bb00a0a36cf220c',
@@ -51,34 +56,50 @@ function checkGroup(group: string): asserts group is SupportGroup {
   if (typeof group !== 'string' || !Object.hasOwn(supportCatalog, group)) throw Error('未知语言支持包。')
 }
 function supported(tool: Tool) {
-  return tool === 'prettier' || (process.platform === 'win32' && process.arch === 'x64')
+  return !['taplo', 'ruff'].includes(tool) || (process.platform === 'win32' && process.arch === 'x64')
 }
 function location(binding: Binding) {
   return binding.source === 'local' ? binding.folder : join(directory(), binding.folder)
 }
+const managedName = /^(taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
 function validBinding(binding: Binding, tool: Tool) {
   return binding && typeof binding.folder === 'string' && typeof binding.enabled === 'boolean' &&
     releases[tool].some(release => release.version === binding.version) &&
     (binding.source === 'local' ? isAbsolute(binding.folder) :
       (binding.source === 'online' || binding.source === 'offline') &&
-      binding.folder.startsWith(tool + '-') && /^(taplo|prettier)-[a-f0-9-]{36}$/.test(binding.folder))
+      binding.folder.startsWith(tool + '-') && managedName.test(binding.folder))
 }
-async function identify(tool: Tool, folder: string) {
+async function digest(tool: Tool | 'typescript', folder: string) {
   const hash = createHash('sha256')
-  for (const file of tool === 'taplo' ? ['taplo.exe'] : files) {
+  for (const file of tool === 'taplo' ? ['taplo.exe'] : tool === 'prettier' ? files : programs[tool]) {
     const path = join(folder, file)
     const info = await lstat(path)
-    if (!info.isFile() || info.size > 20 * 1024 * 1024) throw Error('无效的工具文件。')
+    if (!info.isFile() || info.size > 32 * 1024 * 1024) throw Error('无效的工具文件。')
     hash.update(await readFile(path))
-    if (tool === 'prettier') hash.update('\0')
+    if (tool !== 'taplo') hash.update('\0')
   }
-  const digest = hash.digest('hex')
-  return releases[tool].find(item => item.files === digest)
+  return hash.digest('hex')
+}
+async function identify(tool: Tool, folder: string) {
+  const hash = await digest(tool, folder)
+  return releases[tool].find(item => item.files === hash)
+}
+async function localSdk() {
+  const entry = await typescriptPath()
+  if (!entry) return
+  const hash = await digest('typescript', dirname(dirname(entry))).catch(() => '')
+  if (hash === sdk.files || hash === 'c2d07124a055ea31252c38fba75ec592fe92411880164dfff1f4a3a64d7e952b') return entry
 }
 async function verify(tool: Tool, binding: Binding) {
   if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
   const found = await identify(tool, location(binding)).catch(() => undefined)
   if (found?.version !== binding.version) throw Error('工具文件缺失或校验失败，请重新安装。')
+  if (tool === 'typescript-language-server') {
+    if (binding.source === 'local') {
+      if (!await localSdk()) throw Error('本机 TypeScript 不可用，请重新安装语言服务。')
+    } else if (await digest('typescript', join(location(binding), 'sdk')).catch(() => '') !== sdk.files)
+      throw Error('TypeScript 校验失败，请重新安装语言服务。')
+  }
 }
 
 export function supportState() {
@@ -113,10 +134,11 @@ export async function loadSupport() {
 async function findLocal(tool: Tool) {
   const paths = new Set((process.env.PATH ?? '').split(delimiter)
     .map(path => path.replace(/^"|"$/g, '')).filter(isAbsolute))
+  if (tool === 'typescript-language-server' && !await localSdk()) return
   if (tool === 'taplo') paths.add(join(homedir(), '.cargo', 'bin'))
   else if (process.env.APPDATA) paths.add(join(process.env.APPDATA, 'npm'))
   for (const path of paths) {
-    const folder = tool === 'taplo' ? path : join(path, process.platform === 'win32' ? '.' : '../lib', 'node_modules/prettier')
+    const folder = tool === 'taplo' || tool === 'ruff' ? path : join(path, process.platform === 'win32' ? '.' : '../lib', 'node_modules', tool)
     const match = await identify(tool, folder).catch(() => undefined)
     if (match) return { folder, version: match.version, source: 'local' as const, enabled: true, generation: 0 }
   }
@@ -168,6 +190,26 @@ function prettierMembers(tar: Buffer) {
 async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) {
   const { tool, name, version } = supportCatalog[group]
   if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
+  if (tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
+    if (!offline) {
+      const reused = await reusable(group)
+      if (reused) return { ...reused }
+    }
+    const binding: Binding = { source: offline ? 'offline' : 'online', folder: tool + '-' + randomUUID(), version, enabled: true, generation: 0 }
+    const target = location(binding)
+    await mkdir(target)
+    try {
+      if (!await installService(win, tool, target, offline)) {
+        await discard(binding, installed)
+        return
+      }
+      await verify(tool, binding)
+      return binding
+    } catch (error) {
+      await discard(binding, installed)
+      throw error
+    }
+  }
   let bytes: Buffer
   if (offline) {
     const result = await dialog.showOpenDialog(win, {
@@ -222,7 +264,7 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
 }
 
 async function discard(binding: Binding, keep: Installed) {
-  if (binding.source === 'local' || !/^(taplo|prettier)-[a-f0-9-]{36}$/.test(binding.folder) ||
+  if (binding.source === 'local' || !managedName.test(binding.folder) ||
       Object.values(keep).some(item => item.folder === binding.folder)) return
   await rm(location(binding), { force: true, recursive: true, maxRetries: 4, retryDelay: 150 })
 }
@@ -262,22 +304,45 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
   } finally { busy = false }
 }
 
-const verified = new WeakMap<Binding, string>()
+type ServerInfo = { executable: string; options?: object }
+const verified = new WeakMap<Binding, { stamp: string; server: ServerInfo }>()
+
+export function invalidateSupport(group: string) {
+  if (!Object.hasOwn(supportCatalog, group)) return
+  const key = group as SupportGroup
+  const item = installed[key]
+  if (item) installed[key] = { ...item, generation: ++generation }
+}
+
 export async function supportServer(group: string) {
   checkGroup(group)
-  const { tool } = supportCatalog[group]
-  if (tool !== 'taplo') throw Error('此工具不提供语言服务。')
+  const { tool, name } = supportCatalog[group]
+  if (tool === 'ruff' || tool === 'prettier') throw Error('此工具不提供语言服务。')
   const item = installed[group]
-  if (!item?.enabled) throw Error('请在语言工具中启用 Taplo。')
-  const path = join(location(item), 'taplo.exe')
-  const info = await lstat(path).catch(() => { throw Error('找不到 Taplo，请在语言工具中重新安装。') })
-  const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':')
-  if (verified.get(item) !== stamp) {
+  if (!item?.enabled) throw Error('请在语言工具中启用 ' + name + '。')
+  const folder = location(item)
+  const paths = tool === 'taplo' ? ['taplo.exe'] : [...programs[tool]]
+  const local = tool === 'typescript-language-server'
+    ? manualSdk() ?? (item.source === 'local' ? await typescriptPath() : undefined) : undefined
+  const files = paths.map(path => join(folder, path))
+  if (tool === 'typescript-language-server') {
+    const root = local ? dirname(dirname(local)) : join(folder, 'sdk')
+    files.push(...programs.typescript.map(path => join(root, path)))
+  }
+  const stamp = (await Promise.all(files.map(async path => {
+    const info = await lstat(path).catch(() => { throw Error('找不到 ' + name + '，请在语言工具中重新安装。') })
+    return [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':')
+  }))).join('/')
+  let cached = verified.get(item)
+  if (cached?.stamp !== stamp) {
     await verify(tool, item)
-    verified.set(item, stamp)
+    if (local && !await localSdk()) throw Error('所选 TypeScript 未通过校验，请切换至自动检测或选择官方 5.8.3、5.9.3。')
+    const server = tool === 'taplo' ? { executable: files[0] } : await nodeOptions(tool, folder, local)
+    cached = { stamp, server }
+    verified.set(item, cached)
   }
   if (item !== installed[group]) throw Error('语言服务已切换。')
-  return { executable: path, generation: item.generation }
+  return { ...cached.server, generation: item.generation }
 }
 
 async function runFormatter(folder: string, group: string, text: string, width: number, tabs: boolean) {
@@ -297,16 +362,18 @@ async function runFormatter(folder: string, group: string, text: string, width: 
   } finally { await worker.terminate() }
 }
 
-export async function formatWithPrettier(group: string, text: string, indentation: { width: number; tabs: boolean } | null) {
-  if (group !== 'json' && group !== 'markdown') throw Error('不支持此文件类型。')
-  const binding = installed[group]
-  if (!binding?.enabled) throw Error('请在语言工具中启用 Prettier。')
+export async function formatWithTool(group: string, text: string, indentation: { width: number; tabs: boolean } | null) {
+  if (group !== 'json' && group !== 'markdown' && group !== 'python') throw Error('不支持此文件类型。')
+  const key = group === 'python' ? 'pythonFormat' : group
+  const binding = installed[key]
+  if (!binding?.enabled) throw Error('请在语言工具中启用 ' + supportCatalog[key].name + '。')
   const { width, tabs } = indentation ?? { width: 2, tabs: false }
   if (!Number.isInteger(width) || width < 1 || width > 8 || typeof tabs !== 'boolean' ||
       typeof text !== 'string' || Buffer.byteLength(text) > 32 * 1024 * 1024) throw Error('无效的文档或缩进设置。')
-  await verify('prettier', binding)
-  const result = await runFormatter(location(binding), group, text, width, tabs)
-  if (binding !== installed[group]) throw Error('格式化工具已切换。')
+  await verify(supportCatalog[key].tool, binding)
+  const result = group === 'python' ? await formatPython(location(binding), text, indentation)
+    : await runFormatter(location(binding), group, text, width, tabs)
+  if (binding !== installed[key]) throw Error('格式化工具已切换。')
   return result === text ? [] : [{ from: 0, to: text.length, insert: result }]
 }
 

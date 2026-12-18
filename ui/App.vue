@@ -1,6 +1,6 @@
 <script setup>
 import { enabled, languageState, serviceEnabled } from './languagePackages.js'
-import { languageOf, languageGroup, languages, modeCatalog, serviceFor } from '../desktop/languages.ts'
+import { languageOf, languageGroup, languages, modeCatalog, serviceFor, supportCatalog } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -37,9 +37,11 @@ import {
   Terminal as TerminalIcon,
   GitBranch,
   CircleAlert,
+  Info,
   TriangleAlert,
 } from '@lucide/vue'
 import SettingsDialog from './SettingsDialog.vue'
+import { visiblePacket } from './diagnosticLevels.js'
 import IarTargetPrompt from './IarTargetPrompt.vue'
 import CommandPicker from './CommandPicker.vue'
 import WorkbenchDialog from './WorkbenchDialog.vue'
@@ -213,7 +215,8 @@ watch(typeHints, value => localStorage.setItem('chert.typeHints', String(value))
 watch(parameterHints, value => localStorage.setItem('chert.parameterHints', String(value)))
 const showDiagnosticErrors = ref(localStorage.getItem('chert.diagnosticErrors') !== 'false')
 const showDiagnosticWarnings = ref(localStorage.getItem('chert.diagnosticWarnings') !== 'false')
-const showDiagnostics = computed(() => showDiagnosticErrors.value || showDiagnosticWarnings.value)
+const showDiagnosticHints = ref(localStorage.getItem('chert.diagnosticHints') !== 'false')
+const diagnosticVisibility = computed(() => [false, showDiagnosticErrors.value, showDiagnosticWarnings.value, showDiagnosticHints.value])
 const showProjectTitle = ref(localStorage.getItem('chert.projectTitle') !== 'false')
 const showStatusBar = ref(localStorage.getItem('chert.statusBar') !== 'false')
 const editorFont = useStoredChoice('chert.editorFont', editorFonts)
@@ -369,7 +372,8 @@ const iarCompilationOptions = computed((previous) => {
   return entries
 })
 const compilationChange = computed(() => [
-  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value, languageState.value.support?.toml?.generation,
+  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
+  ...['toml', 'web', 'python'].map(group => languageState.value.support?.[group]?.generation),
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
@@ -392,37 +396,35 @@ const { records: allDiagnostics, revision: diagnosticRevision, releaseDocument, 
   return { ...compilation, project, provider }
 })
 const diagnostics = computed(() => {
-  const errors = showDiagnosticErrors.value
-  const warnings = showDiagnosticWarnings.value
-  if (errors && warnings) return allDiagnostics.value
   const visible = new Map()
-  if (!errors && !warnings) return visible
-  const severity = errors ? 1 : 2
   for (const [key, packet] of allDiagnostics.value) {
-    const items = packet.items.filter(item => item.severity === severity)
-    if (items.length) visible.set(key, { ...packet, items })
+    const result = visiblePacket(packet, diagnosticVisibility.value)
+    if (result) visible.set(key, result)
   }
   return visible
 })
 const problemGroups = computed(() => [...diagnostics.value.values()]
   .sort((left, right) => left.path.localeCompare(right.path))
-  .map(({ path, items, revision }) => ({
-    path, items, revision, canFix: items.some(item => currentDiagnostic(path, item)), name: fileName(path),
+  .map(({ path, items, revision, provider }) => ({
+    path, items, revision, provider, canFix: items.some(item => currentDiagnostic(path, item)), name: fileName(path),
     directory: workspacePathLabel(path, roots.value).replace(/[/\\]?[^/\\]+$/, ''),
   })))
 const problemCounts = computed(() => {
-  let errors = 0, warnings = 0
+  let errors = 0, warnings = 0, hints = 0
   for (const { items } of problemGroups.value) {
     for (const item of items) {
       if (item.severity === 1) errors++
-      else warnings++
+      else if (item.severity === 2) warnings++
+      else hints++
     }
   }
-  return { errors, warnings }
+  return { errors, warnings, hints }
 })
+const showDiagnostics = computed(() => showDiagnosticErrors.value || showDiagnosticWarnings.value || problemCounts.value.hints > 0)
 const problemCountLabel = computed(() => [
   showDiagnosticErrors.value ? problemCounts.value.errors + ' 个错误' : '',
   showDiagnosticWarnings.value ? problemCounts.value.warnings + ' 个警告' : '',
+  problemCounts.value.hints ? problemCounts.value.hints + ' 个提示' : '',
 ].filter(Boolean).join('，'))
 const treeProblems = computed(() => {
   const counts = new Map()
@@ -431,14 +433,17 @@ const treeProblems = computed(() => {
     if (root === undefined) continue
     const rootKey = pathKey(root)
     const errors = items.filter(item => item.severity === 1).length
-    const warnings = items.length - errors
+    const warnings = items.filter(item => item.severity === 2).length
+    const hints = items.length - errors - warnings
     for (let key = pathKey(path); key !== rootKey; key = key.slice(0, key.lastIndexOf('/'))) {
       const previous = counts.get(key)
       const totalErrors = (previous?.errors ?? 0) + errors
+      const totalWarnings = (previous?.warnings ?? 0) + warnings
       counts.set(key, {
-        kind: totalErrors ? 'error' : 'warning',
+        kind: totalErrors ? 'error' : totalWarnings ? 'warning' : 'hint',
         errors: totalErrors,
-        warnings: (previous?.warnings ?? 0) + warnings,
+        warnings: totalWarnings,
+        hints: (previous?.hints ?? 0) + hints,
       })
     }
   }
@@ -470,6 +475,12 @@ function editorChanged(tab) {
   layout.keep(tab.id)
   scheduleSession()
 }
+function visibleMissingHeaders(analysis) {
+  const headers = analysis?.compilation?.missingHeaders
+  if (!headers?.length) return []
+  const items = diagnostics.value.get(pathKey(analysis.path))?.items
+  return headers.filter(header => items?.some(item => item.line === header.line && item.message === header.message))
+}
 const compileProjects = computed(() => roots.value.map((project) => {
   const saved = compileDatabases.value[pathKey(project)]
   const iar = iarProjects.value.get(project)
@@ -489,6 +500,7 @@ const compileProjects = computed(() => roots.value.map((project) => {
     ).values()],
     compilation: analysis?.compilation,
     analyzedFile: analysis?.path,
+    missingHeaders: visibleMissingHeaders(analysis),
     error: (compileDatabaseError.value?.root === project && compileDatabaseError.value.detail) ||
       analysis?.error,
   }
@@ -511,10 +523,19 @@ function dismissIarPrompt(project) {
   if (requestedIarPrompt.value === project) requestedIarPrompt.value = null
 }
 function openCompilationStatus(event) {
+  if (compileStatus.value?.group) return settings.value?.showModal(event.currentTarget, 'languages')
   if (!iarStatusProject.value) return showCppSettings(event)
   requestedIarPrompt.value = iarStatusProject.value.root
 }
 const compileStatus = computed(() => {
+  const group = languageGroup(activeDocument.value?.language)
+  const pack = supportCatalog[group]
+  if (pack && documentProvider(activeDocument.value)) {
+    const error = activeSemantic.value?.error
+    const label = group === 'web' ? 'TypeScript' : pack.name
+    if (error) return { group, label: label + ' 不可用', title: error, warning: true }
+    return { group, label: label + (activeSemantic.value ? ' 已连接' : ' 启动中'), title: '查看语言工具' }
+  }
   if (!cppEnabled.value) return null
   if (iarStatusProject.value)
     return { label: '选择 IAR 构建配置', title: '选择用于 C/C++ 分析的 IAR 构建配置。' }
@@ -550,7 +571,7 @@ const compileStatus = computed(() => {
     }
   return { label: 'clangd 已连接', title: '暂未确认数据库路径。' }
 })
-const missingHeaders = computed(() => activeSemantic.value?.compilation?.missingHeaders ?? [])
+const missingHeaders = computed(() => visibleMissingHeaders(activeSemantic.value))
 const missingHeaderTitle = computed(() =>
   missingHeaders.value.map(({ line, message }) => '第 ' + (line + 1) + ' 行 · ' + message).join('\n'),
 )
@@ -586,6 +607,11 @@ async function browseCompileDatabase(project) {
 
 const treeRevision = ref(0)
 const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
+function formatOnSave(tab) {
+  const group = languageGroup(tab.language)
+  if (group === 'cpp') return cppFormatOnSave.value
+  return (group === 'web' || group === 'python') && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
+}
 const cppFormatOnSave = ref(localStorage.getItem('chert.cppFormatOnSave') === 'true')
 const treeMutation = ref(false)
 const applyingRootRemoval = ref(false)
@@ -1329,13 +1355,13 @@ async function save(asNew = false, tab = activeDocument.value) {
   }
   tab.saving = true
   try {
-    if (!asNew && cppFormatOnSave.value && documentProvider(tab) === 'clangd' && canFormatDocument(tab, true) && !resolvingConflict.value) {
+    if (!asNew && formatOnSave(tab) && canFormatDocument(tab, true) && !resolvingConflict.value) {
       const before = tab.state?.doc ?? tab.text
       try {
         if (!(await formatDocument(tab, true))) return
       } catch (error) {
         if ((tab.state?.doc ?? tab.text) !== before || !tabs.includes(tab) || tab.conflict || tab.missing) return
-        notify({ tone: 'warning', title: 'C/C++ 保存时格式化失败', description: '将保存当前内容。', detail: errorText(error) })
+        notify({ tone: 'warning', title: languages[tab.language].label + ' 保存时格式化失败', description: '将保存当前内容。', detail: errorText(error) })
       }
     }
     const snapshot = tab.state?.doc,
@@ -1572,13 +1598,15 @@ async function requestLanguageFeature(method, tab, position, options, headerComp
   return result
 }
 function canChangeDocument(tab, saving = false) {
-  return !!tab?.path && !tab.missing && serviceEnabled(languageGroup(tab.language)) &&
+  return !!tab?.path && !tab.missing &&
     !tab.readOnly && !tab.conflict && (!tab.saving || saving) &&
     !treeMutation.value && !rootRemovalPending.value
 }
 
 function canFormatDocument(tab, saving = false) {
-  return canChangeDocument(tab, saving) && !!serviceFor(tab.language, 'formatDocument')
+  if (!canChangeDocument(tab, saving)) return false
+  const formatter = serviceFor(tab.language, 'formatDocument')
+  return !!formatter && serviceEnabled(formatter === 'ruff' ? 'pythonFormat' : languageGroup(tab.language))
 }
 
 function canApplyLanguageEdit(tab, method) {
@@ -1706,7 +1734,9 @@ async function renameCpp(position = pos.value) {
       const iar = cpp && iarProjects.value.get(owningRoot(source.path, roots.value))
       if (iar?.database && !iar.error && iar.index?.status !== 'complete')
         throw Error('C/C++ 工程仍在建立索引，请在索引完成后预览。')
-      if (cpp && !/^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(name)) throw Error('请输入有效的 C/C++ 标识符。')
+      const web = languageGroup(source.language) === 'web'
+      const identifier = web ? /^[$_\p{ID_Start}][$\u200C\u200D_\p{ID_Continue}]*$/u : /^[_\p{ID_Start}][_\p{ID_Continue}]*$/u
+      if (!identifier.test(name)) throw Error(cpp ? '请输入有效的 C/C++ 标识符。' : '请输入有效的标识符。')
       const edits = await requestLanguageFeature('renameSymbol', source, position, name)
       guard()
       const files = await previewCppEdits(source, edits, originalName)
@@ -2444,6 +2474,7 @@ watch(vimMode, (value) => localStorage.setItem('chert.vim', String(value)))
 watch(showMinimap, (value) => localStorage.setItem('chert.minimap', String(value)))
 watch(cppHighlighting, (value) => localStorage.setItem('chert.cppSyntaxHighlighting', String(value)))
 watch(showDiagnosticErrors, (value) => localStorage.setItem('chert.diagnosticErrors', String(value)))
+watch(showDiagnosticHints, (value) => localStorage.setItem('chert.diagnosticHints', String(value)))
 watch(showDiagnosticWarnings, (value) => localStorage.setItem('chert.diagnosticWarnings', String(value)))
 watch(showProjectTitle, (value) => localStorage.setItem('chert.projectTitle', String(value)))
 watch(showStatusBar, (value) => localStorage.setItem('chert.statusBar', String(value)))
@@ -3165,17 +3196,18 @@ onBeforeUnmount(() => {
       </template>
       <button v-if="compileStatus" type="button" class="compilation-status"
         :class="{ 'compilation-warning': compileStatus.warning }" :title="compileStatus.title"
-        :aria-label="iarStatusProject ? compileStatus.label : '查看 C/C++ 编译配置'"
+        :aria-label="compileStatus.group ? '查看语言工具' : iarStatusProject ? compileStatus.label : '查看 C/C++ 编译配置'"
         @click="openCompilationStatus">
         <span role="status">{{ compileStatus.label }}</span>
       </button>
-      <button v-if="showDiagnosticErrors && missingHeaders.length" type="button" class="compilation-status compilation-warning"
+      <button v-if="missingHeaders.length" type="button" class="compilation-status compilation-warning"
         :title="missingHeaderTitle" @click="showCppSettings">缺少头文件 · {{ missingHeaders.length }}</button>
       <button v-if="showDiagnostics" ref="problemsTrigger" type="button" class="problems-trigger" aria-label="问题"
         :aria-expanded="problemsOpen" aria-controls="chert-problems" :aria-description="problemCountLabel"
         :title="'问题 · ' + problemCountLabel" @click="toggleProblems">
         <span v-if="showDiagnosticErrors" :data-severity="problemCounts.errors ? 'error' : undefined"><CircleAlert :size="13" />{{ problemCounts.errors }}</span>
         <span v-if="showDiagnosticWarnings" :data-severity="problemCounts.warnings ? 'warning' : undefined"><TriangleAlert :size="13" />{{ problemCounts.warnings }}</span>
+        <span v-if="problemCounts.hints" data-severity="hint"><Info :size="13" />{{ problemCounts.hints }}</span>
       </button>
       <button ref="notificationButton" type="button" class="notifications-trigger" title="通知" aria-label="通知"
         :aria-expanded="notificationsOpen" aria-controls="workbench-notifications" @click="toggleNotifications">
@@ -3266,6 +3298,7 @@ onBeforeUnmount(() => {
     <SettingsDialog
       ref="settings"
       :active-language="activeDocument?.language"
+      :diagnostics="allDiagnostics"
       v-model:appearance="appearance"
       v-model:font-size="fontSize"
       v-model:line-numbers="showLineNumbers"
@@ -3282,6 +3315,7 @@ onBeforeUnmount(() => {
       v-model:parameter-hints="parameterHints"
       v-model:show-diagnostic-errors="showDiagnosticErrors"
       v-model:show-diagnostic-warnings="showDiagnosticWarnings"
+      v-model:show-diagnostic-hints="showDiagnosticHints"
       :compile-projects="compileProjects"
       :choosing-database="choosingDatabase"
       @choose-database="browseCompileDatabase"

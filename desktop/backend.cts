@@ -83,12 +83,12 @@ export class Backend {
       throw Error('当前文件尚不支持此语言服务操作。')
     if (provider === 'clangd' && languageState().disabled.includes(group)) throw Error('语言服务已停用。')
     const managed = provider === 'clangd' ? undefined : await supportServer(group)
-    const executable = managed ? managed.executable : clangdPath()
+    const executable = managed ? managed.executable : await clangdPath()
     if (!executable) throw Error('未找到语言服务器 ' + provider + '，请在语言工具中选择。')
     // Executables and arguments are resolved in the main process, never supplied by the renderer.
     const options = data.compilation as { database?: string; generation?: number } | undefined
     return this.request(method, {
-      ...data, server: serverFor(group, executable),
+      ...data, server: { ...serverFor(group, executable), ...managed?.options },
       compilation: provider === 'clangd'
         ? { database: options?.database, generation: options?.generation, clangd: executable }
         : { generation: managed?.generation },

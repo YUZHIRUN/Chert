@@ -1,4 +1,5 @@
 import { shallowRef } from 'vue'
+import { styleTags, tags } from '@lezer/highlight'
 import { languageGroup, modeCatalog, supportCatalog } from '../desktop/languages.ts'
 
 export const languageState = shallowRef({ disabled: [], packages: {} })
@@ -25,7 +26,23 @@ export async function loadMode(language, version) {
     const [{ StreamLanguage, LanguageSupport }, mode] = await Promise.all([
       import('@codemirror/language'), import(/* @vite-ignore */ url),
     ])
-    return new LanguageSupport(StreamLanguage.define(mode[modeCatalog[language].parser]))
+    const grammar = mode[modeCatalog[language].parser]
+    if (language === 'python') {
+      const { pythonLanguage } = await import('@codemirror/lang-python')
+      const parser = pythonLanguage.configure({ props: [styleTags({
+        'Decorator/At Decorator/VariableName': tags.annotation,
+        'ParamList/VariableName ArgList/VariableName': tags.special(tags.variableName),
+        'TypeDef/... ClassDefinition/ArgList/VariableName': tags.typeName,
+        'ImportStatement/VariableName': tags.namespace,
+        'FormatConversion FormatSpec': tags.escape,
+        'FormatReplacement/VariableName': tags.special(tags.variableName),
+      })] })
+      return new LanguageSupport(parser, parser.data.of({ autocomplete: grammar.languageData.autocomplete }))
+    }
+    // The stream modes use "atom" for map keys and section headers as well as literals.
+    const tokenTable = language === 'yaml' ? { atom: tags.propertyName, meta: tags.punctuation }
+      : language === 'toml' ? { atom: tags.namespace } : null
+    return new LanguageSupport(StreamLanguage.define(tokenTable ? { ...grammar, tokenTable } : grammar))
   } catch (error) {
     // Chromium caches failed module imports, even after a damaged archive is repaired.
     retries.set(path, attempt + 1)

@@ -26,6 +26,7 @@ import LanguageManager from './LanguageManager.vue'
 
 const props = defineProps({
   activeLanguage: String,
+  diagnostics: Map,
   compileProjects: { type: Array, default: () => [] },
   choosingDatabase: String,
 })
@@ -64,6 +65,7 @@ const vimMode = defineModel('vimMode', { required: true })
 const showMinimap = defineModel('showMinimap', { required: true })
 const cppHighlighting = defineModel('cppHighlighting', { required: true })
 const showDiagnosticErrors = defineModel('showDiagnosticErrors', { type: Boolean, required: true })
+const showDiagnosticHints = defineModel('showDiagnosticHints', { type: Boolean, required: true })
 const showDiagnosticWarnings = defineModel('showDiagnosticWarnings', { type: Boolean, required: true })
 const editorFont = defineModel('editorFont', { required: true })
 const interfaceFont = defineModel('interfaceFont', { required: true })
@@ -105,6 +107,7 @@ const editorSwitches = [
   { id: 'minimap', label: '显示小地图', model: showMinimap },
   { id: 'diagnostic-errors', label: '显示错误提示', model: showDiagnosticErrors },
   { id: 'diagnostic-warnings', label: '显示警告提示', model: showDiagnosticWarnings },
+  { id: 'diagnostic-hints', label: '显示一般提示', model: showDiagnosticHints },
   { id: 'ruler', label: '显示列参考线', model: showRuler },
   {
     id: 'vim-mode',
@@ -332,7 +335,8 @@ defineExpose({ showModal, opened })
           </section>
           <section v-show="panel === 'languages'" id="prefs-languages" class="prefs-page"
             role="tabpanel" aria-labelledby="tab-languages">
-            <LanguageManager v-if="opened && panel === 'languages'" :initial="selectedGroup">
+            <LanguageManager v-if="opened && panel === 'languages'" :initial="selectedGroup"
+              :active-language="activeLanguage" :diagnostics="diagnostics">
             <h3>编译数据库</h3>
             <p class="compile-help">用工程的编译参数查找头文件、跳转定义和识别代码类型。</p>
             <p v-if="!compileProjects.length" class="compile-help">打开工程后可查看它的编译配置。</p>
@@ -451,10 +455,10 @@ defineExpose({ showModal, opened })
                       </template>
                     </dl>
                   </details>
-                  <details v-if="showDiagnosticErrors && project.compilation?.missingHeaders?.length" class="compile-details compile-headers">
-                    <summary>找不到 {{ project.compilation.missingHeaders.length }} 个头文件</summary>
+                  <details v-if="project.missingHeaders.length" class="compile-details compile-headers">
+                    <summary>找不到 {{ project.missingHeaders.length }} 个头文件</summary>
                     <ul>
-                      <li v-for="({ line, message }, index) in project.compilation.missingHeaders" :key="index">
+                      <li v-for="({ line, message }, index) in project.missingHeaders" :key="index">
                         第 {{ line + 1 }} 行 · {{ message }}
                       </li>
                     </ul>

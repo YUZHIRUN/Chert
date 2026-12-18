@@ -1,14 +1,15 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { Search, Download, FolderOpen, Trash2, X, Check, ArrowUpCircle } from '@lucide/vue'
-import { languages, languageGroup, toolchains, modeCatalog, latestModeVersion, supportCatalog } from '../desktop/languages.ts'
+import { languages, languageGroup, toolchains, modeCatalog, latestModeVersion, supportCatalog, serviceForGroup } from '../desktop/languages.ts'
 import { languageState, enabled } from './languagePackages.js'
 import FileGlyph from './FileGlyph.vue'
 import PaneDivider from './PaneDivider.vue'
 import LanguageSupport from './LanguageSupport.vue'
 import LanguageTools from './LanguageTools.vue'
+import LanguageDiagnostics from './LanguageDiagnostics.vue'
 
-const props = defineProps({ initial: String })
+const props = defineProps({ initial: String, activeLanguage: String, diagnostics: Map })
 const entries = new Map()
 for (const [language, spec] of Object.entries(languages)) {
   if (language === 'text' || language === 'vue') continue
@@ -53,12 +54,17 @@ const failure = ref('')
 const confirming = ref(false)
 const current = computed(() => entries.get(choice.value))
 const hasSyntax = item => !item.optional || !!languageState.value.packages[item.id]
-const installed = item => hasSyntax(item) || !!languageState.value.support?.[item.id]
+const toolsFor = id => id === 'python' ? ['python', 'pythonFormat'] : supportCatalog[id] ? [id] : []
+const hasTools = (id, active = false) => toolsFor(id).some(key => {
+  const tool = languageState.value.support?.[key]
+  return active ? tool?.enabled : !!tool
+})
+const installed = item => hasSyntax(item) || hasTools(item.id)
 const version = computed(() => languageState.value.packages[choice.value])
 const groups = computed(() => {
   const query = filter.value.trim().toLowerCase().replace(/^\./, '')
   const results = [...entries.values()].filter(item =>
-    [item.label, item.id, ...item.extensions, supportCatalog[item.id]?.name ?? '', ...(toolchains[item.id]?.tools ?? [])]
+    [item.label, item.id, ...item.extensions, ...toolsFor(item.id).map(id => supportCatalog[id].name), ...(toolchains[item.id]?.tools ?? [])]
       .some(value => value.toLowerCase().includes(query)))
   return [
     { id: 'installed', label: '已安装', items: results.filter(installed) },
@@ -70,6 +76,7 @@ const information = computed(() => {
   if (choice.value === 'cpp') return enabled('cpp')
     ? '使用 clangd 提供补全、导航和诊断，使用 clang-format 格式化代码。'
     : '语言服务已停用。保留基础着色、工程配置和工具路径。'
+  if (choice.value === 'python') return '解释器用于查找工程依赖，所有工程共用。可手动选择虚拟环境。语法着色不依赖解释器，补全和诊断需启用 Pyright。'
   if (current.value.optional) return version.value
     ? '按需加载语法着色，停用后保留已安装的文件。'
     : supportCatalog[choice.value] ? '语法着色和语言服务可以分别安装和停用。' : '安装后支持语法着色。未安装时仍可打开和编辑文件。'
@@ -141,7 +148,7 @@ watch(filter, query => {
             <FileGlyph :name="'sample.' + item.extensions[0]" :size="16" />
             <span>{{ item.label }}</span>
             <Download v-if="!installed(item)" :size="13" />
-            <small v-else-if="!enabled(item.id) && !languageState.support?.[item.id]?.enabled">停用</small>
+            <small v-else-if="!(hasSyntax(item) && enabled(item.id)) && !hasTools(item.id, true)">停用</small>
           </button>
         </section>
       </div>
@@ -153,7 +160,7 @@ watch(filter, query => {
     <div id="language-detail" ref="pane" class="language-detail">
       <header>
         <h3>{{ current.label }}</h3>
-        <span>{{ current.optional ? (version ? '语法包 v' + version : languageState.support?.[choice] ? '已安装工具' : '可安装') : '内置' }}</span>
+        <span>{{ current.optional ? (version ? '语法包 v' + version : hasTools(choice) ? '已安装工具' : '可安装') : '内置' }}</span>
         <label v-if="hasSyntax(current)" class="language-toggle">
           {{ choice === 'cpp' ? '语言服务' : '语法着色' }}
           <button type="button" role="switch" class="switch" :aria-label="toggleLabel"
@@ -163,9 +170,12 @@ watch(filter, query => {
       </header>
       <p class="language-ext">{{ current.extensions.map(ext => '.' + ext).join('   ') }}</p>
       <p class="language-note">{{ information }}</p>
+      <LanguageDiagnostics v-if="serviceForGroup(choice)" :key="choice" :group="choice"
+        :active-language="activeLanguage" :diagnostics="diagnostics" />
+      <LanguageTools v-if="choice === 'python'" group="python" />
       <div v-if="current.optional" class="prefs-group package-box">
         <h4>CodeMirror 语法包</h4>
-        <p>@codemirror/legacy-modes · {{ latestModeVersion }} · MIT</p>
+        <p><template v-if="choice === 'python'">Lezer Python · </template>@codemirror/legacy-modes · {{ latestModeVersion }} · MIT</p>
         <div class="compile-actions">
           <template v-if="confirming">
             <span>卸载 {{ current.label }} 语法包？</span>
@@ -186,12 +196,14 @@ watch(filter, query => {
       </div>
       <p v-if="busy === choice" role="status">正在处理…</p>
       <p v-if="failure" role="alert" class="compile-error">{{ failure }}</p>
-      <LanguageSupport v-if="supportCatalog[choice]" :key="choice" :group="choice" :locked="!!busy"
+      <LanguageSupport v-for="id in toolsFor(choice)" :key="id" :group="id" :locked="!!busy"
         @pending="pending => busy = pending ? 'support' : ''" />
       <slot v-if="choice === 'cpp'" />
-      <template v-if="toolchains[choice]">
+      <template v-if="toolchains[choice] && choice !== 'python'">
         <h3 class="cpp-tools-title">工具链</h3>
-        <p class="compile-help">{{ choice === 'cpp' ? '本机所有工程共用。更换 clangd 后会重新加载语言服务。' : '本机工具检测仅确认安装状态，暂未接入语义补全和诊断。' }}</p>
+        <p v-if="choice === 'cpp'" class="compile-help">本机所有工程共用。更换 clangd 后会重新加载语言服务。</p>
+        <p v-else-if="choice === 'web'" class="compile-help">安装包包含 TypeScript 5.9.3，也可手动选择官方 5.8.3 或 5.9.3。自动检测不到 Node.js 18 及以上版本时使用内置运行时。</p>
+        <p v-else class="compile-help">本机工具检测仅确认安装状态，暂未接入语义补全和诊断。</p>
         <LanguageTools :group="choice" />
       </template>
     </div>

@@ -147,12 +147,10 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
     const tab = documents.value.get(key)
     const doc = tab?.state?.doc
     if (!doc || revisions.get(doc) !== packet.revision || !contextMatches(packet)) return
-    const items = packet.items
-      .filter(({ severity }) => severity === 1 || severity === 2)
-      .sort((left, right) => left.line - right.line || left.column - right.column || left.severity - right.severity)
+    const items = packet.items.filter(({ severity }) => Number.isInteger(severity) && severity >= 1 && severity <= 4)
     if (!items.length && !records.value.has(key)) return
     const next = new Map(records.value)
-    if (items.length) next.set(key, { ...packet, path: tab.path, doc, fileRevision: tab.fileRevision, items })
+    if (items.length) next.set(key, { ...packet, path: tab.path, language: tab.language, doc, fileRevision: tab.fileRevision, items })
     else next.delete(key)
     records.value = next
   })

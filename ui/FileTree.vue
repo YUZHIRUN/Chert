@@ -8,6 +8,7 @@ import {
   ChevronRight,
 } from '@lucide/vue'
 
+import { problemDescription } from './diagnosticLevels.js'
 import FileGlyph from './FileGlyph.vue'
 import { owningRoot, pathKey, within, workspaceRootLabels } from './workspacePaths.js'
 
@@ -497,7 +498,7 @@ onBeforeUnmount(() => {
         :style="{ '--depth': entry.depth }"
         :title="entry.ignored ? entry.path + '\n已被 Git 忽略' : entry.path"
         :aria-description="entry.problems
-          ? entry.problems.errors + ' 个错误，' + entry.problems.warnings + ' 个警告'
+          ? problemDescription(entry.problems)
           : entry.ignored ? '已被 Git 忽略' : undefined"
         :data-diagnostic="entry.problems?.kind"
         :aria-expanded="entry.directory ? isOpen(entry) : undefined"
@@ -521,8 +522,8 @@ onBeforeUnmount(() => {
         />
         <span class="tree-name">{{ entry.name }}</span>
         <span v-if="entry.problems" class="tree-problem-count" :class="{ 'tree-folder-problems': entry.directory }"
-          :title="entry.problems.errors + ' 个错误，' + entry.problems.warnings + ' 个警告'" aria-hidden="true">
-          {{ entry.problems.errors + entry.problems.warnings }}
+          :title="problemDescription(entry.problems)" aria-hidden="true">
+          {{ entry.problems.errors + entry.problems.warnings + entry.problems.hints }}
         </span>
         <span v-if="gitMarks?.get(pathKey(entry.path))" class="git-mark" :data-kind="gitMarks.get(pathKey(entry.path))" aria-hidden="true">{{ gitMarks.get(pathKey(entry.path)) }}</span>
       </button>
