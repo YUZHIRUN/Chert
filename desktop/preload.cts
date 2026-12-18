@@ -61,6 +61,8 @@ const methods = [
   'formatDocument',
   'editSnapshots',
   'semanticTokens',
+  'syncDocument',
+  'formatLanguageDocument',
   'compilationStatus',
   'syntaxTokens',
   'discard',

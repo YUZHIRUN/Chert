@@ -1,22 +1,95 @@
-use super::{Request, Result, absolute, decode, read_bytes, write_message};
+mod clangd;
+
+use crate::{
+    Request, Result, absolute, decode,
+    lsp::{Connection, uri},
+    read_bytes, write_message,
+};
+pub use clangd::CompilationOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use url::Url;
 
-#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub struct CompilationOptions {
-    database: Option<PathBuf>,
-    #[serde(skip_serializing)]
-    clangd: Option<PathBuf>,
-    #[serde(default)]
-    generation: u64,
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Server {
+    #[default]
+    Clangd,
+    Standard {
+        id: String,
+        executable: PathBuf,
+        #[serde(default)]
+        arguments: Vec<String>,
+        languages: HashMap<String, String>,
+        #[serde(default, rename = "initializationOptions")]
+        initialization_options: Value,
+        #[serde(default)]
+        settings: Value,
+    },
+}
+
+impl Server {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Clangd => "clangd",
+            Self::Standard { id, .. } => id,
+        }
+    }
+
+    pub fn language(&self, path: &Path) -> Option<&str> {
+        match self {
+            Self::Clangd => clangd::language(path),
+            Self::Standard { languages, .. } => languages
+                .get(&path.extension()?.to_str()?.to_ascii_lowercase())
+                .map(String::as_str),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if let Self::Standard {
+            id,
+            executable,
+            languages,
+            ..
+        } = self
+            && (id.trim().is_empty()
+                || id == "clangd"
+                || !executable.is_absolute()
+                || languages.is_empty()
+                || languages
+                    .values()
+                    .any(|language| language.trim().is_empty()))
+        {
+            return Err("无效的语言服务配置。".into());
+        }
+        Ok(())
+    }
+
+    fn launch(&self, compilation: &CompilationOptions) -> Result<(Command, Value, Value)> {
+        match self {
+            Self::Clangd => Ok((clangd::command(compilation)?, Value::Null, Value::Null)),
+            Self::Standard {
+                executable,
+                arguments,
+                initialization_options,
+                settings,
+                ..
+            } => {
+                let mut command = Command::new(executable);
+                command.args(arguments);
+                Ok((command, initialization_options.clone(), settings.clone()))
+            }
+        }
+    }
+}
+
+pub fn supports(path: &Path) -> bool {
+    clangd::language(path).is_some()
 }
 
 #[derive(Deserialize)]
@@ -27,25 +100,12 @@ pub struct HintRange {
 }
 
 #[derive(Default)]
-struct CompilationLog {
-    databases: BTreeSet<String>,
-    commands: HashMap<String, CompilationCommand>,
+struct Events {
     diagnostics: HashMap<String, DocumentDiagnostics>,
-    index_progress: Option<Value>,
+    compilation: clangd::CompilationLog,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum CompilationCommand {
-    Database,
-    Inferred(String),
-    Fallback,
-}
-
-#[derive(Serialize)]
-struct MissingHeader {
-    line: u64,
-    message: String,
-}
+type Observer = Arc<(Mutex<Events>, Condvar)>;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,18 +128,11 @@ impl Diagnostic {
             end_column: value.pointer("/range/end/character")?.as_u64()?,
             severity: value.get("severity").and_then(Value::as_u64).unwrap_or(1),
             message: value.get("message")?.as_str()?.to_owned(),
-            code: value.get("code").and_then(Value::as_str).map(str::to_owned),
-        })
-    }
-
-    fn missing_header(&self) -> Option<MissingHeader> {
-        matches!(
-            self.code.as_deref(),
-            Some("pp_file_not_found" | "err_pp_file_not_found" | "file_not_found")
-        )
-        .then(|| MissingHeader {
-            line: self.line,
-            message: self.message.clone(),
+            code: value.get("code").and_then(|code| match code {
+                Value::String(code) => Some(code.clone()),
+                Value::Number(code) => Some(code.to_string()),
+                _ => None,
+            }),
         })
     }
 }
@@ -93,10 +146,10 @@ struct DocumentDiagnostics {
 }
 
 impl DocumentDiagnostics {
-    fn publish(&self, compilation: &CompilationOptions) {
+    fn publish(&self, provider: &str, root: &Path, compilation: &CompilationOptions) {
         if let (Some(revision), Some(items)) = (self.revision, &self.items)
             && let Err(error) = write_message(&json!({
-                "event": "diagnostics", "path": self.path,
+                "event": "diagnostics","provider":provider,"root":root, "path": self.path,
                 "compilation": compilation, "revision": revision, "items": items,
             }))
         {
@@ -118,8 +171,14 @@ fn log_path_key(path: &str) -> String {
     }
 }
 
-impl CompilationLog {
-    fn record_diagnostics(&mut self, message: &Value, compilation: &CompilationOptions) -> bool {
+impl Events {
+    fn record_diagnostics(
+        &mut self,
+        message: &Value,
+        provider: &str,
+        root: &Path,
+        compilation: &CompilationOptions,
+    ) -> bool {
         let Some(params) = message.get("params") else {
             return false;
         };
@@ -149,68 +208,9 @@ impl CompilationLog {
         };
         document.items = Some(items.iter().filter_map(Diagnostic::from_lsp).collect());
         document.raw_items.clone_from(items);
-        document.publish(compilation);
+        document.publish(provider, root, compilation);
         true
     }
-
-    fn record(&mut self, line: &str) -> bool {
-        let Some(message) = line.split_once("] ").map(|(_, message)| message) else {
-            return false;
-        };
-        if let Some(path) = message.strip_prefix("Loaded compilation database from ") {
-            return self.databases.insert(path.trim().to_owned());
-        }
-        if let Some((path, command)) = message
-            .strip_prefix("ASTWorker building file ")
-            .and_then(|line| line.split_once(" with command"))
-            .and_then(|(prefix, command)| {
-                prefix
-                    .rsplit_once(" version ")
-                    .map(|(path, _)| (path, command.trim()))
-            })
-        {
-            let command = if command.starts_with("clangd fallback") {
-                CompilationCommand::Fallback
-            } else if let Some(source) = command.strip_prefix("inferred from ") {
-                CompilationCommand::Inferred(source.trim_end_matches(':').trim_end().to_owned())
-            } else {
-                CompilationCommand::Database
-            };
-            self.commands.insert(log_path_key(path), command);
-            return true;
-        }
-        if let Some(path) = message.strip_prefix("Failed to find compilation database for ") {
-            self.commands
-                .insert(log_path_key(path.trim()), CompilationCommand::Fallback);
-            return true;
-        }
-        false
-    }
-}
-
-type CompilationObserver = Arc<(Mutex<CompilationLog>, Condvar)>;
-
-fn should_log_clangd_error(line: &str, unresolved_includes: &mut BTreeSet<String>) -> bool {
-    let Some((_, message)) = line
-        .strip_prefix("E[")
-        .and_then(|line| line.split_once("] "))
-    else {
-        return false;
-    };
-    let message = message.trim_end();
-    if !message
-        .starts_with("IncludeCleaner: Failed to get an entry for resolved path '' from include ")
-    {
-        return true;
-    }
-    // AUTOSAR headers can be included many times per translation unit.
-    if unresolved_includes.contains(message) {
-        return false;
-    }
-    if unresolved_includes.len() < 128 {
-        unresolved_includes.insert(message.to_owned());
-    }
-    true
 }
 
 const REFERENCE_LIMIT: usize = 2000;
@@ -224,35 +224,42 @@ pub struct Service {
 
 impl Service {
     pub fn request(&mut self, root: PathBuf, request: Request) -> Result<Value> {
+        if request.server != Server::Clangd
+            && matches!(
+                request.method.as_str(),
+                "indexCompilation" | "stopIndexing" | "indexProgress" | "compilationStatus"
+            )
+        {
+            return Err("此服务不支持编译数据库操作。".into());
+        }
         if request.method == "stopIndexing" {
             self.clients.remove(&root);
             return Ok(Value::Null);
         }
-        let current = self
-            .clients
-            .get_mut(&root)
-            .filter(|client| client.compilation == request.compilation);
-        match request.method.as_str() {
-            "inlayHints" => {
-                // Viewport changes must never launch a server.
-                return match current {
-                    Some(client) => client.inlay_hints(&request),
-                    None => Ok(Value::Null),
-                };
-            }
-            "indexProgress" => {
-                return current
-                    .ok_or("当前编译配置的后台索引已停止。".into())
-                    .and_then(|client| {
-                        client.last_use = Instant::now();
-                        client.index_status()
-                    });
-            }
-            _ => {}
+        let current = self.clients.get_mut(&root).and_then(|client| {
+            (client.server == request.server
+                && client.compilation == request.compilation
+                && client.connection.check().is_ok())
+            .then_some(client)
+        });
+        if request.method == "inlayHints" {
+            return match current {
+                Some(client) => client.inlay_hints(&request),
+                None => Ok(Value::Null),
+            };
+        }
+        if request.method == "indexProgress" {
+            let client = current.ok_or("当前编译配置的后台索引已停止。")?;
+            client.last_use = Instant::now();
+            return client.index_status();
         }
         if current.is_none() {
             self.clients.remove(&root);
-            let client = Client::start(root.clone(), request.compilation.clone())?;
+            let client = Client::start(
+                root.clone(),
+                request.server.clone(),
+                request.compilation.clone(),
+            )?;
             self.clients.insert(root.clone(), client);
         }
         let client = self.clients.get_mut(&root).ok_or("语言服务尚未启动。")?;
@@ -269,7 +276,7 @@ impl Service {
             client.request(request)
         };
         client.last_use = Instant::now();
-        if result.is_err() && (!client.warmed || !matches!(client.child.try_wait(), Ok(None))) {
+        if result.is_err() && client.connection.check().is_err() {
             self.clients.remove(&root);
         }
         result
@@ -277,7 +284,8 @@ impl Service {
 
     pub fn release_idle(&mut self) {
         self.clients.retain(|_, client| {
-            !client.documents.is_empty() || client.last_use.elapsed() < Duration::from_secs(300)
+            (!client.documents.is_empty() || client.last_use.elapsed() < Duration::from_secs(300))
+                && client.connection.check().is_ok()
         });
     }
 
@@ -295,15 +303,13 @@ impl Service {
         Ok(())
     }
 
-    pub fn saved(&mut self, path: PathBuf, text: String) -> Result<()> {
+    pub fn saved(&mut self, path: &Path, text: &str) -> Result<()> {
         for client in self.clients.values_mut() {
-            if client.documents.contains_key(&path) {
-                let file_uri = uri(&path)?;
-                client.update_document(path.clone(), text.clone(), None)?;
-                client.notify(
-                    "textDocument/didSave",
-                    json!({"textDocument":{"uri":file_uri}}),
-                )?;
+            if let Some(document) = client.documents.get(path) {
+                if document.text != text {
+                    client.update_document(path.to_owned(), text.to_owned(), None)?;
+                }
+                client.connection.saved(path, text)?;
             }
         }
         Ok(())
@@ -311,20 +317,16 @@ impl Service {
 }
 
 struct Client {
-    child: Child,
+    connection: Connection,
+    server: Server,
     last_use: Instant,
     warmed: bool,
     symbol_index_checked: bool,
-    input: ChildStdin,
-    messages: Receiver<Result<Value>>,
     root: PathBuf,
     documents: HashMap<PathBuf, OpenDocument>,
-    serial: u64,
     document_version: u64,
-    semantic_legend: Option<Value>,
-    supports_inlay_hints: bool,
     compilation: CompilationOptions,
-    compilation_observer: CompilationObserver,
+    events: Observer,
 }
 
 fn workspace_edits(edit: &Value) -> Result<Value> {
@@ -356,341 +358,90 @@ fn workspace_edits(edit: &Value) -> Result<Value> {
     Ok(Value::Array(files))
 }
 
-fn uri(path: &Path) -> Result<String> {
-    Url::from_file_path(path)
-        .map(String::from)
-        .map_err(|_| "无法解析文件位置。".into())
-}
-
-pub fn supports(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh"
-            )
-        })
-}
-
-fn read_message(reader: &mut impl BufRead) -> Result<Value> {
-    let mut length = None;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Err("clangd 已退出。".into());
-        }
-        if line.trim().is_empty() {
-            break;
-        }
-        if let Some((key, value)) = line.split_once(':') {
-            if key.eq_ignore_ascii_case("Content-Length") {
-                length = value.trim().parse::<usize>().ok();
-            }
-        }
-    }
-    let size = length
-        .filter(|size| *size <= 64 * 1024 * 1024)
-        .ok_or("语言服务器返回了无效的消息长度。")?;
-    let mut data = vec![0; size];
-    reader.read_exact(&mut data).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&data).map_err(|e| e.to_string())
-}
-
 impl Client {
-    fn start(root: PathBuf, compilation: CompilationOptions) -> Result<Self> {
-        let executable = compilation
-            .clangd
-            .clone()
-            .or_else(|| std::env::var_os("CHERT_CLANGD").map(PathBuf::from))
-            .unwrap_or_else(|| "clangd".into());
-        let mut command = Command::new(executable);
-        command
-            .current_dir(&root)
-            .args(["--background-index", "--log=info"])
-            .arg(format!("--limit-references={}", REFERENCE_LIMIT + 1));
-        if let Some(file) = &compilation.database {
-            if !file.is_absolute()
-                || file
-                    .file_name()
-                    .is_none_or(|name| name != "compile_commands.json")
-                || !file.is_file()
+    fn start(root: PathBuf, server: Server, compilation: CompilationOptions) -> Result<Self> {
+        let (command, options, settings) = server.launch(&compilation)?;
+        let events: Observer = Arc::default();
+        let clangd = server == Server::Clangd;
+        let connection = Connection::start(
+            &root,
+            command,
+            options,
+            settings,
             {
-                return Err(
-                    "找不到所选的 compile_commands.json，请重新选择或使用自动查找。".into(),
-                );
-            }
-            let directory = file.parent().ok_or("无法确定编译数据库目录。")?;
-            command.arg(format!("--compile-commands-dir={}", directory.display()));
-        } else if let Some(database) = std::env::var_os("CHERT_CLANGD_COMPILE_COMMANDS") {
-            let database = PathBuf::from(database);
-            if database.is_absolute() && database.is_dir() {
-                command.arg(format!("--compile-commands-dir={}", database.display()));
-            }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("无法启动 clangd，请在设置的 C/C++ 工具链中选择 clangd。{e}"))?;
-        let stdout = child.stdout.take().ok_or("无法读取 clangd 输出。")?;
-        let input = child.stdin.take().ok_or("无法连接 clangd 输入。")?;
-        let stderr = child.stderr.take().ok_or("无法读取 clangd 日志。")?;
-        let compilation_observer: CompilationObserver = Arc::default();
-        std::thread::spawn({
-            let compilation_observer = compilation_observer.clone();
-            move || {
-                let (log, signal) = compilation_observer.as_ref();
-                let mut reader = BufReader::new(stderr);
-                let mut unresolved_includes = BTreeSet::new();
-                let mut bytes = Vec::new();
-                loop {
-                    bytes.clear();
-                    match reader.read_until(b'\n', &mut bytes) {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            let line = String::from_utf8_lossy(&bytes);
-                            if let Ok(mut log) = log.lock()
-                                && log.record(line.trim_end())
+                let provider = server.id().to_owned();
+                let root = root.clone();
+                let compilation = compilation.clone();
+                let events = events.clone();
+                move |method, message| {
+                    let (log, signal) = events.as_ref();
+                    if let Ok(mut log) = log.lock() {
+                        match method {
+                            "textDocument/publishDiagnostics" => {
+                                if log.record_diagnostics(message, &provider, &root, &compilation) {
+                                    signal.notify_all();
+                                }
+                            }
+                            "$/progress"
+                                if clangd
+                                    && message["params"]["token"] == "backgroundIndexProgress" =>
                             {
+                                log.compilation.index_progress =
+                                    message.pointer("/params/value").cloned();
                                 signal.notify_all();
                             }
-                            if should_log_clangd_error(&line, &mut unresolved_includes) {
-                                eprint!("{line}");
-                            }
-                        }
-                        Err(error) => {
-                            eprintln!("读取 clangd 日志：{error}");
-                            break;
+                            _ => {}
                         }
                     }
                 }
-            }
-        });
-        let (sender, messages) = mpsc::channel();
-        std::thread::spawn({
-            let compilation = compilation.clone();
-            let compilation_observer = compilation_observer.clone();
-            move || {
-                let (log, signal) = compilation_observer.as_ref();
-                let mut reader = BufReader::new(stdout);
-                loop {
-                    let result = read_message(&mut reader);
-                    if let Ok(message) = &result
-                        && message.get("method").and_then(Value::as_str)
-                            == Some("textDocument/publishDiagnostics")
-                    {
+            },
+            {
+                let events = events.clone();
+                let mut unresolved = BTreeSet::new();
+                move |line| {
+                    if clangd {
+                        let (log, signal) = events.as_ref();
                         if let Ok(mut log) = log.lock()
-                            && log.record_diagnostics(message, &compilation)
+                            && log.compilation.record(line.trim_end())
                         {
                             signal.notify_all();
                         }
-                        continue;
-                    }
-                    if let Ok(message) = &result
-                        && message.get("method").and_then(Value::as_str) == Some("$/progress")
-                    {
-                        let index = message
-                            .pointer("/params/token")
-                            .and_then(Value::as_str)
-                            .is_some_and(|token| token == "backgroundIndexProgress");
-                        if index && let Ok(mut log) = log.lock() {
-                            log.index_progress = message.pointer("/params/value").cloned();
-                            signal.notify_all();
+                        if !clangd::should_log_clangd_error(line, &mut unresolved) {
+                            return;
                         }
-                        continue;
                     }
-                    let finished = result.is_err();
-                    if sender.send(result).is_err() || finished {
-                        break;
-                    }
+                    eprint!("{line}");
                 }
-            }
-        });
-        let root_uri = uri(&root)?;
-        let mut client = Self {
-            child,
+            },
+        )
+        .map_err(|error| format!("{}：{error}", server.id()))?;
+        Ok(Self {
+            connection,
+            server,
             last_use: Instant::now(),
             warmed: false,
             symbol_index_checked: false,
-            input,
-            messages,
             root,
             documents: HashMap::new(),
-            serial: 0,
             document_version: 0,
-            semantic_legend: None,
-            supports_inlay_hints: false,
             compilation,
-            compilation_observer,
-        };
-        let initialized = client.call(
-            "initialize",
-            json!({
-                "processId": std::process::id(),
-                "rootUri": root_uri,
-                "capabilities": {
-                    "general": {"positionEncodings": ["utf-16"]},
-                    "window": {"workDoneProgress": true, "implicitWorkDoneProgressCreate": true},
-                    "workspace": {"workspaceEdit": {"documentChanges": true}},
-                    "textDocument": {
-                        "rename": {"prepareSupport": true},
-                        "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
-                        "definition": {"linkSupport": true},
-                        "hover": {"contentFormat": ["markdown", "plaintext"]},
-                        "completion": {
-                            "contextSupport": true,
-                            "completionItem": {"documentationFormat": ["plaintext"], "insertReplaceSupport": true}
-                        },
-                        "inlayHint": {"dynamicRegistration": false},
-                        "signatureHelp": {
-                            "signatureInformation": {
-                                "documentationFormat": ["plaintext"],
-                                "parameterInformation": {"labelOffsetSupport": true},
-                                "activeParameterSupport": true
-                            }
-                        },
-                        "publishDiagnostics": {"versionSupport": true},
-                        "semanticTokens": {
-                        "requests": {"full": true},
-                        "tokenTypes": [
-                            "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
-                            "parameter", "variable", "property", "enumMember", "event", "function",
-                            "method", "macro", "keyword", "modifier", "comment", "string", "number",
-                            "regexp", "operator", "decorator"
-                        ],
-                        "tokenModifiers": [
-                            "declaration", "definition", "readonly", "static", "deprecated", "abstract",
-                            "async", "modification", "documentation", "defaultLibrary"
-                        ],
-                        "formats": ["relative"],
-                        "multilineTokenSupport": false,
-                        "overlappingTokenSupport": false,
-                        "augmentsSyntaxTokens": true
-                    }}
-                }
-            }),
-        )?;
-        let encoding = initialized
-            .pointer("/capabilities/positionEncoding")
-            .or_else(|| initialized.get("offsetEncoding"))
-            .and_then(Value::as_str);
-        if encoding.is_some_and(|encoding| encoding != "utf-16") {
-            return Err("clangd 返回了不支持的位置编码。".into());
-        }
-        client.supports_inlay_hints = initialized
-            .pointer("/capabilities/inlayHintProvider")
-            .is_some_and(|value| value == true || value.is_object());
-        let provider = initialized.pointer("/capabilities/semanticTokensProvider");
-        if provider
-            .and_then(|provider| provider.get("full"))
-            .is_some_and(|full| full != false)
-        {
-            client.semantic_legend = provider
-                .and_then(|provider| provider.get("legend"))
-                .cloned();
-        }
-        client.notify("initialized", json!({}))?;
-        Ok(client)
-    }
-
-    fn write(&mut self, value: Value) -> Result<()> {
-        let message = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
-        write!(self.input, "Content-Length: {}\r\n\r\n", message.len())
-            .and_then(|()| self.input.write_all(&message))
-            .and_then(|()| self.input.flush())
-            .map_err(|e| e.to_string())
-    }
-
-    fn notify(&mut self, method: &str, params: Value) -> Result<()> {
-        self.write(json!({"jsonrpc":"2.0","method":method,"params":params}))
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.serial += 1;
-        let id = self.serial;
-        self.write(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-        let deadline = Instant::now() + Duration::from_secs(12);
-        loop {
-            let response = self
-                .messages
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| "语言服务器连接中断或响应超时。")??;
-            if let (Some(remote_id), Some(_)) = (response.get("id"), response.get("method")) {
-                if response.get("method").and_then(Value::as_str)
-                    == Some("window/workDoneProgress/create")
-                {
-                    self.write(json!({"jsonrpc":"2.0","id":remote_id,"result":null}))?;
-                } else {
-                    self.write(json!({"jsonrpc":"2.0","id":remote_id,"error":{"code":-32601,"message":"Method not supported"}}))?;
-                }
-            } else if response.get("id").and_then(Value::as_u64) == Some(id) {
-                if let Some(error) = response.pointer("/error/message").and_then(Value::as_str) {
-                    return Err(format!("语言服务器报告错误。{error}"));
-                }
-                return Ok(response.get("result").cloned().unwrap_or(Value::Null));
-            }
-        }
+            events,
+        })
     }
 
     fn close(&mut self, path: &Path) -> Result<()> {
-        self.notify(
-            "textDocument/didClose",
-            json!({"textDocument":{"uri":uri(path)?}}),
-        )?;
         self.documents.remove(path);
-        if let Ok(mut log) = self.compilation_observer.0.lock() {
+        if let Ok(mut log) = self.events.0.lock() {
             log.diagnostics
                 .remove(&log_path_key(&path.to_string_lossy()));
         }
-        Ok(())
-    }
-
-    fn warm_index(&mut self, path: PathBuf) -> Result<()> {
-        // An empty overlay hides this translation unit’s own symbols from the dynamic index.
-        let bytes = read_bytes(&path)?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        self.update_document(path.clone(), text, None)?;
-        // This request lets clangd load the selected database and queues the background work.
-        self.call(
-            "textDocument/documentSymbol",
-            json!({"textDocument":{"uri":uri(&path)?}}),
-        )?;
-        self.close(&path)
-    }
-
-    fn index_status(&mut self) -> Result<Value> {
-        if let Some(status) = self.child.try_wait().map_err(|error| error.to_string())? {
-            return Err(format!("clangd 已退出。{status}"));
+        if self.connection.open_close() {
+            self.connection.notify(
+                "textDocument/didClose",
+                json!({"textDocument":{"uri":uri(path)?}}),
+            )?;
         }
-        let log = self
-            .compilation_observer
-            .0
-            .lock()
-            .map_err(|error| error.to_string())?;
-        let status = match log
-            .index_progress
-            .as_ref()
-            .and_then(|progress| progress.get("kind"))
-            .and_then(Value::as_str)
-        {
-            Some("end") => "complete",
-            Some("begin" | "report") => "indexing",
-            _ if !log.databases.is_empty() => "started",
-            _ => "waiting",
-        };
-        Ok(json!({
-            "status": status,
-            "percentage": log.index_progress.as_ref().and_then(|progress| progress.get("percentage")),
-            "files": log.databases,
-        }))
+        Ok(())
     }
 
     fn synchronize(
@@ -728,19 +479,22 @@ impl Client {
         let key = log_path_key(&path.to_string_lossy());
         if previous.is_some_and(|previous| previous.text == text) {
             if let Some(revision) = revision
-                && let Ok(mut log) = self.compilation_observer.0.lock()
+                && let Ok(mut log) = self.events.0.lock()
                 && let Some(document) = log.diagnostics.get_mut(&key)
                 && document.revision != Some(revision)
             {
                 document.revision = Some(revision);
-                document.publish(&self.compilation);
+                document.publish(self.server.id(), &self.root, &self.compilation);
             }
             return Ok(());
+        }
+        if !self.connection.open_close() && previous.is_none() {
+            return Err("此语言服务器未启用文档同步。".into());
         }
         let file_uri = uri(&path)?;
         self.document_version += 1;
         let version = self.document_version;
-        if let Ok(mut log) = self.compilation_observer.0.lock() {
+        if let Ok(mut log) = self.events.0.lock() {
             log.diagnostics.insert(
                 key,
                 DocumentDiagnostics {
@@ -752,25 +506,34 @@ impl Client {
                 },
             );
         }
-        if previous.is_some() {
-            self.notify("textDocument/didChange",
-                json!({"textDocument":{"uri":file_uri,"version":version},"contentChanges":[{"text":text}]}))?;
-        } else {
-            let language = if path.extension().is_some_and(|s| s == "c") {
-                "c"
-            } else {
-                "cpp"
+
+        if let Some(previous) = previous {
+            let change = match self.connection.sync_kind() {
+                1 => json!({"text":text}),
+                2 => crate::lsp::ranged_change(&previous.text, &text),
+                _ => return Err("此语言服务器无法同步未保存的修改。".into()),
             };
-            self.notify("textDocument/didOpen",
-                json!({"textDocument":{"uri":file_uri,"languageId":language,"version":version,"text":text}}))?;
+            self.connection.notify(
+                "textDocument/didChange",
+                json!({"textDocument":{"uri":file_uri,"version":version},"contentChanges":[change]}),
+            )?;
+        } else {
+            let language = self
+                .server
+                .language(&path)
+                .ok_or("语言服务不支持此文档。")?;
+            self.connection.notify(
+                "textDocument/didOpen",
+                json!({"textDocument":{"uri":file_uri,"languageId":language,"version":version,"text":text}}),
+            )?;
         }
         self.documents.insert(path, OpenDocument { text, version });
         Ok(())
     }
 
     fn inlay_hints(&mut self, request: &Request) -> Result<Value> {
-        if !self.supports_inlay_hints {
-            return Err("当前 clangd 不支持行内提示，请在 C/C++ 设置中更换版本。".into());
+        if !self.connection.supports("inlayHints") {
+            return Err("当前语言服务不支持行内提示。".into());
         }
         let range = request.hint_range.as_ref().ok_or("缺少行内提示范围。")?;
         if range.end <= range.start || range.end - range.start > 1000 {
@@ -778,7 +541,7 @@ impl Client {
         }
         let key = log_path_key(&request.path.to_string_lossy());
         let revision = self
-            .compilation_observer
+            .events
             .0
             .lock()
             .map_err(|error| error.to_string())?
@@ -788,7 +551,7 @@ impl Client {
         if revision != Some(range.revision) {
             return Ok(Value::Null);
         }
-        self.call(
+        self.connection.call(
             "textDocument/inlayHint",
             json!({
                 "textDocument": {"uri":uri(&request.path)?},
@@ -799,6 +562,13 @@ impl Client {
     }
 
     fn request(&mut self, mut request: Request) -> Result<Value> {
+        if !matches!(
+            request.method.as_str(),
+            "compilationStatus" | "syncDocument"
+        ) && !self.connection.supports(&request.method)
+        {
+            return Err(format!("{} 不支持此语言服务操作。", self.server.id()));
+        }
         if request.method == "workspaceSymbols" {
             return self.workspace_symbols(&request);
         }
@@ -807,6 +577,25 @@ impl Client {
             &request.diagnostic_revisions,
             &request.path,
         )?;
+        if request.method == "syncDocument" {
+            return Ok(Value::Null);
+        }
+        if request.method == "formatDocument" {
+            let width = request.language_edit["tabSize"]
+                .as_u64()
+                .filter(|n| (1..=16).contains(n))
+                .ok_or("无效的缩进宽度。")?;
+            let spaces = request.language_edit["insertSpaces"]
+                .as_bool()
+                .ok_or("未指定缩进方式。")?;
+            return self.connection.call(
+                "textDocument/formatting",
+                json!({
+                    "textDocument":{"uri":uri(&request.path)?},
+                    "options":{"tabSize":width,"insertSpaces":spaces}
+                }),
+            );
+        }
         if request.method == "compilationStatus" {
             // Hover waits for the current AST without computing semantic decorations.
             self.symbol_request("textDocument/hover", &request)?;
@@ -814,10 +603,11 @@ impl Client {
         }
         if request.method == "semanticTokens" {
             let legend = self
-                .semantic_legend
-                .clone()
-                .ok_or("此版本的 clangd 不支持完整语义标记。")?;
-            let tokens = self.call(
+                .connection
+                .legend()
+                .cloned()
+                .ok_or("此语言服务不支持完整语义标记。")?;
+            let tokens = self.connection.call(
                 "textDocument/semanticTokens/full",
                 json!({"textDocument":{"uri":uri(&request.path)?}}),
             )?;
@@ -827,12 +617,12 @@ impl Client {
                 tokens
                     .get("data")
                     .cloned()
-                    .ok_or("clangd 返回了无效的语义标记。")?
+                    .ok_or("语言服务器返回了无效的语义标记。")?
             };
             return Ok(json!({
                 "legend": legend,
                 "data": data,
-                "compilation": self.compilation_status(&request.path),
+                "compilation": (self.server==Server::Clangd).then(||self.compilation_status(&request.path)),
             }));
         }
         match request.method.as_str() {
@@ -850,26 +640,19 @@ impl Client {
             "references" => self.references(&request),
             "completion" => {
                 let reply = self.symbol_request("textDocument/completion", &request)?;
-                let items = reply.as_array().or_else(|| reply["items"].as_array());
-                if request.header_completion
-                    && items.is_none_or(|entries| {
-                        !entries
-                            .iter()
-                            .any(|item| matches!(item["kind"].as_u64(), Some(17 | 19)))
-                    })
+                if self.server == Server::Clangd
+                    && let Some(result) = self.retry_header_completion(&request, &reply)?
                 {
-                    // clangd may use the previous preamble immediately after inserting an include.
-                    self.call(
-                        "textDocument/documentSymbol",
-                        json!({"textDocument":{"uri":uri(&request.path)?}}),
-                    )?;
-                    return self.symbol_request("textDocument/completion", &request);
+                    return Ok(result);
                 }
                 Ok(reply)
             }
             "signatureHelp" => self.symbol_request("textDocument/signatureHelp", &request),
             "prepareRename" => match self.symbol_request("textDocument/prepareRename", &request) {
-                Err(error) if error.ends_with("there is no symbol at the given location") => {
+                Err(error)
+                    if self.server == Server::Clangd
+                        && error.ends_with("there is no symbol at the given location") =>
+                {
                     Ok(Value::Null)
                 }
                 result => result,
@@ -883,52 +666,6 @@ impl Client {
         }
     }
 
-    fn compilation_status(&self, path: &Path) -> Value {
-        let key = log_path_key(&path.to_string_lossy());
-        let version = self.documents.get(path).map(|document| document.version);
-        let current_diagnostics = |diagnostics: &DocumentDiagnostics| {
-            Some(diagnostics.version) == version && diagnostics.items.is_some()
-        };
-        let (log, signal) = self.compilation_observer.as_ref();
-        let Ok(log) = log.lock() else {
-            return json!({"files":[],"status":"unknown"});
-        };
-        // Compilation logs and diagnostics may arrive on either stream after the AST response.
-        let Ok((log, _)) = signal.wait_timeout_while(log, Duration::from_millis(180), |log| {
-            !log.commands.contains_key(&key)
-                || !log.diagnostics.get(&key).is_some_and(current_diagnostics)
-        }) else {
-            return json!({"files":[],"status":"unknown"});
-        };
-        let missing = log
-            .diagnostics
-            .get(&key)
-            .filter(|diagnostics| current_diagnostics(diagnostics))
-            .and_then(|diagnostics| diagnostics.items.as_ref())
-            .into_iter()
-            .flatten()
-            .filter_map(Diagnostic::missing_header)
-            .collect::<Vec<_>>();
-        let command = log.commands.get(&key);
-        let inferred_from = match command {
-            Some(CompilationCommand::Inferred(source)) => Some(source),
-            _ => None,
-        };
-        match command {
-            Some(CompilationCommand::Fallback) => {
-                json!({"files":[],"status":"fallback","missingHeaders":missing})
-            }
-            Some(_) if !log.databases.is_empty() => json!({
-                "files": log.databases, "status": "loaded",
-                "missingHeaders": missing, "inferredFrom": inferred_from,
-            }),
-            _ => json!({
-                "files": [], "status": "unknown",
-                "missingHeaders": missing, "inferredFrom": inferred_from,
-            }),
-        }
-    }
-
     fn symbol_request(&mut self, method: &str, request: &Request) -> Result<Value> {
         let mut params = json!({
             "textDocument":{"uri":uri(&request.path)?},
@@ -938,16 +675,13 @@ impl Client {
             "textDocument/references" => params["context"] = json!({"includeDeclaration":true}),
             "textDocument/rename" => params["newName"] = request.language_edit.clone(),
             "textDocument/completion" => {
-                params["context"] = match request.trigger_character {
-                    Some(character @ ('.' | '>' | ':' | '"' | '<' | '/')) => {
-                        json!({"triggerKind":2,"triggerCharacter":character})
-                    }
-                    _ => json!({"triggerKind":1}),
-                };
+                params["context"] = self
+                    .connection
+                    .completion_context(request.trigger_character);
             }
             _ => {}
         }
-        self.call(method, params)
+        self.connection.call(method, params)
     }
 
     fn code_actions(&mut self, request: &Request) -> Result<Value> {
@@ -963,7 +697,7 @@ impl Client {
             "end":{"line":end.0,"character":end.1},
         });
         let diagnostics = self
-            .compilation_observer
+            .events
             .0
             .lock()
             .ok()
@@ -989,7 +723,7 @@ impl Client {
                 )
             })
             .unwrap_or_default();
-        let result = self.call(
+        let result = self.connection.call(
             "textDocument/codeAction",
             json!({
                 "textDocument":{"uri":uri(&request.path)?},
@@ -1064,9 +798,10 @@ impl Client {
                 }));
             }
         }
-        let indexing = self.compilation_observer.0.lock().ok().is_some_and(|log| {
+        let indexing = self.events.0.lock().ok().is_some_and(|log| {
             matches!(
-                log.index_progress
+                log.compilation
+                    .index_progress
                     .as_ref()
                     .and_then(|progress| progress.get("kind"))
                     .and_then(Value::as_str),
@@ -1081,35 +816,12 @@ impl Client {
         if query.is_empty() {
             return Ok(json!({"rows": [], "indexing": false}));
         }
-        if !self.symbol_index_checked {
-            if self.documents.is_empty() && self.index_status()?["status"] == "waiting" {
-                let database = self.compilation.database.clone().or_else(|| {
-                    ["compile_commands.json", "build/compile_commands.json"]
-                        .iter()
-                        .map(|name| self.root.join(name))
-                        .find(|path| path.is_file())
-                });
-                if let Some(database) = database {
-                    // With only the project open, clangd first needs a real translation unit to discover the database.
-                    let bytes = read_bytes(&database)?;
-                    let commands: Vec<Value> = serde_json::from_slice(&bytes)
-                        .map_err(|e| format!("无法读取编译数据库。{e}"))?;
-                    let base = database.parent().unwrap_or(&self.root);
-                    let source = commands
-                        .iter()
-                        .filter_map(|command| {
-                            let directory = base.join(command["directory"].as_str()?);
-                            absolute(&directory.join(command["file"].as_str()?)).ok()
-                        })
-                        .find(|file| file.starts_with(&self.root) && supports(file));
-                    if let Some(path) = source {
-                        self.warm_index(path)?;
-                    }
-                }
-            }
-            self.symbol_index_checked = true;
+        if self.server == Server::Clangd {
+            self.prepare_symbols()?;
         }
-        let reply = self.call("workspace/symbol", json!({"query":query}))?;
+        let reply = self
+            .connection
+            .call("workspace/symbol", json!({"query":query}))?;
         let mut seen = BTreeSet::new();
         let rows: Vec<_> = reply
             .as_array()
@@ -1129,7 +841,11 @@ impl Client {
                 )
             })
             .collect();
-        let status = self.index_status()?;
+        let status = if self.server == Server::Clangd {
+            self.index_status()?
+        } else {
+            Value::Null
+        };
         Ok(
             json!({"rows":rows, "indexing":matches!(status["status"].as_str(), Some("started" | "indexing"))}),
         )
@@ -1250,15 +966,4 @@ fn document_location(location: &Value) -> Option<SymbolLocation> {
         column,
         end_column,
     })
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        if let Err(e) = self.child.kill() {
-            eprintln!("关闭 clangd：{e}");
-        }
-        if let Err(e) = self.child.wait() {
-            eprintln!("回收 clangd：{e}");
-        }
-    }
 }

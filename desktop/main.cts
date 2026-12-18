@@ -19,7 +19,7 @@ import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
 import { chooseTool, describeTools, formatterPath, loadLanguageTools } from './languageTools.cjs'
-import { languageOf, serviceFor, type Tool, type Toolchain } from './languages.js'
+import { languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
 import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
@@ -429,7 +429,7 @@ async function withFileWrite(path: string, run: () => Promise<unknown>) {
   }
 }
 handle('save', (state, path: string, text: string, version: string) =>
-  withFileWrite(path, () => state.workspace.backend.request('save', { path, text, version })),
+  withFileWrite(path, () => state.workspace.backend.request('save', { path, text, version, provider: serviceFor(languageOf(path)) })),
 )
 type ReplaceRequest = ContentSearchOptions & {
   path: string
@@ -570,9 +570,10 @@ handle('create', async (state, text: string, name: string) => {
 handle('changeLanguage', async (state, id: string, action: string) => {
   if (!await changePackage(state.win, id, action)) return
   const tasks = []
+  const provider = serviceForGroup(id)?.provider
   for (const other of windows.values()) {
     if (other.win.isDestroyed()) continue
-    if (id === 'cpp' && !cppEnabled()) tasks.push(other.workspace.backend.stopLanguages())
+    if (provider && languageState().disabled.includes(id)) tasks.push(other.workspace.backend.stopLanguages(provider))
     other.win.webContents.send('chert:languagesChanged', languageState())
   }
   await Promise.all(tasks)
@@ -594,9 +595,9 @@ for (const method of ['indexCompilation', 'indexProgress', 'stopIndexing']) {
     return state.workspace.backend.requestLanguage(method, { target: root, path, compilation })
   })
 }
-handle('workspaceSymbols', (state, root: string, query: string, compilation?: CompilationOptions) => {
+handle('workspaceSymbols', (state, root: string, query: string, compilation?: CompilationOptions, language = 'cpp') => {
   if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
-  return state.workspace.backend.requestLanguage('workspaceSymbols', { target: root, path: root, text: query, compilation })
+  return state.workspace.backend.requestLanguage('workspaceSymbols', { target: root, path: root, text: query, compilation, language })
 })
 for (const method of ['definition', 'implementation', 'hover', 'references', 'completion', 'signatureHelp'])
   handle(
@@ -613,10 +614,10 @@ for (const method of ['definition', 'implementation', 'hover', 'references', 'co
       headerCompletion?: boolean,
     ) => state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion }),
   )
-for (const method of ['prepareRename', 'renameSymbol', 'codeActions'])
+for (const method of ['prepareRename', 'renameSymbol', 'codeActions', 'formatLanguageDocument'])
   handle(method, (state, path: string, line: number, column: number, documents: Record<string, string>,
     files: string[], compilation?: CompilationOptions, language_edit?: unknown) =>
-    state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, language_edit }),
+    state.workspace.backend.requestLanguage(method === 'formatLanguageDocument' ? 'formatDocument' : method, { path, line, column, documents, files, compilation, language_edit }),
   )
 handle('formatDocument', async (state, path: string, text: string, indentation: Parameters<typeof formatCppDocument>[2]) => {
   if (!cppEnabled()) throw Error('C/C++ 语言服务已停用。')
@@ -628,7 +629,7 @@ handle('formatDocument', async (state, path: string, text: string, indentation: 
 handle('editSnapshots', (state, path: string, files: string[]) =>
   state.workspace.backend.request('editSnapshots', { path, files }),
 )
-for (const method of ['semanticTokens', 'compilationStatus'])
+for (const method of ['semanticTokens', 'compilationStatus', 'syncDocument'])
   handle(
     method,
     (

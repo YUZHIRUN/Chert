@@ -1,6 +1,6 @@
 <script setup>
 import { enabled, languageState } from './languagePackages.js'
-import { languageOf, languages, modeCatalog, serviceFor } from '../desktop/languages.ts'
+import { languageOf, languageGroup, languages, modeCatalog, serviceFor } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -70,7 +70,7 @@ import DocumentTabs from './DocumentTabs.vue'
 import EditorGroupLayout from './EditorGroupLayout.vue'
 import ResizableSidebar from './ResizableSidebar.vue'
 import { useEditorGroups } from './editorGroups.js'
-import { useClangdTokens, useDocumentDiagnostics } from './useClangdTokens.js'
+import { useLanguageAnalysis, useDocumentDiagnostics } from './useClangdTokens.js'
 import { owningRoot, workspacePathLabel, pathKey, within } from './workspacePaths.js'
 import { fileBadge, fileGlyphAppearance } from './fileIcons.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
@@ -369,11 +369,12 @@ const iarCompilationOptions = computed((previous) => {
   return entries
 })
 const compilationChange = computed(() => [
-  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
+  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, languageState.value.disabled,
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
-function compilationOptions(path) {
+function compilationOptions(path, provider = serviceFor(languageOf(path))) {
+  if (provider !== 'clangd') return { generation: 0 }
   const project = owningRoot(path, roots.value)
   const manual = project && compileDatabases.value[pathKey(project)]?.selected
   const iar = iarProjects.value.get(project)
@@ -384,8 +385,11 @@ const { records: allDiagnostics, revision: diagnosticRevision, releaseDocument, 
   const project = owningRoot(path, roots.value)
   const iar = iarProjects.value.get(project)
   const compilation = compilationOptions(path)
-  if (!cppEnabled.value || (iar?.targets.length && !compilation.database)) return null
-  return { ...compilation, project }
+  const language = languageOf(path)
+  const provider = serviceFor(language)
+  if (!provider || !enabled(languageGroup(language))) return null
+  if (provider === 'clangd' && iar?.targets.length && !compilation.database) return null
+  return { ...compilation, project, provider }
 })
 const diagnostics = computed(() => {
   const errors = showDiagnosticErrors.value
@@ -440,25 +444,25 @@ const treeProblems = computed(() => {
   }
   return counts
 })
-const clangdTokens = useClangdTokens(
-  cppHighlighting, roots, tabs, () => cppEnabled.value ? editorGroups.map((group) => documentFor(byId(group.activeId))) : [],
+const languageAnalysis = useLanguageAnalysis(
+  cppHighlighting, roots, tabs, () => editorGroups.map((group) => documentFor(byId(group.activeId))),
   compilationChange, diagnosticRevision,
-  (path, documents, files, coloring, revisions) =>
-    api[coloring ? 'semanticTokens' : 'compilationStatus'](path, documents, files, compilationOptions(path), revisions),
+  (path, documents, files, method, revisions) =>
+    api[method](path, documents, files, compilationOptions(path), revisions),
 )
-const activeSemantic = computed(() => clangdTokens.value.get(activeDocument.value?.id))
+const activeSemantic = computed(() => languageAnalysis.value.get(activeDocument.value?.id))
 function editorOptions(group, tab, comparing = false) {
   return {
     group, tab, dark: dark.value, focused: focusedId.value === group.id,
-    definitionEnabled: !comparing && canLocateDefinition(tab),
-    cppAssistEnabled: !comparing && canUseCppAssist(tab),
+    definitionEnabled: !comparing && canNavigate(tab),
+    cppAssistEnabled: !comparing && canUseLanguageService(tab) && !!serviceFor(tab.language, 'completion'),
     lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
     showMinimap: !comparing && showMinimap.value, cppHighlighting: cppHighlighting.value,
-    semantic: clangdTokens.value.get(tab.id), fontFamily: editorFont.value,
+    semantic: languageAnalysis.value.get(tab.id), fontFamily: editorFont.value,
     diagnostic: !comparing && tab.path ? diagnostics.value.get(pathKey(tab.path)) : undefined,
-    diagnosticFixes: !comparing && canEditCpp(tab) ? requestDiagnosticFixes : undefined,
+    diagnosticFixes: !comparing && canApplyLanguageEdit(tab, 'codeActions') ? requestDiagnosticFixes : undefined,
     indentation: comparing ? undefined : indentationFor(tab) ?? defaultIndentation,
-    diagnosticOverview: showDiagnostics.value && !comparing && canLocateDefinition(tab),
+    diagnosticOverview: showDiagnostics.value && !comparing && !!documentProvider(tab),
     showRuler: showRuler.value, rulerColumn: rulerColumn.value, vimMode: vimMode.value,
   }
 }
@@ -469,10 +473,10 @@ function editorChanged(tab) {
 const compileProjects = computed(() => roots.value.map((project) => {
   const saved = compileDatabases.value[pathKey(project)]
   const iar = iarProjects.value.get(project)
-  const belongs = (entry) => owningRoot(entry?.path, roots.value) === project
+  const belongs = (entry) => entry?.provider === 'clangd' && owningRoot(entry.path, roots.value) === project
   const analysis = belongs(activeSemantic.value)
     ? activeSemantic.value
-    : [...clangdTokens.value.values()].findLast(belongs)
+    : [...languageAnalysis.value.values()].findLast(belongs)
   return {
     root: project,
     name: fileName(project),
@@ -514,12 +518,13 @@ const compileStatus = computed(() => {
   if (!cppEnabled.value) return null
   if (iarStatusProject.value)
     return { label: '选择 IAR 构建配置', title: '选择用于 C/C++ 分析的 IAR 构建配置。' }
+  if (serviceFor(activeDocument.value?.language) !== 'clangd') return null
   const project = owningRoot(activeDocument.value?.path, roots.value)
   const iar = iarProjects.value.get(project)
-  if (iar?.generating && canLocateDefinition(activeDocument.value))
+  if (iar?.generating && canNavigate(activeDocument.value))
     return { label: '正在生成 IAR 编译数据库', title: 'Chert 正在读取此构建配置的编译参数。' }
   const entry = activeSemantic.value
-  if (!entry) return canLocateDefinition(activeDocument.value)
+  if (!entry) return canNavigate(activeDocument.value)
     ? { label: '正在分析 C/C++', title: 'clangd 正在检查此文件的编译配置。' }
     : null
   if (entry.error) return { label: 'clangd 不可用', title: entry.error, warning: true }
@@ -880,14 +885,15 @@ const codeMenuRows = computed(() => {
       return { line: row.number, column: position - row.from + 1 }
     })()
     items.push(
-      { label: '跳转到定义', shortcut: 'F12', disabled: !canLocateDefinition(blameTab), action: () => definition(symbolPosition, undefined, group, blameTab) },
-      { label: '跳转到实现', shortcut: 'Alt+F12', disabled: !canLocateDefinition(blameTab), action: () => implementation(symbolPosition, group, blameTab) },
-      { label: '查找引用…', shortcut: 'Shift+F12', disabled: !canLocateDefinition(blameTab), action: () => showReferences(symbolPosition, group, blameTab) },
+      { label: '跳转到定义', shortcut: 'F12', disabled: !canNavigate(blameTab), action: () => definition(symbolPosition, undefined, group, blameTab) },
+      { label: '跳转到实现', shortcut: 'Alt+F12', disabled: !canNavigate(blameTab, 'implementation'), action: () => implementation(symbolPosition, group, blameTab) },
+      { label: '查找引用…', shortcut: 'Shift+F12', disabled: !canNavigate(blameTab, 'references'), action: () => showReferences(symbolPosition, group, blameTab) },
     )
-    if (!readOnly && canFormatCpp(blameTab)) items.push(
-      { label: '重命名符号…', shortcut: 'F2',
-        disabled: !canEditCpp(blameTab) || !canLocateDefinition(blameTab), action: () => renameCpp(symbolPosition) },
-      { label: '格式化文档', shortcut: 'Ctrl+Alt+L', action: () => formatCpp(blameTab) },
+    if (!readOnly && serviceFor(blameTab.language, 'renameSymbol')) items.push({
+      label: '重命名符号…', shortcut: 'F2', disabled: !canRename(blameTab), action: () => renameCpp(symbolPosition),
+    })
+    if (!readOnly && canFormatDocument(blameTab)) items.push(
+      { label: '格式化文档', shortcut: 'Ctrl+Alt+L', action: () => formatDocument(blameTab) },
     )
     if (blameRepository(blameTab)) items.push({
       label: '查看提交信息', divider: true, action: () => {
@@ -1323,10 +1329,10 @@ async function save(asNew = false, tab = activeDocument.value) {
   }
   tab.saving = true
   try {
-    if (!asNew && cppFormatOnSave.value && canFormatCpp(tab, true) && !resolvingConflict.value) {
+    if (!asNew && cppFormatOnSave.value && documentProvider(tab) === 'clangd' && canFormatDocument(tab, true) && !resolvingConflict.value) {
       const before = tab.state?.doc ?? tab.text
       try {
-        if (!(await formatCpp(tab, true))) return
+        if (!(await formatDocument(tab, true))) return
       } catch (error) {
         if ((tab.state?.doc ?? tab.text) !== before || !tabs.includes(tab) || tab.conflict || tab.missing) return
         notify({ tone: 'warning', title: 'C/C++ 保存时格式化失败', description: '将保存当前内容。', detail: errorText(error) })
@@ -1512,28 +1518,31 @@ async function fileOperation(operation, ...args) {
     syncOpenFiles()
   }
 }
-function isCppDocument(tab) {
-  return cppEnabled.value && !!tab?.path && !tab.missing && serviceFor(tab.language) === 'clangd'
+function documentProvider(tab) {
+  if (tab?.path && !tab.missing && enabled(languageGroup(tab.language))) return serviceFor(tab.language)
 }
-function canLocateDefinition(tab) {
-  return cppEnabled.value && !!tab?.path && !tab.missing && !!serviceFor(tab.language, 'definition') && !!owningRoot(tab.path, roots.value)
+function canNavigate(tab, method = 'definition') {
+  return !!documentProvider(tab) && !!serviceFor(tab.language, method) && !!owningRoot(tab.path, roots.value)
 }
-function canUseCppAssist(tab) {
-  if (!isCppDocument(tab) || tab.readOnly) return false
+function canUseLanguageService(tab) {
+  const provider = documentProvider(tab)
+  if (!provider || tab.readOnly) return false
+  if (provider !== 'clangd') return true
   const iar = iarProjects.value.get(owningRoot(tab.path, roots.value))
   return !iar?.targets.length || !!compilationOptions(tab.path).database
 }
-async function requestCppSymbol(method, tab, position, options, headerCompletion) {
-  const assistance = ['completion', 'signatureHelp', 'codeActions'].includes(method)
-  const available = assistance ? canUseCppAssist(tab) : canLocateDefinition(tab)
+async function requestLanguageFeature(method, tab, position, options, headerCompletion) {
+  const assistance = ['completion', 'signatureHelp', 'codeActions', 'formatDocument'].includes(method)
+  const available = assistance ? canUseLanguageService(tab) : canNavigate(tab, method)
   if (!position || !available || !serviceFor(tab.language, method)) return null
   const { line, column } = position
   const path = tab.path
   const document = tab.state?.doc
   const revision = tab.fileRevision
   const project = owningRoot(path, roots.value)
+  const provider = documentProvider(tab)
   const sourceTabs = tabs.filter((candidate) =>
-    isCppDocument(candidate) && (project ? owningRoot(candidate.path, roots.value) === project : candidate === tab),
+    documentProvider(candidate) === provider && (project ? owningRoot(candidate.path, roots.value) === project : candidate === tab),
   )
   const openDocuments = sourceTabs.map((source) => ({
     source, path: source.path, dirty: source.dirty, doc: source.state?.doc ?? source.text,
@@ -1542,7 +1551,7 @@ async function requestCppSymbol(method, tab, position, options, headerCompletion
     openDocuments.filter(({ dirty }) => dirty).map(({ path, doc }) => [path, doc.toString()]),
   )
   const compilation = compilationOptions(path)
-  const result = await api[method](
+  const result = await api[method === 'formatDocument' ? 'formatLanguageDocument' : method](
     path,
     line - 1,
     column - 1,
@@ -1553,7 +1562,7 @@ async function requestCppSymbol(method, tab, position, options, headerCompletion
     headerCompletion,
   )
   const current = compilationOptions(path)
-  if (!tabs.includes(tab) || tab.path !== path || tab.state?.doc !== document ||
+  if (!tabs.includes(tab) || documentProvider(tab) !== provider || tab.path !== path || tab.state?.doc !== document ||
       tab.fileRevision !== revision || owningRoot(path, roots.value) !== project ||
       current.database !== compilation.database || current.generation !== compilation.generation ||
       openDocuments.some(({ source, path, dirty, doc }) =>
@@ -1562,27 +1571,35 @@ async function requestCppSymbol(method, tab, position, options, headerCompletion
     return
   return result
 }
-function canFormatCpp(tab, saving = false) {
-  return cppEnabled.value && !!tab?.path && !tab.missing && serviceFor(tab.language, 'formatDocument') === 'clang-format' &&
+function canChangeDocument(tab, saving = false) {
+  return !!documentProvider(tab) &&
     !tab.readOnly && !tab.conflict && (!tab.saving || saving) &&
     !treeMutation.value && !rootRemovalPending.value
 }
 
-function canEditCpp(tab) {
-  return canFormatCpp(tab) && canUseCppAssist(tab)
+function canFormatDocument(tab, saving = false) {
+  return canChangeDocument(tab, saving) && !!serviceFor(tab.language, 'formatDocument')
+}
+
+function canApplyLanguageEdit(tab, method) {
+  return canChangeDocument(tab) && canUseLanguageService(tab) && !!serviceFor(tab.language, method)
+}
+
+function canRename(tab) {
+  return canApplyLanguageEdit(tab, 'renameSymbol') && canNavigate(tab, 'prepareRename')
 }
 
 const editTabFor = (path) => tabs.find(tab => tab.path && pathKey(tab.path) === pathKey(path))
 const editDocFor = (tab, data) => tab?.state?.doc ?? Text.of((tab?.text ?? data.text).split('\n'))
 
-function cppEditContext(tab) {
+function languageEditContext(tab, method) {
   const { path, version, fileRevision } = tab
   const doc = tab.state?.doc ?? tab.text
   const project = owningRoot(path, roots.value)
   const compilation = compilationOptions(path)
   return () => {
     const current = compilationOptions(path)
-    if (!tabs.includes(tab) || !canEditCpp(tab) || tab.path !== path || tab.version !== version ||
+    if (!tabs.includes(tab) || !canApplyLanguageEdit(tab, method) || tab.path !== path || tab.version !== version ||
         tab.fileRevision !== fileRevision || (tab.state?.doc ?? tab.text) !== doc ||
         owningRoot(path, roots.value) !== project ||
         current.database !== compilation.database || current.generation !== compilation.generation)
@@ -1664,11 +1681,11 @@ async function applyCppEdits(source, group, files, guard) {
 
 async function renameCpp(position = pos.value) {
   const source = active.value
-  if (!canEditCpp(source) || !canLocateDefinition(source) || !source.state) return
+  if (!canRename(source) || !source.state) return
   const turn = ++cppEditRequest
   const group = focusedGroup.value
-  const guard = cppEditContext(source)
-  const prepared = await requestCppSymbol('prepareRename', source, position)
+  const guard = languageEditContext(source, 'renameSymbol')
+  const prepared = await requestLanguageFeature('prepareRename', source, position)
   if (turn !== cppEditRequest || active.value !== source || prepared === undefined) return
   if (!prepared) {
     notify({ tone: 'info', title: '请将光标放到要重命名的符号上' })
@@ -1685,11 +1702,12 @@ async function renameCpp(position = pos.value) {
     name: originalName,
     async preview(name) {
       guard()
-      const iar = iarProjects.value.get(owningRoot(source.path, roots.value))
+      const cpp = documentProvider(source) === 'clangd'
+      const iar = cpp && iarProjects.value.get(owningRoot(source.path, roots.value))
       if (iar?.database && !iar.error && iar.index?.status !== 'complete')
         throw Error('C/C++ 工程仍在建立索引，请在索引完成后预览。')
-      if (!/^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(name)) throw Error('请输入有效的 C/C++ 标识符。')
-      const edits = await requestCppSymbol('renameSymbol', source, position, name)
+      if (cpp && !/^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(name)) throw Error('请输入有效的 C/C++ 标识符。')
+      const edits = await requestLanguageFeature('renameSymbol', source, position, name)
       guard()
       const files = await previewCppEdits(source, edits, originalName)
       guard()
@@ -1704,7 +1722,7 @@ async function renameCpp(position = pos.value) {
 function currentDiagnostic(path, item) {
   const tab = editTabFor(path)
   const packet = diagnostics.value.get(pathKey(path))
-  return canEditCpp(tab) && tab.state && packet?.doc === tab.state.doc && packet.items.includes(item) ? tab : null
+  return canApplyLanguageEdit(tab, 'codeActions') && tab.state && packet?.doc === tab.state.doc && packet.items.includes(item) ? tab : null
 }
 
 async function requestDiagnosticFixes(path, item) {
@@ -1715,9 +1733,9 @@ async function requestDiagnosticFixes(path, item) {
     sourceGuard()
     if (!currentDiagnostic(path, item)) throw Error('诊断已更新，请重新选择。')
   }
-  const sourceGuard = cppEditContext(source)
+  const sourceGuard = languageEditContext(source, 'codeActions')
   const { line, column, endLine, endColumn, message, code } = item
-  const actions = await requestCppSymbol('codeActions', source, { line: line + 1, column: column + 1 }, {
+  const actions = await requestLanguageFeature('codeActions', source, { line: line + 1, column: column + 1 }, {
     endLine, endColumn, message, code,
   })
   guard()
@@ -1733,7 +1751,7 @@ async function requestDiagnosticFixes(path, item) {
 
 async function quickFixCpp() {
   const source = active.value
-  if (!canEditCpp(source) || !source.state) return
+  if (!canApplyLanguageEdit(source, 'codeActions') || !source.state) return
   const packet = diagnostics.value.get(pathKey(source.path))
   const { line, column } = pos.value
   if (line < 1 || line > source.state.doc.lines) return
@@ -1778,15 +1796,25 @@ function openIndentation() {
   return picker.value?.open()
 }
 
-async function formatCpp(tab = active.value, saving = false) {
-  if (!canFormatCpp(tab, saving)) return false
+async function formatDocument(tab = active.value, saving = false) {
+  if (!canFormatDocument(tab, saving)) return false
   const { editDocument } = await import('./projectReplace.js')
-  if (!canFormatCpp(tab, saving)) return false
+  if (!canFormatDocument(tab, saving)) return false
   const { path, fileRevision } = tab
   const snapshot = tab.state?.doc ?? tab.text
   const indentation = indentationFor(tab)
-  const changes = await api.formatDocument(path, snapshot.toString(), indentation)
-  if (!tabs.includes(tab) || !canFormatCpp(tab, saving) || tab.path !== path ||
+  let changes
+  if (serviceFor(tab.language, 'formatDocument') === 'lsp') {
+    const { width, tabs } = indentation ?? defaultIndentation
+    const edits = await requestLanguageFeature('formatDocument', tab, { line: 1, column: 1 }, {
+      tabSize: width, insertSpaces: !tabs,
+    })
+    if (edits === undefined) return false
+    changes = checkedTextEdits(editDocFor(tab, { text: snapshot.toString() }), edits ?? [])
+  } else {
+    changes = await api.formatDocument(path, snapshot.toString(), indentation)
+  }
+  if (!tabs.includes(tab) || !canFormatDocument(tab, saving) || tab.path !== path ||
       tab.fileRevision !== fileRevision || (tab.state?.doc ?? tab.text) !== snapshot ||
       indentationFor(tab) !== indentation) return false
   if (changes.length) {
@@ -1798,20 +1826,21 @@ async function formatCpp(tab = active.value, saving = false) {
 }
 
 async function findDefinition(tab, position) {
-  const result = await requestCppSymbol('definition', tab, position)
+  const result = await requestLanguageFeature('definition', tab, position)
   return result && { ...result, label: workspacePathLabel(result.path, roots.value) }
 }
-const hoverCppSymbol = (tab, position) => requestCppSymbol('hover', tab, position)
-const completeCpp = (tab, position, trigger, header) => requestCppSymbol('completion', tab, position, trigger, header)
+const hoverCppSymbol = (tab, position) => requestLanguageFeature('hover', tab, position)
+const completeCpp = (tab, position, trigger, header) => requestLanguageFeature('completion', tab, position, trigger, header)
 function hintCpp(tab, doc, start, end) {
+  if (!serviceFor(tab.language, 'inlayHints')) return null
   return api.inlayHints(tab.path, { start, end, revision: diagnosticRevision(doc) }, compilationOptions(tab.path))
 }
-const signatureCpp = (tab, position) => requestCppSymbol('signatureHelp', tab, position)
+const signatureCpp = (tab, position) => requestLanguageFeature('signatureHelp', tab, position)
 async function implementation(position = pos.value, group = focusedGroup.value, tab = active.value) {
-  if (!canLocateDefinition(tab)) return
+  if (!canNavigate(tab, 'implementation')) return
   const origin = codePosition(group)
   const turn = ++definitionRequest
-  const locations = await requestCppSymbol('implementation', tab, position)
+  const locations = await requestLanguageFeature('implementation', tab, position)
   if (!locations || turn !== definitionRequest || focusedGroup.value !== group ||
       byId(group.activeId) !== tab || !sameCodePosition(origin, codePosition(group))) return
   if (locations.length === 1) return jumpSymbolLocation(group, locations[0], origin)
@@ -1821,8 +1850,8 @@ async function implementation(position = pos.value, group = focusedGroup.value, 
     index && index.status !== 'complete' ? '工程仍在后台索引。' : undefined })
 }
 function showReferences(position = pos.value, group = focusedGroup.value, tab = active.value) {
-  if (!canLocateDefinition(tab)) return
-  return navigation.get(group.id)?.showReferences(() => requestCppSymbol('references', tab, position), codePosition(group))
+  if (!canNavigate(tab, 'references')) return
+  return navigation.get(group.id)?.showReferences(() => requestLanguageFeature('references', tab, position), codePosition(group))
 }
 function codePosition(group) {
   const tab = byId(group.activeId)
@@ -1909,8 +1938,8 @@ function codeHistoryMouse(event) {
 }
 async function definition(position = pos.value, prefetched, group = focusedGroup.value, tab = active.value) {
   if (!tab || !root.value || !position) return
-  if (!canLocateDefinition(tab)) {
-    notify({ tone: 'info', title: '定义跳转', description: '请打开工程中的 C/C++ 文件。' })
+  if (!canNavigate(tab)) {
+    notify({ tone: 'info', title: '定义跳转', description: '请打开支持定义跳转的工程文件。' })
     return
   }
   focusGroup(group)
@@ -2048,24 +2077,30 @@ async function openPicker(mode = 'commands') {
   return picker.value.open()
 }
 const symbolProject = computed(() => owningRoot(active.value?.path, roots.value) ?? root.value)
+const symbolLanguage = computed(() => {
+  const language = active.value?.language
+  return language && serviceFor(language, 'workspaceSymbols') ? language : 'cpp'
+})
 const symbolSearchRevision = computed(() => {
   const project = symbolProject.value
-  const options = compilationOptions(project)
-  return JSON.stringify([project, options, iarProjects.value.get(project)?.index?.status])
+  const options = compilationOptions(project, serviceFor(symbolLanguage.value))
+  return JSON.stringify([project, symbolLanguage.value, options, iarProjects.value.get(project)?.index?.status])
 })
 const symbolKinds = { 2: '模块', 3: '命名空间', 5: '类', 6: '方法', 7: '属性', 8: '字段',
   9: '构造函数', 10: '枚举', 11: '接口', 12: '函数', 13: '变量', 14: '常量', 22: '枚举成员',
   23: '结构体', 25: '运算符', 26: '类型参数' }
 async function searchSymbols(query) {
-  if (!cppEnabled.value) throw Error('C/C++ 语言服务已停用。')
+  const language = symbolLanguage.value
+  if (!enabled(languageGroup(language))) throw Error('语言服务已停用。')
   const project = symbolProject.value
   if (!project) return { entries: [] }
-  const options = compilationOptions(project)
-  const iar = iarProjects.value.get(project)
+  const provider = serviceFor(language)
+  const options = compilationOptions(project, provider)
+  const iar = provider === 'clangd' && iarProjects.value.get(project)
   if (iar?.targets?.length && !options.database) throw Error('请先选择 IAR 构建配置。')
   const group = focusedGroup.value
   const origin = codePosition(group)
-  const { rows, indexing } = await api.workspaceSymbols(project, query, options)
+  const { rows, indexing } = await api.workspaceSymbols(project, query, options, language)
   const entries = rows.map(row => ({
     id: JSON.stringify([row.path, row.line, row.column, row.name]),
     label: [row.scope, row.name].filter(Boolean).join('::'),
@@ -2111,8 +2146,8 @@ const menuItems = computed(() => ({
     ['在工程中替换…', 'Ctrl+Shift+H', () => openSearch('content', true)],
     ['文件内查找', 'Ctrl+F', () => searchCurrentFile(), !active.value || showingImage(active.value)],
     ['文件内替换', 'Ctrl+H', () => searchCurrentFile(true), !active.value || active.value.readOnly || showingImage(active.value)],
-    ['重命名符号…', 'F2', renameCpp, !canEditCpp(active.value) || !canLocateDefinition(active.value)],
-    ['格式化文档', 'Ctrl+Alt+L', () => formatCpp(), !canFormatCpp(active.value)],
+    ['重命名符号…', 'F2', renameCpp, !canRename(active.value)],
+    ['格式化文档', 'Ctrl+Alt+L', () => formatDocument(), !canFormatDocument(active.value)],
     ['设置文件缩进…', '', openIndentation, !activeDocument.value || showingImage(activeDocument.value)],
     ...editorMenuRows(true),
     [
@@ -2171,8 +2206,8 @@ const menuItems = computed(() => ({
     ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value || showingImage(active.value)],
     ['跳转到行…', 'Ctrl+G', showLineBar, !active.value || showingImage(active.value)],
     ['跳转到定义', 'F12', definition, !active.value || !root.value || showingImage(active.value)],
-    ['跳转到实现', 'Alt+F12', implementation, !canLocateDefinition(active.value)],
-    ['查找引用…', 'Shift+F12', showReferences, !canLocateDefinition(active.value)],
+    ['跳转到实现', 'Alt+F12', implementation, !canNavigate(active.value, 'implementation')],
+    ['查找引用…', 'Shift+F12', showReferences, !canNavigate(active.value, 'references')],
   ],
 }))
 const pickerEntries = computed(() => {
@@ -2340,18 +2375,17 @@ function hotkey(event) {
     if (key === 'h' && !event.shiftKey && active.value && !active.value.readOnly)
       action = () => searchCurrentFile(true)
   }
-  if (canFormatCpp(active.value) && event.target?.closest?.('.cm-content')) {
-    if (canEditCpp(active.value)) {
-      if (key === 'f2' && !mod && !event.altKey && !event.shiftKey) action = renameCpp
-      if (event.code === 'Period' && mod && !event.altKey && !event.shiftKey) action = quickFixCpp
-    }
-    if (event.code === 'KeyL' && event.ctrlKey && !event.metaKey && event.altKey && !event.shiftKey)
-      action = () => formatCpp()
+  if (event.target?.closest?.('.cm-content')) {
+    if (key === 'f2' && !mod && !event.altKey && !event.shiftKey && canRename(active.value)) action = renameCpp
+    if (event.code === 'Period' && mod && !event.altKey && !event.shiftKey && canApplyLanguageEdit(active.value, 'codeActions'))
+      action = quickFixCpp
+    if (event.code === 'KeyL' && event.ctrlKey && !event.metaKey && event.altKey && !event.shiftKey && canFormatDocument(active.value))
+      action = () => formatDocument()
   }
   if (key === 'f1' && !mod && !event.altKey && !event.shiftKey) action = openCommands
-  if (key === 'f12' && event.altKey && !mod && !event.shiftKey && canLocateDefinition(active.value)) action = implementation
+  if (key === 'f12' && event.altKey && !mod && !event.shiftKey && canNavigate(active.value, 'implementation')) action = implementation
   if (key === 'f12' && !event.altKey && active.value) {
-    if (!mod && event.shiftKey && canLocateDefinition(active.value)) action = showReferences
+    if (!mod && event.shiftKey && canNavigate(active.value, 'references')) action = showReferences
     else if (!event.shiftKey) action = mod ? openOutline : definition
   }
   if (action) {

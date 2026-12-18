@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
-import { cppEnabled } from './languagePacks.cjs'
-import { clangdPath } from './languageTools.cjs'
-import { languageOf, serviceFor } from './languages.js'
+import { languageState } from './languagePacks.cjs'
+import { clangdPath, toolPath } from './languageTools.cjs'
+import { languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, type Tool } from './languages.js'
 
 export const coreExecutable = join(
   __dirname,
@@ -69,21 +69,29 @@ export class Backend {
 
   constructor(private readonly onDiagnostics: (packet: unknown) => void) {}
 
-  stopLanguages() {
-    return this.current ? this.request('stopLanguageServices') : Promise.resolve()
+  stopLanguages(provider: Tool) {
+    return this.current ? this.request('stopLanguageServices', { provider }) : Promise.resolve()
   }
 
-  requestLanguage(method: string, data: Record<string, unknown> & { path: string }) {
-    const language = method === 'workspaceSymbols' ? 'cpp' : languageOf(data.path)
-    switch (serviceFor(language, method)) {
-      case 'clangd':
-        if (!cppEnabled()) return Promise.reject(new Error('C/C++ 语言服务已停用。'))
-        return this.request(method, {
-          ...data, compilation: { ...(data.compilation as object), clangd: clangdPath() },
-        })
-      default:
-        return Promise.reject(new Error('当前文件尚不支持此语言服务操作。'))
-    }
+  async requestLanguage(method: string, data: Record<string, unknown> & { path: string }) {
+    const language = method === 'workspaceSymbols' ? String(data.language ?? 'cpp') : languageOf(data.path)
+    const group = languageGroup(language)
+    const provider = serviceForGroup(group)?.provider
+    const operation = serviceFor(language, method)
+    if (!provider || (operation !== provider && operation !== 'lsp'))
+      throw Error('当前文件尚不支持此语言服务操作。')
+    if (languageState().disabled.includes(group)) throw Error('语言服务已停用。')
+    const executable = provider === 'clangd' ? clangdPath() : await toolPath(provider)
+    if (!executable) throw Error('未找到语言服务器 ' + provider + '，请在语言工具中选择。')
+    if (languageState().disabled.includes(group)) throw Error('语言服务已停用。')
+    // Executables and arguments are resolved in the main process, never supplied by the renderer.
+    const options = data.compilation as { database?: string; generation?: number } | undefined
+    return this.request(method, {
+      ...data, server: serverFor(group, executable),
+      compilation: provider === 'clangd'
+        ? { database: options?.database, generation: options?.generation, clangd: executable }
+        : { generation: options?.generation },
+    })
   }
 
   request(

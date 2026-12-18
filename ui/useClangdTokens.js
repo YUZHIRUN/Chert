@@ -1,20 +1,26 @@
-import { serviceFor } from '../desktop/languages.ts'
+import { enabled as groupEnabled } from './languagePackages.js'
+import { languageGroup, serviceFor } from '../desktop/languages.ts'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
-import { pathKey } from './workspacePaths.js'
+import { owningRoot, pathKey } from './workspacePaths.js'
 
-export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, diagnosticRevision, request) {
+function providerFor(tab) {
+  if (tab?.path && !tab.missing && groupEnabled(languageGroup(tab.language))) return serviceFor(tab.language)
+}
+
+export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilation, diagnosticRevision, request) {
   const results = shallowRef(new Map())
   const sources = computed((previous) => {
-    const documents = tabs.filter((tab) =>
-      tab.path && !tab.missing && serviceFor(tab.language, 'semanticTokens') === 'clangd',
-    ).map((tab) => ({
+    const documents = tabs.filter(providerFor).map((tab) => ({
+      provider: providerFor(tab),
+      project: owningRoot(tab.path, roots.value),
       path: tab.path,
       doc: tab.state?.doc ?? tab.text,
       dirty: tab.dirty,
     }))
     if (
       previous?.length === documents.length &&
-      documents.every(({ path, doc, dirty }, index) =>
+      documents.every(({ path, doc, dirty, provider, project }, index) =>
+        provider === previous[index].provider && project === previous[index].project &&
         path === previous[index].path && doc === previous[index].doc && dirty === previous[index].dirty,
       )
     )
@@ -25,7 +31,7 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
   let pending = false
   let timer
   let closed = false
-  let unavailableUntil = 0
+  const unavailableUntil = new Map()
   let tokenModule
 
   function schedule(delay = 180) {
@@ -36,56 +42,66 @@ export function useClangdTokens(enabled, roots, tabs, visibleTabs, compilation, 
   async function update() {
     if (closed || pending) return
     const generation = epoch
-    const coloring = enabled.value
-    const visible = [...new Set(visibleTabs())].filter((tab) =>
-      tab?.path && !tab.missing && tab.state?.doc && serviceFor(tab.language, 'semanticTokens') === 'clangd',
-    )
-    const wait = unavailableUntil - Date.now()
+    const visible = [...new Set(visibleTabs())].filter(tab => providerFor(tab) && tab.state?.doc)
     if (!visible.length) return
-    if (wait > 0) {
-      schedule(wait)
-      return
-    }
-    const files = sources.value.map(({ path }) => path)
-    const documents = Object.fromEntries(
-      sources.value.filter(({ dirty }) => dirty).map(({ path, doc }) => [path, doc.toString()]),
-    )
-    const revisions = Object.fromEntries(
-      sources.value.filter(({ doc }) => doc && typeof doc === 'object')
-        .map(({ path, doc }) => [path, diagnosticRevision(doc)]),
-    )
+    let scheduleRetry = Infinity
     pending = true
     try {
-      for (const tab of visible) {
+      const snapshots = new Map()
+      await Promise.all(visible.map(async tab => {
+        const provider = providerFor(tab)
+        if (!provider) return
+        const project = owningRoot(tab.path, roots.value)
+        const key = JSON.stringify([provider, project ?? tab.path])
+        const wait = (unavailableUntil.get(key) ?? 0) - Date.now()
+        if (wait > 0) {
+          scheduleRetry = Math.min(scheduleRetry, wait)
+          return
+        }
+        const coloring = provider === 'clangd' && enabled.value
+        const method = coloring ? 'semanticTokens' : provider === 'clangd' ? 'compilationStatus' : 'syncDocument'
         const doc = tab.state.doc
         const path = tab.path
         const previous = results.value.get(tab.id)
-        if (previous?.generation === generation && previous.doc === doc && !previous.error) continue
+        if (previous?.generation === generation && previous.doc === doc && !previous.error) return
         try {
-          const packetPromise = request(path, documents, files, coloring, revisions)
+          if (!snapshots.has(key)) {
+            const group = sources.value.filter(source => source.provider === provider &&
+              (project ? source.project === project : source.path === path))
+            snapshots.set(key, {
+              files: group.map(source => source.path),
+              documents: Object.fromEntries(group.filter(source => source.dirty)
+                .map(({ path, doc }) => [path, doc.toString()])),
+              revisions: Object.fromEntries(group.filter(({ doc }) => doc && typeof doc === 'object')
+                .map(({ path, doc }) => [path, diagnosticRevision(doc)])),
+            })
+          }
+          const { documents, files, revisions } = snapshots.get(key)
+          const packetPromise = request(path, documents, files, method, revisions)
           if (coloring) tokenModule ??= import('./clangdTokens.js')
           const [packet, tokens] = await Promise.all([packetPromise, coloring ? tokenModule : null])
-          if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) break
+          if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) return
           const ranges = tokens?.clangdDecorations(tokens.decodeClangdTokens(doc, packet))
           results.value = new Map(results.value).set(tab.id, {
-            doc, path, ranges, compilation: packet.compilation, generation,
+            provider, doc, path, ranges, compilation: packet?.compilation, generation,
           })
         } catch (error) {
-          if (closed || generation !== epoch) break
+          if (closed || generation !== epoch) return
           const detail = String(error?.message ?? error)
             .replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
           const retained = previous?.path === path ? previous : { doc, path }
-          results.value = new Map(results.value).set(tab.id, { ...retained, error: detail })
-          unavailableUntil = Date.now() + 15_000
+          results.value = new Map(results.value).set(tab.id, { ...retained, provider, error: detail })
+          unavailableUntil.set(key, Date.now() + 15_000)
         }
-      }
+      }))
     } finally {
       pending = false
       if (generation !== epoch) schedule()
+      else if (Number.isFinite(scheduleRetry)) schedule(scheduleRetry)
     }
   }
 
-  watch(compilation, () => { unavailableUntil = 0 })
+  watch(compilation, () => unavailableUntil.clear())
   watch([enabled, roots, compilation], () => {
     ++epoch
     results.value = new Map()
@@ -121,7 +137,9 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
   const documents = computed(() => new Map(tabs.filter(tab => tab.path && !tab.missing && !tab.gitDiff)
     .map(tab => [pathKey(tab.path), tab])))
   function contextMatches(packet, context = contextFor(packet.path)) {
-    return context && context.generation === packet.compilation.generation &&
+    return context && context.provider === packet.provider &&
+      (!context.project || pathKey(context.project) === pathKey(packet.root)) &&
+      context.generation === packet.compilation.generation &&
       (context.database ?? null) === (packet.compilation.database ?? null)
   }
   const stop = api.onDiagnostics((packet) => {
@@ -145,7 +163,7 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
     if (!packet) return
     const next = new Map(records.value)
     const project = contextFor(tab.path)?.project
-    // Preview replacement closes the clangd document. Keep the findings without retaining its text.
+    // Preview replacement closes the language server document. Keep the findings without retaining its text.
     if (replaced && project && !tab.dirty && !tab.missing && !tab.conflict &&
       (packet.preview ? packet.preview.version === tab.version : packet.doc === tab.state?.doc)) {
       next.set(key, { ...packet, doc: undefined, preview: { project, version: tab.version } })

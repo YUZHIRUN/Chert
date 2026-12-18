@@ -1,6 +1,7 @@
 mod content_matcher;
 mod definition;
 mod git;
+mod lsp;
 mod path_filters;
 mod replace;
 mod search;
@@ -92,6 +93,9 @@ struct Request {
     syntax: Option<syntax::Request>,
     #[serde(default)]
     compilation: definition::CompilationOptions,
+    #[serde(default)]
+    server: definition::Server,
+    provider: Option<String>,
     #[serde(skip)]
     navigation_roots: Vec<PathBuf>,
 }
@@ -385,6 +389,113 @@ fn write_message(message: &impl Serialize) -> io::Result<()> {
     out.flush()
 }
 
+enum LanguageTask {
+    Request(PathBuf, Box<Request>),
+    Close(PathBuf),
+    Save(PathBuf, String),
+    Roots(Vec<PathBuf>),
+}
+
+struct LanguageWorker {
+    send: mpsc::Sender<LanguageTask>,
+    worker: std::thread::JoinHandle<()>,
+}
+
+impl LanguageWorker {
+    fn start() -> Self {
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut service = definition::Service::default();
+            let interval = std::time::Duration::from_secs(30);
+            let mut sweep = std::time::Instant::now() + interval;
+            loop {
+                let now = std::time::Instant::now();
+                if now >= sweep {
+                    service.release_idle();
+                    sweep = now + interval;
+                }
+                match receive.recv_timeout(sweep.saturating_duration_since(now)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Ok(LanguageTask::Request(root, request)) => {
+                        if let Err(error) = reply(request.id, service.request(root, *request)) {
+                            eprintln!("{error}");
+                            break;
+                        }
+                    }
+                    Ok(LanguageTask::Roots(roots)) => service.retain_roots(&roots),
+                    Ok(LanguageTask::Close(path)) => {
+                        if let Err(error) = service.close(&path) {
+                            eprintln!("关闭语言服务文档：{error}");
+                        }
+                    }
+                    Ok(LanguageTask::Save(path, text)) => {
+                        if let Err(error) = service.saved(&path, &text) {
+                            eprintln!("同步保存后的语言服务文档：{error}");
+                        }
+                    }
+                }
+            }
+        });
+        Self { send, worker }
+    }
+
+    fn stop(self) -> Result<()> {
+        drop(self.send);
+        self.worker
+            .join()
+            .map_err(|_| "语言服务线程意外退出。".to_string())
+    }
+}
+
+#[derive(Default)]
+struct LanguageWorkers(HashMap<String, LanguageWorker>);
+
+impl LanguageWorkers {
+    fn request(&mut self, root: PathBuf, request: Request) -> Result<()> {
+        request.server.validate()?;
+        let id = request.server.id().to_owned();
+        let worker = self.0.entry(id).or_insert_with(LanguageWorker::start);
+        worker
+            .send
+            .send(LanguageTask::Request(root, Box::new(request)))
+            .map_err(|_| "语言服务已退出。".to_string())
+    }
+
+    fn document_worker(&self, request: &Request) -> Option<&LanguageWorker> {
+        let provider = request
+            .provider
+            .as_deref()
+            .or_else(|| definition::supports(&request.path).then_some("clangd"))?;
+        self.0.get(provider)
+    }
+
+    fn broadcast(&self, task: impl Fn() -> LanguageTask) {
+        for (id, worker) in &self.0 {
+            if worker.send.send(task()).is_err() {
+                eprintln!("同步文档失败，{id} 已退出。");
+            }
+        }
+    }
+
+    fn stop(&mut self, provider: Option<&str>) -> Result<()> {
+        let mut errors = Vec::new();
+        for (_, worker) in self
+            .0
+            .extract_if(|id, _| provider.is_none_or(|name| id == name))
+        {
+            if let Err(error) = worker.stop() {
+                errors.push(error);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" "))
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next();
@@ -400,50 +511,7 @@ fn main() -> io::Result<()> {
         let code = terminal::run(dimension()?, dimension()?)?;
         std::process::exit(i32::try_from(code).unwrap_or(1));
     }
-    enum LanguageTask {
-        Request(PathBuf, Request),
-        Close(PathBuf),
-        Save(PathBuf, String),
-        Roots(Vec<PathBuf>),
-        Stop(u64),
-    }
-    let (send, receive) = mpsc::channel::<LanguageTask>();
-    let worker = std::thread::spawn(move || {
-        let mut service = definition::Service::default();
-        loop {
-            let task = receive.recv_timeout(std::time::Duration::from_secs(30));
-            service.release_idle();
-            match task {
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Ok(LanguageTask::Stop(id)) => {
-                    service = definition::Service::default();
-                    if let Err(error) = reply(id, Ok(Value::Null)) {
-                        eprintln!("{error}");
-                        break;
-                    }
-                }
-                Ok(LanguageTask::Request(root, request)) => {
-                    let id = request.id;
-                    if let Err(error) = reply(id, service.request(root, request)) {
-                        eprintln!("{error}");
-                        break;
-                    }
-                }
-                Ok(LanguageTask::Roots(roots)) => service.retain_roots(&roots),
-                Ok(LanguageTask::Close(path)) => {
-                    if let Err(error) = service.close(&path) {
-                        eprintln!("关闭语言服务文档：{error}");
-                    }
-                }
-                Ok(LanguageTask::Save(path, text)) => {
-                    if let Err(error) = service.saved(path, text) {
-                        eprintln!("同步保存后的语言服务文档：{error}");
-                    }
-                }
-            }
-        }
-    });
+    let mut services = LanguageWorkers::default();
     let mut workspace = Workspace::default();
     let search_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (search_send, search_receive) = mpsc::channel::<Option<(Vec<PathBuf>, Request)>>();
@@ -522,9 +590,12 @@ fn main() -> io::Result<()> {
             search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
         }
         if request.method == "stopLanguageServices" {
-            if send.send(LanguageTask::Stop(id)).is_err() {
-                reply(id, Err("语言服务已退出。".into()))?;
-            }
+            reply(
+                id,
+                services
+                    .stop(request.provider.as_deref())
+                    .map(|()| Value::Null),
+            )?;
         } else if request.method == "syntaxTokens" {
             if let Some(syntax) = request.syntax {
                 if syntax_send.send((id, syntax)).is_err() {
@@ -571,8 +642,7 @@ fn main() -> io::Result<()> {
                     }
                     request.text.clear();
                 }
-                send.send(LanguageTask::Request(root, request))
-                    .map_err(|_| String::from("语言服务已退出。"))?;
+                services.request(root, request)?;
                 Ok(())
             })();
             if let Err(error) = setup {
@@ -580,7 +650,9 @@ fn main() -> io::Result<()> {
             }
         } else if matches!(
             request.method.as_str(),
-            "definition"
+            "syncDocument"
+                | "formatDocument"
+                | "definition"
                 | "implementation"
                 | "hover"
                 | "references"
@@ -595,7 +667,9 @@ fn main() -> io::Result<()> {
         ) {
             let file_analysis = matches!(
                 request.method.as_str(),
-                "semanticTokens"
+                "syncDocument"
+                    | "formatDocument"
+                    | "semanticTokens"
                     | "compilationStatus"
                     | "completion"
                     | "signatureHelp"
@@ -613,14 +687,14 @@ fn main() -> io::Result<()> {
             match (root, &request.path) {
                 (Some(root), path)
                     if workspace.opened.contains_key(path)
-                        && definition::supports(path)
+                        && request.server.language(path).is_some()
                         && request
                             .documents
                             .keys()
                             .chain(request.files.iter())
                             .all(|p| {
                                 workspace.opened.contains_key(p)
-                                    && definition::supports(p)
+                                    && request.server.language(p).is_some()
                                     && (file_analysis || workspace.in_root(p))
                             }) =>
                 {
@@ -647,26 +721,26 @@ fn main() -> io::Result<()> {
                             }
                         }
                     }
-                    if send.send(LanguageTask::Request(root, request)).is_err() {
-                        reply(id, Err("语言服务已退出。".into()))?;
+                    if let Err(error) = services.request(root, request) {
+                        reply(id, Err(error))?;
                     }
                 }
-                _ => reply(id, Err("请先打开 C/C++ 文件。".into()))?,
+                _ => reply(id, Err("请先打开此语言服务支持的文件。".into()))?,
             }
-        } else if request.method == "save" && definition::supports(&request.path) {
+        } else if request.method == "save"
+            && let Some(worker) = services.document_worker(&request)
+        {
             let path = request.path.clone();
             let text = request.text.clone();
             let result = workspace.execute(request);
             if result.is_ok()
-                && let Err(error) = send.send(LanguageTask::Save(path, text))
+                && let Err(error) = worker.send.send(LanguageTask::Save(path, text))
             {
                 eprintln!("同步保存后的语言服务文档：{error}");
             }
             reply(id, result)?;
         } else if request.method == "close" {
-            if let Err(error) = send.send(LanguageTask::Close(request.path.clone())) {
-                eprintln!("关闭语言服务文档：{error}");
-            }
+            services.broadcast(|| LanguageTask::Close(request.path.clone()));
             reply(id, workspace.execute(request))?;
         } else {
             let roots_changed =
@@ -678,11 +752,8 @@ fn main() -> io::Result<()> {
             if roots_changed && result.is_ok() && search_send.send(None).is_err() {
                 eprintln!("无法重置文件索引，工程搜索线程已退出。");
             }
-            if roots_changed
-                && result.is_ok()
-                && let Err(error) = send.send(LanguageTask::Roots(workspace.roots.clone()))
-            {
-                eprintln!("同步语言服务工程：{error}");
+            if roots_changed && result.is_ok() {
+                services.broadcast(|| LanguageTask::Roots(workspace.roots.clone()));
             }
             reply(id, result)?;
         }
@@ -696,9 +767,5 @@ fn main() -> io::Result<()> {
     search_worker
         .join()
         .map_err(|_| io::Error::other("工程搜索线程意外退出。"))?;
-    drop(send);
-    worker
-        .join()
-        .map_err(|_| io::Error::other("语言服务线程意外退出。"))?;
-    Ok(())
+    services.stop(None).map_err(io::Error::other)
 }

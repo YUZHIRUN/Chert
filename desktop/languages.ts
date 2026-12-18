@@ -47,7 +47,15 @@ export function languageOf(path?: string) {
   return (suffix && byExtension.get(suffix)) || 'text'
 }
 
-const services: Partial<Record<Toolchain, { provider: Tool; formatter?: Tool; methods: readonly string[] }>> = {
+type LanguageService = {
+  provider: Tool
+  formatter?: Tool | 'lsp'
+  methods: readonly string[]
+  arguments?: readonly string[]
+  initializationOptions?: object
+  settings?: object
+}
+const services: Partial<Record<Toolchain, LanguageService>> = {
   cpp: {
     provider: 'clangd', formatter: 'clang-format',
     methods: [
@@ -58,11 +66,27 @@ const services: Partial<Record<Toolchain, { provider: Tool; formatter?: Tool; me
   },
 }
 
+export function serviceForGroup(group: string) {
+  return Object.hasOwn(services, group) ? services[group as Toolchain] : undefined
+}
+
+export function serverFor(group: string, executable: string) {
+  const service = serviceForGroup(group)
+  if (!service) throw Error('未登记语言服务。')
+  if (service.provider === 'clangd') return { kind: 'clangd' }
+  const ids = Object.entries(languages).filter(([, language]) => language.toolchain === group)
+    .flatMap(([id, language]) => language.extensions.map(extension => [extension, id]))
+  return {
+    kind: 'standard', id: service.provider, executable, languages: Object.fromEntries(ids),
+    arguments: service.arguments, initializationOptions: service.initializationOptions, settings: service.settings,
+  }
+}
+
 export function serviceFor(language: string, method?: string) {
   const group = languages[language]?.toolchain
   const service = group && services[group]
   if (method === 'formatDocument') return service?.formatter
-  return service && (!method || service.methods.includes(method)) ? service.provider : undefined
+  return service && (!method || method === 'syncDocument' || service.methods.includes(method)) ? service.provider : undefined
 }
 
 export function isCpp(language: string) {
