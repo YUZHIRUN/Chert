@@ -144,7 +144,7 @@ watch(filter, query => {
         </section>
       </div>
     </aside>
-    <PaneDivider class="language-divider" label="调整语言列表和详情宽度"
+    <PaneDivider label="调整语言列表和详情宽度"
       controls="language-directory language-detail" hint="左右拖动调整宽度，双击恢复默认比例"
       :value="directoryWidth" :minimum="minimum" :maximum="maximum"
       @resize="resize" @reset="resetSplit" />
@@ -203,17 +203,6 @@ watch(filter, query => {
   min-width: 0;
   border-right: 1px solid var(--fine);
 }
-.language-divider::after {
-  content: '';
-  position: absolute;
-  top: calc(50% - 14px);
-  left: 2px;
-  height: 28px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--line);
-}
-.language-divider:is(:hover, :focus-visible, .dragging)::after { background: var(--primary); }
 .language-filter {
   margin: 17px 11px 3px;
   display: flex;
