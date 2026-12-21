@@ -45,6 +45,7 @@ import { inlayHints } from './editorInlayHints.js'
 import { cppAssist } from './editorCppAssist.js'
 import { javascriptDialect } from './javascriptDialect.js'
 import { languageState, syntaxVersion } from './languagePackages.js'
+import { isMarkup } from '../desktop/languages.ts'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
 import { severityNames, severityLabels } from './diagnosticLevels.js'
@@ -165,6 +166,7 @@ const definitionNavigation = definitionLinks({
 const assist = cppAssist({
   cpp: () => isCpp(current?.language),
   rust: () => current?.language === 'rust',
+  markup: () => isMarkup(current?.language),
   enabled: () => props.cppAssistEnabled && !!props.completeCpp && !!props.signatureCpp && current === props.tab,
   complete: (position, trigger, header) => props.completeCpp(current, position, trigger, header),
   signature: position => props.signatureCpp(current, position),
@@ -603,6 +605,7 @@ function show(tab) {
   restoringScroll = true
   if (!props.mountMerge) view.setState(slot.state)
   updateCppAssist()
+  applySemanticMarks()
   applyDiagnosticMarks()
   updateMinimapSyntax()
   updateMinimap()
@@ -772,19 +775,24 @@ watch(
   (tab) => show(tab),
   { flush: 'post' },
 )
+function matchesView(doc) {
+  // Formatting applies a change set separately to the tab and each split editor.
+  return doc === view.state.doc || (doc && doc === current?.state?.doc && doc.eq(view.state.doc))
+}
 function applySemanticMarks() {
   if (!view || !current) return
   const packet = props.semantic
-  if (props.cppHighlighting && packet && packet.doc !== view.state.doc) return
-  const marks = props.cppHighlighting ? packet?.ranges ?? Decoration.none : Decoration.none
-  if (view.state.field(semanticMarks) !== marks)
-    view.dispatch({ effects: showSemanticMarks.of(marks) })
+  const enabled = isMarkup(current.language) || props.cppHighlighting
+  const marks = enabled ? packet?.ranges ?? Decoration.none : Decoration.none
+  if (view.state.field(semanticMarks) === marks) return
+  if (enabled && packet && !matchesView(packet.doc)) return
+  view.dispatch({ effects: showSemanticMarks.of(marks) })
 }
 watch([() => props.semantic, () => props.cppHighlighting], applySemanticMarks, { flush: 'post' })
 function applyDiagnosticMarks() {
   if (!view || !current) return
   const packet = props.diagnostic
-  const marks = packet?.doc === view.state.doc
+  const marks = matchesView(packet?.doc)
     ? diagnosticDecorations(view.state.doc, packet.items)
     : Decoration.none
   if (view.state.field(diagnosticMarks) !== marks)
@@ -944,6 +952,9 @@ defineExpose({
   flex: 0 0 1em;
   color: var(--accent-text);
 }
+.code-editor :deep(.cm-chert-completion .cm-completionIcon-htmlTag::after) { content: '<>'; }
+.code-editor :deep(.cm-chert-completion .cm-completionIcon-htmlAttribute::after) { content: '='; }
+.code-editor :deep(.cm-chert-completion .cm-completionIcon-cssProperty::after) { content: '{}'; }
 .code-editor :deep(.cm-chert-completion .cm-completionLabel),
 .code-editor :deep(.cm-chert-completion .cm-completionDetail) {
   overflow: hidden;
@@ -980,6 +991,17 @@ defineExpose({
   background: var(--selected);
   color: var(--accent-text);
   font-weight: 650;
+}
+.code-host :deep(.cm-chert-color) {
+  display: inline-block;
+  width: .79em;
+  height: .79em;
+  margin-inline: 2px 4px;
+  vertical-align: -.03em;
+  border: 1px solid color-mix(in srgb, var(--text) 32%, transparent);
+  border-radius: 3px;
+  background: linear-gradient(var(--swatch), var(--swatch)),
+    repeating-conic-gradient(#fff 0 25%, #b8c0ca 0 50%) 0 / 6px 6px;
 }
 .code-host :deep(.cm-cpp-hint) {
   display: inline;

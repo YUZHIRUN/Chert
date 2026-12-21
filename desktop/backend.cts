@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { languageState } from './languagePacks.cjs'
-import { supportServer } from './languageSupport.cjs'
+import { runMarkup } from './webTools.cjs'
+import { markupBinding, supportServer } from './languageSupport.cjs'
 import { clangdPath, selectedRustTool } from './languageTools.cjs'
-import { languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, rustGeneration, type Provider } from './languages.js'
+import { isMarkup, markupLimit, markupLimitMessage, languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, rustGeneration, type Provider } from './languages.js'
 
 export const coreExecutable = join(
   __dirname,
@@ -71,6 +72,7 @@ export class Backend {
   constructor(private readonly onLanguageEvent: (packet: { event: 'diagnostics' | 'languageRefresh' }) => void) {}
 
   stopLanguages(provider: Provider) {
+    if (provider === 'vscode-html' || provider === 'vscode-css') return Promise.resolve()
     return this.current ? this.request('stopLanguageServices', { provider }) : Promise.resolve()
   }
 
@@ -81,6 +83,25 @@ export class Backend {
     const operation = serviceFor(language, method)
     if (!provider || (operation !== provider && operation !== 'lsp'))
       throw Error('当前文件尚不支持此语言服务操作。')
+    if (isMarkup(language)) {
+      const binding = markupBinding(language)
+      const text = (data.documents as Record<string, string>)?.[data.path]
+      if (typeof text !== 'string') throw Error('未收到文档内容。')
+      if (text.length > markupLimit) throw Error(markupLimitMessage)
+      const result = await runMarkup(binding, { language, text, method, line: data.line,
+        column: data.column, options: data.language_edit })
+      if (binding.generation !== markupBinding(language).generation) throw Error('语言工具已切换。')
+      if (method === 'syncDocument') {
+        const packet = {
+          event: 'diagnostics' as const, provider, path: data.path, root: data.root,
+          compilation: { generation: binding.generation },
+          revision: (data.diagnosticRevisions as Record<string, number>)?.[data.path],
+          items: (result as { items: unknown[] }).items,
+        }
+        this.onLanguageEvent(packet)
+      }
+      return result
+    }
     if (provider === 'clangd' && languageState().disabled.includes(group)) throw Error('语言服务已停用。')
     const managed = provider === 'clangd' ? undefined : await supportServer(group)
     const executable = managed ? managed.executable : await clangdPath()

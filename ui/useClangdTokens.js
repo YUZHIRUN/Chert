@@ -1,5 +1,5 @@
 import { serviceEnabled as groupEnabled, enabled as syntaxEnabled } from './languagePackages.js'
-import { languageGroup, serviceFor } from '../desktop/languages.ts'
+import { isMarkup, markupLimit, markupLimitMessage, languageGroup, serviceFor } from '../desktop/languages.ts'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { owningRoot, pathKey } from './workspacePaths.js'
 
@@ -42,17 +42,25 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
   async function update() {
     if (closed || pending) return
     const generation = epoch
-    const visible = [...new Set(visibleTabs())].filter(tab => providerFor(tab) && tab.state?.doc)
-    if (!visible.length) return
+    const targets = new Set(visibleTabs())
+    // Switching tabs during the debounce must not leave a previous revision in Problems.
+    for (const tab of tabs) {
+      if (!isMarkup(tab.language) || !tab.state?.doc || targets.has(tab)) continue
+      const previous = results.value.get(tab.id)
+      if (previous && previous.doc !== tab.state.doc) targets.add(tab)
+    }
+    const documentsToAnalyze = [...targets].filter(tab => providerFor(tab) && tab.state?.doc)
+    if (!documentsToAnalyze.length) return
     let scheduleRetry = Infinity
     pending = true
     try {
       const snapshots = new Map()
-      await Promise.all(visible.map(async tab => {
+      await Promise.all(documentsToAnalyze.map(async tab => {
         const provider = providerFor(tab)
         if (!provider) return
         const project = owningRoot(tab.path, roots.value)
-        const key = JSON.stringify([provider, project ?? tab.path])
+        const local = isMarkup(tab.language)
+        const key = JSON.stringify([provider, local ? tab.path : project ?? tab.path])
         const wait = (unavailableUntil.get(key) ?? 0) - Date.now()
         if (wait > 0) {
           scheduleRetry = Math.min(scheduleRetry, wait)
@@ -63,14 +71,18 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
         const doc = tab.state.doc
         const path = tab.path
         const previous = results.value.get(tab.id)
-        if (previous?.generation === generation && previous.doc === doc && !previous.error) return
+        if ((local || previous?.generation === generation) && previous?.doc === doc && !previous.error) return
+        if (local && doc.length > markupLimit) {
+          results.value = new Map(results.value).set(tab.id, { doc, path, provider, error: markupLimitMessage })
+          return
+        }
         try {
           if (!snapshots.has(key)) {
             const group = sources.value.filter(source => source.provider === provider &&
-              (project ? source.project === project : source.path === path))
+              (!local && project ? source.project === project : source.path === path))
             snapshots.set(key, {
               files: group.map(source => source.path),
-              documents: Object.fromEntries(group.filter(source => source.dirty)
+              documents: Object.fromEntries(group.filter(source => local || source.dirty)
                 .map(({ path, doc }) => [path, doc.toString()])),
               revisions: Object.fromEntries(group.filter(({ doc }) => doc && typeof doc === 'object')
                 .map(({ path, doc }) => [path, diagnosticRevision(doc)])),
@@ -78,10 +90,11 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
           }
           const { documents, files, revisions } = snapshots.get(key)
           const packetPromise = request(path, documents, files, method, revisions)
-          if (coloring) tokenModule ??= import('./clangdTokens.js')
-          const [packet, tokens] = await Promise.all([packetPromise, coloring ? tokenModule : null])
+          if (coloring || local) tokenModule ??= import('./clangdTokens.js')
+          const [packet, tokens] = await Promise.all([packetPromise, coloring || local ? tokenModule : null])
           if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) return
-          const ranges = tokens?.clangdDecorations(tokens.decodeClangdTokens(doc, packet))
+          const ranges = local ? tokens.colorDecorations(doc, packet.colors) :
+            tokens?.clangdDecorations(tokens.decodeClangdTokens(doc, packet))
           results.value = new Map(results.value).set(tab.id, {
             provider, doc, path, ranges, compilation: packet?.compilation, generation,
           })
@@ -198,7 +211,8 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
       return context.project === packet.preview.project &&
         (!tab || (!tab.dirty && !tab.missing && tab.version === packet.preview.version))
     }
-    return tab?.fileRevision === packet.fileRevision
+    return tab?.fileRevision === packet.fileRevision &&
+      (!isMarkup(packet.language) || tab?.state?.doc?.length <= markupLimit)
   })))
   watch(current, (valid) => {
     if (valid.size < records.value.size) records.value = valid

@@ -14,7 +14,7 @@ for (const [id, language] of Object.entries(languages)) {
     extensions.add(extension)
     assert.equal(languageOf('dir.with.dots/name.' + extension.toUpperCase()), id)
   }
-  const providers = { c: 'clangd', cpp: 'clangd', javascript: 'typescript-language-server', typescript: 'typescript-language-server', python: 'pyright', rust: 'rust-analyzer' }
+  const providers = { html: 'vscode-html', css: 'vscode-css', c: 'clangd', cpp: 'clangd', javascript: 'typescript-language-server', typescript: 'typescript-language-server', python: 'pyright', rust: 'rust-analyzer' }
   assert.equal(serviceFor(id, 'completion'), providers[id])
 }
 for (const path of [null, '', 'ts', 'src.c\\Makefile', 'test.constructor', 'demo.c.backup'])

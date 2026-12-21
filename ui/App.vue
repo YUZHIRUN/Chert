@@ -1,6 +1,6 @@
 <script setup>
 import { enabled, languageState, serviceEnabled, rustHints, rustChecks } from './languagePackages.js'
-import { languageOf, languageGroup, languages, toolchains, modeCatalog, serviceFor, supportCatalog, rustGeneration } from '../desktop/languages.ts'
+import { isMarkup, markupLimit, markupLimitMessage, languageOf, languageGroup, languages, toolchains, modeCatalog, serviceFor, supportCatalog, rustGeneration } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -380,7 +380,7 @@ watch([roots, () => languageState.value.support?.rust?.enabled], ([projects, act
 const compilationChange = computed(() => [
   compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
   ...rustChecks,
-  ...['toml', 'web', 'python', 'rust'].map(group => languageState.value.support?.[group]?.generation),
+  ...['toml', 'web', 'python', 'rust', 'html', 'css'].map(group => languageState.value.support?.[group]?.generation),
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
@@ -547,7 +547,8 @@ const compileStatus = computed(() => {
     const error = activeSemantic.value?.error
     const label = group === 'web' ? 'TypeScript' : pack.name
     if (error) return { group, label: label + ' 不可用', title: error, warning: true }
-    return { group, label: label + (activeSemantic.value ? ' 已连接' : ' 启动中'), title: '查看语言工具' }
+    const ready = isMarkup(group) ? ' 就绪' : ' 已连接'
+    return { group, label: label + (activeSemantic.value ? ready : ' 启动中'), title: '查看语言工具' }
   }
   if (!cppEnabled.value) return null
   if (iarStatusProject.value)
@@ -623,7 +624,7 @@ const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
 function formatOnSave(tab) {
   const group = languageGroup(tab.language)
   if (group === 'cpp') return cppFormatOnSave.value
-  return ['web', 'python', 'rust'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
+  return ['web', 'python', 'rust', 'html', 'css'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
 }
 const cppFormatOnSave = ref(localStorage.getItem('chert.cppFormatOnSave') === 'true')
 const treeMutation = ref(false)
@@ -1637,17 +1638,21 @@ async function requestLanguageFeature(method, tab, position, options, headerComp
   const { line, column } = position
   const path = tab.path
   const document = tab.state?.doc
+  if (isMarkup(tab.language) && (document ?? tab.text).length > markupLimit) {
+    if (method === 'formatDocument') throw Error(markupLimitMessage)
+    return null
+  }
   const revision = tab.fileRevision
   const project = owningRoot(path, roots.value)
   const provider = documentProvider(tab)
-  const sourceTabs = tabs.filter((candidate) =>
+  const sourceTabs = isMarkup(tab.language) ? [tab] : tabs.filter((candidate) =>
     documentProvider(candidate) === provider && (project ? owningRoot(candidate.path, roots.value) === project : candidate === tab),
   )
   const openDocuments = sourceTabs.map((source) => ({
     source, path: source.path, dirty: source.dirty, doc: source.state?.doc ?? source.text,
   }))
   const documents = Object.fromEntries(
-    openDocuments.filter(({ dirty }) => dirty).map(({ path, doc }) => [path, doc.toString()]),
+    openDocuments.filter(({ dirty }) => dirty || isMarkup(tab.language)).map(({ path, doc }) => [path, doc.toString()]),
   )
   const compilation = compilationOptions(path)
   const result = await api[method === 'formatDocument' ? 'formatLanguageDocument' : method](

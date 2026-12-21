@@ -48,7 +48,11 @@ export function languageOf(path?: string) {
 }
 
 const assistance = ['定义跳转', '自动补全', '签名提示', '查找引用', '跨文件重命名', '实时诊断']
+const markupPack = { tool: 'web-markup', version: '1.0.0', size: '0.93 MiB',
+  source: 'npm · VS Code HTML 5.6.2 / CSS 6.3.10 · HTMLHint 1.9.2' } as const
 export const supportCatalog = {
+  html: { ...markupPack, name: 'HTML', capabilities: ['标签与属性补全', '结构诊断', '内嵌 CSS', '文档格式化'] },
+  css: { ...markupPack, name: 'CSS', capabilities: ['属性与值补全', '颜色预览', '实时诊断', '文档格式化'] },
   rust: { tool: 'rust-analyzer', name: 'rust-analyzer', version: '0.3.3154-standalone',
     capabilities: [...assistance, '语义着色', '行内提示', '快速修复', '文档格式化'],
     source: 'GitHub · rust-lang/rust-analyzer', size: '17.5 MiB' },
@@ -61,7 +65,7 @@ export const supportCatalog = {
   markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
 } as const
 export type SupportGroup = keyof typeof supportCatalog
-export type Provider = 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
+export type Provider = 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
 
 type LanguageService = {
   provider: Provider
@@ -74,7 +78,16 @@ type LanguageService = {
 const navigation = [
   'definition', 'references', 'hover', 'completion', 'signatureHelp', 'prepareRename', 'renameSymbol',
 ]
+export const markupLimit = 2 * 1024 * 1024
+export const markupLimitMessage = '文档超过 2,097,152 个字符，已暂停 HTML / CSS 智能分析。'
+
+export function isMarkup(language: string): language is 'html' | 'css' {
+  return language === 'html' || language === 'css'
+}
+
 const services: Record<string, LanguageService> = {
+  html: { provider: 'vscode-html', formatter: 'lsp', methods: ['completion'] },
+  css: { provider: 'vscode-css', formatter: 'lsp', methods: ['completion'] },
   rust: {
     provider: 'rust-analyzer', formatter: 'lsp',
     methods: [...navigation, 'implementation', 'semanticTokens', 'inlayHints', 'codeActions', 'workspaceSymbols'],

@@ -21,7 +21,7 @@ import { WindowWorkspace, within } from './workspace.cjs'
 import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
 import { loadSupport, changeSupport, inspectSupport, supportState, invalidateSupport, formatWithTool } from './languageSupport.cjs'
 import { chooseTool, describeTools, formatterPath, loadLanguageTools } from './languageTools.cjs'
-import { languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
+import { isMarkup, languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
 import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
@@ -705,7 +705,11 @@ for (const method of ['semanticTokens', 'compilationStatus', 'syncDocument'])
       files: string[],
       compilation?: CompilationOptions,
       diagnosticRevisions?: Record<string, number>,
-    ) => state.workspace.backend.requestLanguage(method, { path, documents, files, compilation, diagnosticRevisions }),
+    ) => state.workspace.backend.requestLanguage(method, {
+      path, documents, files, compilation, diagnosticRevisions,
+      root: method === 'syncDocument' && isMarkup(languageOf(path))
+        ? state.workspace.roots.filter(root => within(root, path)).sort((a, b) => b.length - a.length)[0] : undefined,
+    }),
   )
 type Confirmation = {
   title: string

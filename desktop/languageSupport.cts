@@ -1,3 +1,4 @@
+import { installMarkup, markupDigest, stopMarkup } from './webTools.cjs'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -8,7 +9,7 @@ import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { execFile } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
-import { downloadBytes, readPackage } from './languagePacks.cjs'
+import { downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
 import { extractAnalyzer, formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
 import { localAnalyzer, selectedRustTool, manualSdk, typescriptPath } from './languageTools.cjs'
 import { supportCatalog, type SupportGroup } from './languages.js'
@@ -23,6 +24,8 @@ type Binding = {
   generation: number
 }
 const releases: Record<Tool, Release[]> = {
+  'web-markup': [{ version: supportCatalog.html.version, url: '', archive: '',
+    files: 'd9af772a0b78eb51e8d4d8e0c18204f2e225523583bca9319569e24c4debf34d' }],
   'typescript-language-server': [nodeReleases['typescript-language-server']],
   pyright: [nodeReleases.pyright],
   ruff: [ruffRelease],
@@ -69,8 +72,9 @@ function supported(tool: Tool) {
 function location(binding: Binding) {
   return binding.source === 'local' ? binding.folder : join(directory(), binding.folder)
 }
-const managedName = /^(rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
+const managedName = /^(web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
 function validBinding(binding: Binding, tool: Tool) {
+  if (tool === 'web-markup' && binding?.source === 'local') return false
   return binding && typeof binding.folder === 'string' && typeof binding.enabled === 'boolean' &&
     ((tool === 'rust-analyzer' && binding.source === 'local' && typeof binding.version === 'string') ||
       releases[tool].some(release => release.version === binding.version)) &&
@@ -79,6 +83,7 @@ function validBinding(binding: Binding, tool: Tool) {
       binding.folder.startsWith(tool + '-') && managedName.test(binding.folder))
 }
 async function digest(tool: Tool | 'typescript', folder: string) {
+  if (tool === 'web-markup') return markupDigest(folder)
   const hash = createHash('sha256')
   if (tool === 'rust-analyzer') {
     const file = join(folder, 'rust-analyzer.exe')
@@ -152,6 +157,7 @@ export async function loadSupport() {
 }
 
 async function findLocal(tool: Tool) {
+  if (tool === 'web-markup') return
   if (tool === 'rust-analyzer') {
     const local = await localAnalyzer()
     if (local) return { folder: dirname(local.path), version: local.version, source: 'local' as const, enabled: true, generation: 0 }
@@ -204,13 +210,8 @@ export async function inspectSupport(group: string) {
 function prettierMembers(tar: Buffer) {
   const members = new Map<string, Buffer>()
   const wanted = [...files, 'LICENSE']
-  for (let offset = 0; offset + 512 <= tar.length;) {
-    const name = tar.toString('ascii', offset, offset + 100).split('\0')[0]
-    const size = parseInt(tar.toString('ascii', offset + 124, offset + 136), 8)
-    if (!name || !Number.isSafeInteger(size) || size < 0 || offset + 512 + size > tar.length) break
-    const member = wanted.find(file => name === 'package/' + file)
-    if (member) members.set(member, tar.subarray(offset + 512, offset + 512 + size))
-    offset += 512 + Math.ceil(size / 512) * 512
+  for (const [name, bytes] of npmMembers(tar)) {
+    if (wanted.includes(name)) members.set(name, bytes)
   }
   if (members.size !== wanted.length) throw Error('格式化工具包不完整。')
   return members
@@ -219,7 +220,7 @@ function prettierMembers(tar: Buffer) {
 async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) {
   const { tool, name, version } = supportCatalog[group]
   if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
-  if (tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
+  if (tool === 'web-markup' || tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
     if (!offline) {
       const reused = await reusable(group)
       if (reused) return { ...reused }
@@ -228,11 +229,20 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
     const target = location(binding)
     await mkdir(target)
     try {
-      if (!await installService(win, tool, target, offline)) {
+      const ready = tool === 'web-markup' ? await installMarkup(win, target, offline) :
+        await installService(win, tool, target, offline)
+      if (!ready) {
         await discard(binding, installed)
         return
       }
       await verify(tool, binding)
+      if (tool === 'web-markup' && offline) {
+        const shared = await reusable(group)
+        if (shared) {
+          await discard(binding, installed)
+          return { ...shared }
+        }
+      }
       return binding
     } catch (error) {
       await discard(binding, installed)
@@ -336,6 +346,9 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
       throw Error('无法保存安装记录。原有工具和设置已保留。')
     }
     installed = next
+    if (supportCatalog[group].tool === 'web-markup' && previous &&
+        ![next.html, next.css].some(item => item?.enabled && item.folder === previous.folder))
+      stopMarkup()
     await changed()
     if (previous) await discard(previous, installed)
     return true
@@ -352,10 +365,16 @@ export function invalidateSupport(group: string) {
   if (item) installed[key] = { ...item, generation: ++generation }
 }
 
+export function markupBinding(group: 'html' | 'css') {
+  const item = installed[group]
+  if (!item?.enabled) throw Error('请在语言工具中启用 ' + supportCatalog[group].name + '。')
+  return { folder: location(item), generation: item.generation, verify: () => verify('web-markup', item) }
+}
+
 export async function supportServer(group: string) {
   checkGroup(group)
   const { tool, name } = supportCatalog[group]
-  if (tool === 'ruff' || tool === 'prettier') throw Error('此工具不提供语言服务。')
+  if (tool === 'web-markup' || tool === 'ruff' || tool === 'prettier') throw Error('此工具不提供语言服务。')
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + name + '。')
   const folder = location(item)

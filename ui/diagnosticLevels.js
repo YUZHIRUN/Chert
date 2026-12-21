@@ -2,7 +2,18 @@ import { shallowRef } from 'vue'
 
 export const severityNames = ['hidden', 'error', 'warning', 'hint']
 export const severityLabels = ['隐藏', '错误', '警告', '提示']
+const cssRules = {
+  unknownProperties: { label: '未知属性', level: 2, warningsOnly: true },
+  emptyRules: { label: '空规则集', level: 3, warningsOnly: true },
+}
 export const languageRules = {
+  html: {
+    'tag-pair': { label: '标签不匹配', level: 1 },
+    'attr-no-duplication': { label: '重复属性', level: 1 },
+    'id-unique': { label: '重复 ID', level: 2 },
+    ...cssRules,
+  },
+  css: cssRules,
   rust: {
     unused_variables: { label: '未使用的变量', level: 3, warningsOnly: true },
     unused_mut: { label: '不需要的 mut', level: 3, warningsOnly: true },

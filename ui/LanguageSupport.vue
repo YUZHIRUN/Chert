@@ -19,6 +19,8 @@ const progress = ref('')
 const failure = reason => String(reason.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const source = { online: '在线安装', offline: '离线安装', local: '本机已有' }
 const descriptions = {
+  html: '与 CSS 共用安装包，独立启用。检查标签、属性和内嵌样式。',
+  css: '与 HTML 共用安装包，独立启用。只分析当前文档。',
   rust: '按工程共享服务。默认离线分析，不预热索引，不运行构建脚本和过程宏。',
   web: 'JavaScript 和 TypeScript 共用服务，不自动下载类型声明。',
   python: '使用所选解释器分析导入和类型。',
@@ -26,6 +28,7 @@ const descriptions = {
   toml: '打开 TOML 文件时启动服务。停用后仍可单独使用语法着色。',
 }
 const archive = computed(() => {
+  if (pack.value.tool === 'web-markup') return '选择包含 7 个 npm 原包的目录。'
   if (props.group === 'web') return '同时选择 npm 官方的 typescript-language-server 4.4.1 和 typescript 5.9.3 两个 .tgz 包。'
   if (props.group === 'rust') return '选择 Windows x64 官方 .zip 原包（2026-12-14 或 2026-12-07）。'
   const kind = { taplo: 'Windows x64 官方 .gz', ruff: 'PyPI 官方 win_amd64.whl' }[pack.value.tool] ?? 'npm 官方 .tgz'
@@ -35,7 +38,7 @@ function toggleHints(key) {
   rustHints[key] = !rustHints[key]
   localStorage.setItem('chert.rustHints.' + key, String(rustHints[key]))
 }
-const formatKey = ['web', 'rust'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
+const formatKey = ['web', 'rust', 'html', 'css'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
 const formatOnSave = ref(formatKey && localStorage.getItem('chert.formatOnSave.' + formatKey) === 'true')
 function toggleFormatting() {
   formatOnSave.value = !formatOnSave.value

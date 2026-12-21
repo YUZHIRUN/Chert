@@ -1,5 +1,5 @@
 import { Prec, StateEffect, StateField } from '@codemirror/state'
-import { Decoration, EditorView } from '@codemirror/view'
+import { Decoration, EditorView, WidgetType } from '@codemirror/view'
 
 const roles = {
   namespace: 'type',
@@ -84,6 +84,28 @@ export function clangdDecorations(tokens) {
     }
     ranges.push(marks.get(key).range(from, to))
   }
+  return Decoration.set(ranges, true)
+}
+
+class ColorSwatch extends WidgetType {
+  constructor(value) {
+    super()
+    this.value = value
+  }
+  eq(other) { return other.value === this.value }
+  toDOM() {
+    const chip = document.createElement('span')
+    chip.className = 'cm-chert-color'
+    chip.style.setProperty('--swatch', this.value)
+    chip.title = this.value
+    chip.setAttribute('aria-hidden', 'true')
+    return chip
+  }
+}
+
+export function colorDecorations(doc, colors) {
+  const ranges = colors.filter(({ from, to }) => from >= 0 && from < to && to <= doc.length)
+    .map(({ from, value }) => Decoration.widget({ widget: new ColorSwatch(value), side: -1 }).range(from))
   return Decoration.set(ranges, true)
 }
 

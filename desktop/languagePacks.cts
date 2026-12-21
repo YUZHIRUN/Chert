@@ -42,17 +42,23 @@ export async function readPackage(path: string, maxBytes = limit) {
   } finally { await file.close() }
 }
 
-// Only read the requested member of a hash-pinned npm tarball. Never extract paths to disk.
+// Callers check pinned archive hashes first and select only the expected package members.
+export function* npmMembers(tar: Buffer): Generator<[string, Buffer]> {
+  for (let offset = 0; offset + 512 <= tar.length;) {
+    const name = tar.toString('ascii', offset, offset + 100).split('\0')[0]
+    const size = parseInt(tar.toString('ascii', offset + 124, offset + 136), 8)
+    if (!name || !Number.isSafeInteger(size) || size < 0 || offset + 512 + size > tar.length) break
+    if (name.startsWith('package/') && (tar[offset + 156] === 48 || tar[offset + 156] === 0))
+      yield [name.slice(8), tar.subarray(offset + 512, offset + 512 + size)]
+    offset += 512 + Math.ceil(size / 512) * 512
+  }
+}
+
 function moduleSource(bytes: Buffer, version: string, file: string) {
   if (verifiedVersion(bytes) !== version) throw Error('语言包版本不匹配。')
   const tar = gunzipSync(bytes, { maxOutputLength: 4 * limit })
-  for (let offset = 0; offset + 512 <= tar.length;) {
-    const path = tar.toString('ascii', offset, offset + 100).split('\0')[0]
-    const size = parseInt(tar.toString('ascii', offset + 124, offset + 136), 8)
-    if (!path || !Number.isSafeInteger(size) || size < 0 || offset + 512 + size > tar.length) break
-    if (path === 'package/mode/' + file + '.js') return tar.toString('utf8', offset + 512, offset + 512 + size)
-    offset += 512 + Math.ceil(size / 512) * 512
-  }
+  for (const [name, content] of npmMembers(tar))
+    if (name === 'mode/' + file + '.js') return content.toString('utf8')
   throw Error('语言包中缺少对应的语法模块。')
 }
 

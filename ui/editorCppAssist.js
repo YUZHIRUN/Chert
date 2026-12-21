@@ -1,6 +1,6 @@
 import { Prec, StateEffect, StateField } from '@codemirror/state'
 import { EditorView, ViewPlugin, keymap, showTooltip } from '@codemirror/view'
-import { acceptCompletion, autocompletion, insertCompletionText, pickedCompletion } from '@codemirror/autocomplete'
+import { acceptCompletion, autocompletion, insertCompletionText, pickedCompletion, snippet } from '@codemirror/autocomplete'
 import { syntaxTree } from '@codemirror/language'
 import { offsetAt } from './editorTextEdits.js'
 
@@ -24,7 +24,7 @@ function editIn(doc, edit) {
   return { from, to, insert: edit.newText }
 }
 
-function completionOption(item, doc, headerDelimiter) {
+function completionOption(item, doc, headerDelimiter, markup) {
   if (typeof item.label !== 'string') return null
   const rawLabel = item.label.trim()
   const display = headerDelimiter && rawLabel.endsWith(headerDelimiter) ? rawLabel.slice(0, -1) : rawLabel
@@ -39,7 +39,8 @@ function completionOption(item, doc, headerDelimiter) {
     displayLabel: display === label ? undefined : display,
     detail: item.detail || (headerDelimiter ? (directory ? '目录' : '头文件') : undefined),
     sortText: item.sortText,
-    type: directory ? 'folder' : completionKinds[item.kind] ?? 'text',
+    suggest: markup && item.suggest,
+    type: directory ? 'folder' : (markup && item.symbol) || completionKinds[item.kind] || 'text',
     info: documentation?.trim() || undefined,
     apply(view, completion, from, to) {
       const state = view.state
@@ -47,6 +48,10 @@ function completionOption(item, doc, headerDelimiter) {
       const change = primary ? { ...primary } : { from, to, insert: item.insertText ?? label }
       if (headerDelimiter && change.insert.endsWith(headerDelimiter) &&
           state.sliceDoc(change.to, change.to + 1) === headerDelimiter) change.to++
+      if (markup && item.insertTextFormat === 2 && !additional.length) {
+        const template = change.insert.replace(/\$(\d+)/g, (_, number) => '${' + number + '}')
+        return snippet(template)(view, completion, change.from, change.to)
+      }
       const annotations = pickedCompletion.of(completion)
       if (!additional.length) {
         view.dispatch({ ...insertCompletionText(state, change.insert, change.from, change.to), annotations })
@@ -119,11 +124,12 @@ const signatureState = StateField.define({
   provide: field => showTooltip.from(field),
 })
 
-export function cppAssist({ enabled, complete, signature, report, cpp, rust }) {
+export function cppAssist({ enabled, complete, signature, report, cpp, rust, markup }) {
   async function source(context) {
     if (!enabled() || context.state.readOnly) return null
     const { state, pos } = context
-    const word = context.matchBefore(/[\p{ID_Continue}]+/u)
+    const web = markup()
+    const word = context.matchBefore(web ? /[-\w]+/ : /[\p{ID_Continue}]+/u)
     const line = state.doc.lineAt(pos)
     const prefix = state.sliceDoc(line.from, pos)
     const header = cpp() && /^\s*#\s*(?:include|include_next)\s*(?:"([^"]*)|<([^>]*))$/.exec(prefix)
@@ -131,11 +137,12 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust }) {
     const from = header ? pos - headerPath.split('/').at(-1).length : word?.from ?? pos
     const before = state.sliceDoc(Math.max(line.from, from - 2), from)
     const member = before.endsWith('.') || (cpp() && before.endsWith('->')) || ((cpp() || rust()) && before.endsWith('::'))
-    if (!header && !context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
+    if (web && !context.explicit && !word && !/(?:<\/?|[:=]["']?|:\s+|<[\w-]+\s+)$/.test(prefix)) return null
+    if (!web && !header && !context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
       return null
     const syntaxPosition = header ? line.from + prefix.indexOf('#') + 1 : pos
     for (let node = syntaxTree(state).resolveInner(syntaxPosition, -1); node; node = node.parent)
-      if (nonCodeNodes.has(node.name)) return null
+      if (web ? node.name.endsWith('Comment') || (!context.explicit && node.name === 'Text') : nonCodeNodes.has(node.name)) return null
     const trigger = !context.explicit && from === pos && (member || header) ? prefix.at(-1) : undefined
     let cancelled = false
     context.addEventListener('abort', () => { cancelled = true }, { onDocChange: true })
@@ -144,7 +151,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust }) {
       if (cancelled || !packet) return null
       const entries = Array.isArray(packet) ? packet : packet.items
       const candidates = header ? entries.filter(item => item.kind === 17 || item.kind === 19) : entries
-      const options = candidates.map(item => completionOption(item, state.doc, header ? (header[1] == null ? '>' : '"') : null)).filter(Boolean)
+      const options = candidates.map(item => completionOption(item, state.doc, header ? (header[1] == null ? '>' : '"') : null, web)).filter(Boolean)
       return options.length ? { from, options } : null
     } catch (error) {
       if (!cancelled) {
@@ -175,7 +182,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust }) {
       const call = callArguments(state, head)
       const previous = state.sliceDoc(Math.max(0, head - 1), head)
       const hasSignature = !!state.field(signatureState)
-      const shouldQuery = hasFocus && !composing && enabled() && state.selection.main.empty &&
+      const shouldQuery = !markup() && hasFocus && !composing && enabled() && state.selection.main.empty &&
         (call || previous === '(' || (update.docChanged && previous === ',') || hasSignature)
       if (shouldQuery) {
         const generation = this.generation
@@ -211,7 +218,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust }) {
     autocompletion({
       override: [source],
       activateOnTypingDelay: 110,
-      activateOnCompletion: option => option.type === 'folder',
+      activateOnCompletion: option => option.type === 'folder' || !!option.suggest,
       maxRenderedOptions: 10,
       tooltipClass: () => 'cm-chert-completion',
     }),
