@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
 
-const temp = await mkdtemp(join(tmpdir(), 'chert-web-'))
+const typedVue = process.argv.includes('--vue-types')
+const temp = await mkdtemp(join(typedVue ? resolve('artifacts') : tmpdir(), 'chert-web-'))
 const root = join(temp, '仪表')
 const profile = join(temp, 'profile')
 const output = resolve('artifacts/r125b/screens')
@@ -23,7 +24,7 @@ if (process.argv.includes('--real')) {
   await copyFile('index.html', join(root, 'Chert.html'))
   await copyFile('ui/style.css', join(root, 'Chert.css'))
 }
-const withVue = process.argv.includes('--vue')
+const withVue = typedVue || process.argv.includes('--vue')
 const component = `<script setup lang="ts">
 import SensorCard from './SensorCard.vue'
 const temperature: number = 26
@@ -43,6 +44,31 @@ const temperature: number = 26
 }
 </style>`
 const child = '<script setup lang="ts">\ndefineProps<{ value: number }>()\n</script>\n<template><strong>{{ value }} °C</strong></template>'
+const dashboard = `<script setup lang="ts">
+import SensorCard from '@widgets/SensorCard.vue'
+import type { Reading } from '@models/Reading'
+const sensor:Reading={channelId:23,label:'温度'}
+</script>
+
+<template>
+  <SensorCard :value="sensor.channelId" />
+  <p>{{ sensor.label }}</p>
+</template>
+
+<style scoped>
+p { color: #1470bc; }
+</style>`
+if (typedVue) {
+  await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ files: [], references: [{ path: './tsconfig.app.json' }] }))
+  await writeFile(join(root, 'tsconfig.app.json'), JSON.stringify({
+    compilerOptions: { strict: true, composite: true, baseUrl: '.', paths: {
+      '@widgets/*': ['./*'], '@models/*': ['./models/*'],
+    } }, include: ['Typed.vue', 'SensorCard.vue', 'models/*.ts'],
+  }))
+  await mkdir(join(root, 'models'))
+  await writeFile(join(root, 'models', 'Reading.ts'), 'export interface Reading {\n  channelId: number\n  label: string\n}\n')
+  await writeFile(join(root, 'Typed.vue'), dashboard)
+}
 if (withVue) {
   await writeFile(join(root, 'Dashboard.vue'), component)
   await writeFile(join(root, 'SensorCard.vue'), child)
@@ -76,8 +102,8 @@ const edit = async value => {
 const option = label => page.locator('.cm-completionLabel').filter({ hasText: new RegExp('^' + label + '$') }).first()
 const workers = () => app.evaluate(() => globalThis.markupThreads)
 const inspect = language => page.evaluate(language => window.chert.inspectSupport(language), language)
-async function launch() {
-  app = await electron.launch({ executablePath, env, args: [entry, '--user-data-dir=' + profile, root, html] })
+async function launch(project = root, file = html, sample = '传感器读数') {
+  app = await electron.launch({ executablePath, env, args: [entry, '--user-data-dir=' + profile, project, file] })
   await app.evaluate(() => {
     const threads = process.getBuiltinModule('node:worker_threads')
     globalThis.markupThreads = { created: 0, running: 0 }
@@ -97,7 +123,7 @@ async function launch() {
   page.on('pageerror', reason => errors.push(reason.message))
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
   editor = page.locator('.code-host .cm-content').first()
-  await waitText('传感器读数')
+  await waitText(sample)
 }
 async function install() {
   await settings('HTML')
@@ -327,6 +353,7 @@ async function singleFileComponents() {
     }
   }
   assert.equal((await workers()).created, 1)
+  if (typedVue) await typeAnalysis(typeAt)
   await page.evaluate(() => window.chert.changeSupport('vue', 'uninstall'))
   await page.getByText('Vue 就绪', { exact: true }).waitFor({ state: 'hidden' })
   await tree('panel.css').dblclick()
@@ -334,6 +361,93 @@ async function singleFileComponents() {
   assert.equal(await readFile(join(root, 'Dashboard.vue'), 'utf8'), component)
   console.log('Vue 跨组件与模板跳转、分区补全、诊断、格式化、线程复用及独立卸载通过')
 }
+const vueProcesses = () => app.evaluate(({ app }) => app.getAppMetrics()
+  .filter(item => item.name === 'Chert Vue Language Tools' || item.serviceName === 'Chert Vue Language Tools')
+  .map(item => ({ pid: item.pid, workingSetKiB: item.memory.workingSetSize })))
+
+async function awaitVueExit() {
+  const active = await vueProcesses()
+  console.log('Vue Language Tools', active)
+  assert.equal(active.length, 1)
+  const start = Date.now()
+  while ((await vueProcesses()).length) {
+    assert.ok(Date.now() - start < 40000)
+    await new Promise(resolve => setTimeout(resolve, 500))
+  }
+  assert.equal(await app.evaluate(({ app }, pid) => app.getAppMetrics().some(item => item.pid === pid), active[0].pid), false)
+  console.log('Vue + TypeScript 空闲回收', Date.now() - start, 'ms')
+  return active[0].pid
+}
+
+async function typeAnalysis(typeAt) {
+  assert.equal((await vueProcesses()).length, 0)
+  await tree('Typed.vue').dblclick()
+  await waitText('const sensor:Reading')
+  await settings('Vue')
+  const pack = page.getByRole('region', { name: 'Vue Language Tools 语言工具' })
+  if (process.argv.includes('--online')) {
+    await pack.getByRole('button', { name: '安装并启用' }).click()
+  } else {
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+    }, resolve('artifacts/r125vue/sources'))
+    await pack.getByRole('button', { name: '离线安装…' }).click()
+  }
+  await page.getByRole('switch', { name: 'Vue Language Tools 服务' }).waitFor({ timeout: 120000 })
+  await shot('vue-tools')
+  await button('完成').click()
+  await page.getByText('Vue · TS 就绪', { exact: true }).waitFor({ timeout: 30000 })
+  await page.locator('.cm-chert-color').first().waitFor()
+  assert.equal(await page.locator('.cm-chert-diagnostic').count(), 0)
+  assert.equal((await vueProcesses()).length, 1)
+  const tag = editor.locator('.cm-line').filter({ hasText: '<SensorCard' }).getByText('SensorCard', { exact: true })
+  await tag.click({ modifiers: ['Control'] })
+  await waitText('defineProps<')
+  await press('Alt+ArrowLeft')
+  await waitText('const sensor:Reading')
+  await typeAt(dashboard.replace('</script>', 'const id = sensor§\n</script>'), '.')
+  await option('channelId').waitFor()
+  await option('label').waitFor()
+  await shot('vue-types-completion')
+  await option('channelId').click()
+  await waitText('const id = sensor.channelId')
+  await press('F12')
+  await waitText('export interface Reading')
+  await editor.locator('.cm-activeLine').filter({ hasText: 'channelId: number' }).waitFor()
+  await press('Alt+ArrowLeft')
+  await waitText('const sensor:Reading')
+  await typeAt(dashboard.replace('sensor.label', 'sensor§'), '.')
+  await option('label').click()
+  await waitText('sensor.label')
+  await edit(dashboard.replace('channelId:23', "channelId:'wrong'"))
+  await button('问题').click()
+  await page.locator('.problem-item[title$="TS2322"]').first().waitFor()
+  await shot('vue-types-diagnostic')
+  await button('问题').click()
+  await edit(dashboard)
+  await tree('Typed.vue').locator('.tree-problem-count').waitFor({ state: 'hidden' })
+  await press('Control+Alt+l')
+  await waitText('const sensor: Reading = { channelId: 23, label:')
+  await waitText('sensor.channelId')
+  await shot('vue-types-format')
+  assert.equal(await readFile(join(root, 'Typed.vue'), 'utf8'), dashboard)
+  if (process.argv.includes('--idle')) {
+    const previous = await awaitVueExit()
+    await typeAt(dashboard.replace('sensor.label', 'sensor§'), '.')
+    await option('label').click()
+    await waitText('sensor.label')
+    const restarted = await vueProcesses()
+    assert.equal(restarted.length, 1)
+    assert.notEqual(restarted[0].pid, previous)
+  }
+  await page.evaluate(() => window.chert.changeSupport('vueTypes', 'disable'))
+  await page.getByText('Vue 就绪', { exact: true }).waitFor()
+  await page.evaluate(() => window.chert.changeSupport('vueTypes', 'uninstall'))
+  assert.equal((await inspect('vueTypes')).path, undefined)
+  assert.ok((await inspect('vue')).path)
+  console.log('Vue 官方服务安装、跨文件和模板成员、别名、类型诊断、脚本格式化及回退通过')
+}
+
 async function lifecycle() {
   await settings('CSS')
   const toggle = name => page.getByRole('switch', { name, exact: true }).click()
@@ -391,7 +505,63 @@ async function lifecycle() {
   await assert.rejects(readFile(join(remaining.path, 'node_modules', 'htmlhint', 'package.json')), { code: 'ENOENT' })
   console.log('保存时格式化、独立停用、重新启用、共享包卸载通过')
 }
-try {
+async function micaProject(project) {
+  const src = join(project, 'apps/web/src')
+  const path = join(src, 'components/dialogs/AutosarImportDialog.vue')
+  const other = join(src, 'components/ComSignalLayoutView.vue')
+  const original = await readFile(path, 'utf8')
+  const layout = await readFile(other, 'utf8')
+  const text = original.replaceAll('\r', '')
+  await launch(project, path, 'autosarImportAnalysis')
+  for (const [id, directory] of [['vue', sources], ['vueTypes', resolve('artifacts/r125vue/sources')]]) {
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+    }, directory)
+    await page.evaluate(id => window.chert.changeSupport(id, 'offline'), id)
+  }
+  await page.getByText('Vue · TS 就绪', { exact: true }).waitFor({ timeout: 30000 })
+  assert.equal(await page.locator('.cm-chert-diagnostic').count(), 0)
+  const request = (method, file, source) => page.evaluate(({ method, file, source }) => {
+    const lines = source.split('§')[0].split('\n')
+    const doc = source.replace('§', '')
+    return window.chert[method](file, lines.length - 1, lines.at(-1).length, { [file]: doc }, [file], {}, { tabSize: 2, insertSpaces: true })
+  }, { method, file, source })
+  const insert = value => text.replace('</script>', value + '\n</script>')
+  const members = await request('completion', path, insert('autosarImportAnalysis.value?.§'))
+  assert.ok(members.some(item => item.label === 'filesScanned'))
+  const destination = await request('definition', other, layout.replaceAll('\r', '').replace('@glass-ui/kit/ui.js', '@glass-§ui/kit/ui.js'))
+  assert.equal(destination?.path, join(project, 'glass-ui/kit/ui.js'))
+  const edits = await request('formatLanguageDocument', path, insert('const status:number=43;void status'))
+  assert.ok(edits.some(edit => edit.newText.includes('const status: number = 43')))
+  await shot('vue-mica')
+  const line = editor.locator('.cm-line').filter({ hasText: 'studioSelect as vStudioSelect' })
+  const point = await line.evaluate(row => {
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
+    for (let node; (node = walker.nextNode());) {
+      const start = node.textContent.indexOf('studioSelect')
+      if (start < 0) continue
+      const range = document.createRange()
+      range.setStart(node, start)
+      range.setEnd(node, start + 12)
+      const box = range.getBoundingClientRect()
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    }
+  })
+  assert.ok(point)
+  await page.keyboard.down('Control')
+  try { await page.mouse.click(point.x, point.y) }
+  finally { await page.keyboard.up('Control') }
+  await page.locator('.tab-current').filter({ hasText: 'studioSelect.ts' }).first().waitFor()
+  await editor.locator('.cm-activeLine').filter({ hasText: 'studioSelect' }).waitFor()
+  await shot('vue-mica-definition')
+  await press('Alt+ArrowLeft')
+  await waitText('autosarImportAnalysis')
+  if (process.argv.includes('--idle')) await awaitVueExit()
+  assert.equal(await readFile(path, 'utf8'), original)
+  assert.equal(await readFile(other, 'utf8'), layout)
+  console.log('MicaStudio 实际组件、@/ 和 @glass-ui/ 跳转、脚本格式化、源文件未改动，跨文件成员', members.map(item => item.label))
+}
+async function runSuite() {
   await launch()
   await install()
   await markup()
@@ -399,6 +569,11 @@ try {
   if (process.argv.includes('--real')) await realDocuments()
   if (withVue) await singleFileComponents()
   await lifecycle()
+}
+try {
+  const mica = process.argv.find(value => value.startsWith('--mica='))
+  if (mica) await micaProject(resolve(mica.slice(7)))
+  else await runSuite()
   assert.deepEqual(errors, [])
 } catch (error) {
   if (page && !page.isClosed()) {

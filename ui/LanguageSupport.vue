@@ -19,7 +19,8 @@ const progress = ref('')
 const failure = reason => String(reason.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const source = { online: '在线安装', offline: '离线安装', local: '本机已有' }
 const descriptions = {
-  vue: '复用 HTML / CSS 工具包。脚本仅做语法检查与本地补全。',
+  vue: '与 HTML、CSS 共用基础工具包。启用后可选装 Vue Language Tools。',
+  vueTypes: '按工程配置解析类型和别名。需启用 Vue，空闲后自动释放。',
   html: '与 CSS、Vue 共用安装包，独立启用。检查标签、属性和内嵌样式。',
   css: '与 HTML、Vue 共用安装包，独立启用。只分析当前文档。',
   rust: '按工程共享服务。默认离线分析，不预热索引，不运行构建脚本和过程宏。',
@@ -30,6 +31,7 @@ const descriptions = {
 }
 const archive = computed(() => {
   if (pack.value.tool === 'web-markup') return '选择包含 7 个 npm 原包的目录。'
+  if (props.group === 'vueTypes') return '选择包含 23 个 npm 原包的目录。'
   if (props.group === 'web') return '同时选择 npm 官方的 typescript-language-server 4.4.1 和 typescript 5.9.3 两个 .tgz 包。'
   if (props.group === 'rust') return '选择 Windows x64 官方 .zip 原包（2026-12-14 或 2026-12-07）。'
   const kind = { taplo: 'Windows x64 官方 .gz', ruff: 'PyPI 官方 win_amd64.whl' }[pack.value.tool] ?? 'npm 官方 .tgz'
@@ -88,7 +90,7 @@ async function change(action) {
     <div class="support-header">
       <h4>{{ pack.name }}</h4>
       <span v-if="installed" class="support-version">v{{ details?.localVersion ?? installed.version }}</span>
-      <span v-else class="support-version">{{ ['prettier', 'ruff'].includes(pack.tool) ? '格式化' : '语言服务' }}</span>
+      <span v-else class="support-version">{{ group === 'vueTypes' ? '可选增强' : ['prettier', 'ruff'].includes(pack.tool) ? '格式化' : '语言服务' }}</span>
       <label v-if="installed && !details?.error">
         {{ installed.enabled ? '已启用' : '已停用' }}
         <button class="switch" type="button" role="switch" :aria-label="pack.name + ' 服务'"
@@ -150,7 +152,7 @@ async function change(action) {
       <p v-if="pack.tool === 'prettier'">JSON 和 Markdown 共用，按 Ctrl+Alt+L 运行后释放。</p>
       <p v-else>{{ descriptions[group] }}</p>
       <p v-if="installed"><strong>安装方式</strong><span :title="details?.path">{{ details?.localVersion ? '本机已有' : source[installed.source] }}</span>{{ shared ? ' · 共享中' : '' }}</p>
-      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
+      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'vueTypes' ? 'MIT / Apache-2.0 等' : group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
       <p v-if="details?.available"><strong>离线安装</strong>{{ archive }}</p>
     </div>
   </section>

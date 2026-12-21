@@ -51,6 +51,8 @@ const assistance = ['定义跳转', '自动补全', '签名提示', '查找引�
 const markupPack = { tool: 'web-markup', version: '1.0.0', size: '0.93 MiB',
   source: 'npm · VS Code HTML 5.6.2 / CSS 6.3.10 · HTMLHint 1.9.2' } as const
 export const supportCatalog = {
+  vueTypes: { tool: 'vue-language-tools', name: 'Vue Language Tools', version: '3.4.4', size: '5.68 MiB',
+    source: 'npm · Vue Language Tools / Volar · TypeScript 5.9.3', capabilities: ['跨文件类型分析', '成员补全', '路径别名', '脚本格式化'] },
   vue: { ...markupPack, name: 'Vue', capabilities: ['组件跳转', '模板与脚本补全', '分区诊断', '颜色预览', '模板与样式格式化'] },
   html: { ...markupPack, name: 'HTML', capabilities: ['标签与属性补全', '结构诊断', '内嵌 CSS', '文档格式化'] },
   css: { ...markupPack, name: 'CSS', capabilities: ['属性与值补全', '颜色预览', '实时诊断', '文档格式化'] },

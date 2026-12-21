@@ -91,7 +91,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | Python | Pyright 与 Ruff 可分别安装 | 解释器切换、导入跳转、补全、引用、重命名、诊断和格式化已验证 | R12.4 |
 | C#、Java、Swift | 基础编辑 | 逐项验证工程识别、工具链、导航和诊断，记录各平台覆盖 | R12 |
 | HTML、CSS | R12.5B 已验证标签、属性和值补全、自动闭合、结构和样式诊断、颜色预览、格式化 | 多语言资源与兼容性回归 | R12.6 |
-| Vue | R12.5B 已验证单文件组件的分区着色、补全、诊断、组件跳转、模板与 CSS 格式化 | 多语言资源回归，评估可选的跨文件类型分析 | R12.6 |
+| Vue | R12.5B 已验证基础编辑与可选的跨文件类型检查、组件与成员跳转、别名解析、模板／脚本／样式格式化 | 多语言资源与兼容性回归 | R12.6 |
 | Tailwind CSS | 基础编辑 | 识别工程配置和类名补全 | R12.5 后续 |
 | Bash、Shell、PowerShell | 区分脚本类型，支持基础编辑 | 验证 Shell 工具识别及适用的补全、诊断或格式化 | R12 |
 | PHP、Ruby、SQL | 基础编辑 | 按配套工具能力验证导航、补全或格式化。SQL 验证适用方言的语法及格式 | R12 |
@@ -404,10 +404,18 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 #### R12.5B Vue 单文件组件（Windows x64）
 
-- 打开 `.vue` 时加载 CodeMirror Vue 语法。「语言工具 → Vue」可复用 HTML / CSS 工具包或单独安装。三个入口独立启停、卸载和设置诊断级别，共用一个工作线程，沿用上面的文档限制和空闲回收。Vue 编译器只在分析组件时加载，保留最近一份解析结果，不扫描整个工程。
-- 模板支持导入组件、指令、事件和表达式补全，可从模板跳到脚本声明、`defineProps` 直接声明的属性和 `v-for` 局部变量。Ctrl+单击或 F12 可打开相对路径或常规 `@/`（工程根目录下的 `src`）引用的组件，支持静态导入和常用的 `defineAsyncComponent(() => import(...))`。不执行工程配置，自定义路径别名未覆盖。
-- 脚本使用本地作用域补全和 JS / TS 语法检查，不启动额外的 TypeScript 服务，不做跨文件类型检查。普通 CSS 和 scoped CSS 支持补全、诊断和颜色预览。Ctrl+Alt+L 及可选的保存时格式化处理模板和 CSS，保留脚本、预处理器及自定义区块原文。
+- 打开 `.vue` 时加载 CodeMirror Vue 语法。「语言工具 → Vue」可复用 HTML / CSS 工具包或单独安装。三个入口独立启停、卸载和设置诊断级别，共用一个工作线程，沿用上面的文档限制和空闲回收。基础模式只在分析组件时加载 Vue 编译器，保留最近一份解析结果。
+- 模板支持导入组件、指令、事件和表达式补全，可从模板跳到脚本声明、`defineProps` 直接声明的属性和 `v-for` 局部变量。Ctrl+单击或 F12 可打开相对路径或常规 `@/`（工程根目录下的 `src`）引用的组件，支持静态导入和常用的 `defineAsyncComponent(() => import(...))`。
+- 基础模式的脚本使用本地作用域补全和 JS / TS 语法检查，不启动额外的 TypeScript 服务，不做跨文件类型检查。普通 CSS 和 scoped CSS 支持补全、诊断和颜色预览。Ctrl+Alt+L 及可选的保存时格式化处理模板和 CSS，保留脚本、预处理器及自定义区块原文。
 - 构建后执行 `node checks/web-languages.mjs --vue --real --online --idle`。Windows 实测三个入口共用 1 个工作线程，空闲约 30 秒回收，继续编辑时重新启动。临时工程覆盖跨组件跳转与返回、分区补全、错误定位与修复清除、格式化和共享包卸载。Chert 的 `App.vue` 副本可跳转到异步组件 `EditorPane.vue`。截图保存在 `artifacts/r125b/screens`。
+
+**可选增强 · Vue Language Tools**
+
+- 在「语言工具 → Vue」启用基础工具后可选装 Vue Language Tools 3.4.4，下载约 5.68 MiB。按需加载官方 Vue TypeScript 插件、语言核心和 Volar 分区格式化插件，使用 TypeScript 5.9.3。基础编辑继续共用网页工具线程。增强分析按需启动一个独立进程，空闲后退出，不额外启动 tsserver。停用或卸载后保留基础服务。
+- 脚本和模板支持跨文件成员补全、类型诊断、定义跳转，读取同工程尚未保存的依赖。识别 tsconfig / jsconfig 的 paths、继承与项目引用，也支持 Vite 配置中常见的静态对象别名。仅跳转到已打开工程内的实际文件，不执行 Vite 配置、项目插件和动态别名逻辑。
+- Ctrl+Alt+L 和保存时格式化同时处理模板、JS / TS 脚本和 CSS，保留未支持的预处理器与自定义块。只分析当前组件和依赖，不执行全工程复合构建检查。只保留最近使用的工程服务，空闲约 30 秒回收，首次分析和切换工程需要重新加载类型。
+- 构建后执行 `node checks/web-languages.mjs --vue-types --real --online --idle`。离线安装按 `desktop/webTools.cts` 的清单，将基础 7 个和增强 23 个 npm 原包分别放入 `artifacts/r125b/sources` 和 `artifacts/r125vue/sources`，去掉 `--online`。两种安装方式均核验原包及安装结果。
+- 用 `node checks/web-languages.mjs --mica=E:/Project/e_AutosarStudio --idle` 在隔离的 Windows 用户配置中打开真实工程，使用上述离线包。验证 AutosarImportDialog.vue 的跨文件成员、脚本格式化、Ctrl+单击跳转与返回，以及 ComSignalLayoutView.vue 的 @glass-ui 路径，记录增强进程的工作集并检查空闲退出。两份源文件验证前后内容一致。
 
 #### 逐语言优化默认诊断策略（LG-05）
 

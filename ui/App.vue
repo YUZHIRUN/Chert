@@ -548,6 +548,8 @@ const compileStatus = computed(() => {
     const label = group === 'web' ? 'TypeScript' : pack.name
     if (error) return { group, label: label + ' 不可用', title: error, warning: true }
     const ready = isMarkup(group) ? ' 就绪' : ' 已连接'
+    if (group === 'vue' && serviceEnabled('vueTypes') && activeSemantic.value)
+      return { group, label: 'Vue · TS 就绪', title: 'Vue Language Tools · 查看语言工具' }
     return { group, label: label + (activeSemantic.value ? ready : ' 启动中'), title: '查看语言工具' }
   }
   if (!cppEnabled.value) return null
@@ -1645,7 +1647,11 @@ async function requestLanguageFeature(method, tab, position, options, headerComp
   const revision = tab.fileRevision
   const project = owningRoot(path, roots.value)
   const provider = documentProvider(tab)
-  const sourceTabs = isMarkup(tab.language) ? [tab] : tabs.filter((candidate) =>
+  const vue = tab.language === 'vue' && serviceEnabled('vueTypes')
+  const sourceTabs = vue ? tabs.filter(candidate => candidate === tab || (
+    candidate.dirty && candidate.path && !candidate.missing && ['vue', 'web'].includes(languageGroup(candidate.language))
+    && project && owningRoot(candidate.path, roots.value) === project
+  )) : isMarkup(tab.language) ? [tab] : tabs.filter((candidate) =>
     documentProvider(candidate) === provider && (project ? owningRoot(candidate.path, roots.value) === project : candidate === tab),
   )
   const openDocuments = sourceTabs.map((source) => ({

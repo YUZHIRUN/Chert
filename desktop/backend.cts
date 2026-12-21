@@ -89,6 +89,7 @@ export class Backend {
       if (typeof text !== 'string') throw Error('未收到文档内容。')
       if (text.length > markupLimit) throw Error(markupLimitMessage)
       const result = await runMarkup(binding, { language, text, method, line: data.line,
+        path: data.path, root: data.root, documents: binding.vue ? data.documents : undefined,
         column: data.column, options: data.language_edit })
       if (binding.generation !== markupBinding(language).generation) throw Error('语言工具已切换。')
       if (method === 'syncDocument') {

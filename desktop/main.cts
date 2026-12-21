@@ -665,7 +665,16 @@ handle('workspaceSymbols', (state, root: string, query: string, compilation?: Co
 })
 async function vueLocation(roots: string[], file: string, result: unknown) {
   if (!result) return null
-  const { source, line, column } = result as { source?: string; line: number; column: number }
+  const { path, source, line, column } = result as { path?: string; source?: string; line: number; column: number }
+  if (path) {
+    const target = resolve(path)
+    if (!/\.(?:vue|[cm]?[jt]sx?)$/i.test(target) || !roots.some(root => within(root, target))) return null
+    const canonical = await realpath(target)
+    for (const root of roots) {
+      if (within(root, target) && within(await realpath(root), canonical)) return { path: target, line, column }
+    }
+    return null
+  }
   if (!source) return { path: file, line, column }
   const root = roots.filter(folder => within(folder, file)).sort((a, b) => b.length - a.length)[0]
   if (!root || !/^(?:\.\.?\/|@\/)/.test(source) || /[\\:?#\0]/.test(source)) return null
@@ -698,7 +707,8 @@ for (const method of ['definition', 'implementation', 'hover', 'references', 'co
       triggerCharacter?: string,
       headerCompletion?: boolean,
     ) => {
-      const result = state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion })
+      const result = state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion,
+        root: languageOf(path) === 'vue' ? state.workspace.roots.filter(folder => within(folder, path)).sort((a, b) => b.length - a.length)[0] : undefined })
       return method === 'definition' && languageOf(path) === 'vue'
         ? result.then(target => vueLocation(state.workspace.roots, path, target)) : result
     },

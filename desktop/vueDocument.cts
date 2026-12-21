@@ -68,10 +68,11 @@ function collectScript(block: SFCBlock, bindings: Map<string, Binding>, componen
   }
   for (const statement of program.body) {
     const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement
-    if (node?.type === 'ImportDeclaration' && node.importKind !== 'type') {
+    if (node?.type === 'ImportDeclaration') {
       const { value, start, end } = node.source
-      const source = /^(?:\.\.?\/|@\/)/.test(value) ? value : undefined
-      if (source) imports.push({ start: base + (start ?? 0), end: base + (end ?? 0), source })
+      imports.push({ start: base + (start ?? 0), end: base + (end ?? 0), source: value })
+      if (node.importKind === 'type') continue
+      const source = /^(?:\.\.?\/|@\/)/.test(value) || value.endsWith('.vue') ? value : undefined
       for (const item of node.specifiers) {
         if (item.type === 'ImportSpecifier' && item.importKind === 'type') continue
         add(item.local, 9, item.type === 'ImportDefaultSpecifier' ? source : undefined)

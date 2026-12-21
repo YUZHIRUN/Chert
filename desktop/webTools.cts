@@ -1,4 +1,4 @@
-import { dialog, type BrowserWindow } from 'electron'
+import { app, dialog, utilityProcess, type BrowserWindow } from 'electron'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
@@ -18,23 +18,56 @@ const packages = [
 ]
 const unpack = promisify(gunzip)
 
-export async function installMarkup(win: BrowserWindow, target: string, offline: boolean) {
+const vuePackages = [
+  ['typescript', '5.9.3', 'jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=='],
+  ['@vue/language-core', '3.4.4', 'FOsM2fR/K2twyC29ZfMvAf2ldW7w5N+GX7pL7n4oyi9bJDvMC7HKLSBUq8CdKUPtcBnqlS4jC9dD1MPa0oGB2Q=='],
+  ['@volar/language-core', '2.4.35', 'mhwxnhBiDawIGKqb6jV2fuE51LdkzqKzfztXKhjpN8KmE1foHa7zi5yRGK/lpFXiXXKgIcUdKC/Jp8ze1g9qZw=='],
+  ['@volar/source-map', '2.4.35', 'nu5HHN/pgQQfYAi7pKanGHva9Tp/k/uKSsHF5iMM1Z2NZLd6jUrZvqbYqoph7EHn4Tp/IENDDB++gGicyPxXiA=='],
+  ['@vue/compiler-dom', '3.5.48', 'KDOIgoJuUh6kyFpNLG7My2dqSZqlPetdjT7sFXa5WjVgWK07DlBDK17gqhb7uct/OEaxDJ9+CbQKVFbmDZiGEQ=='],
+  ['@vue/compiler-core', '3.5.48', 'CmXQCSb3UJMwFzkKU1fHj6q/Ab36BsNwfSmeHF1L1DRNVGwkzOhVoIFtNb3oro0E24OoZWKp2mAe/LYi3wPFjg=='],
+  ['@vue/shared', '3.5.48', 'ikUHOOKXU+tw2kbPWqEh++rIOXac/ruO7RCEn+iQV0QrtwZUTdBrfmx+i54QyNXLMx5FKxtXcX8jJolwA1WVgw=='],
+  ['entities', '7.0.1', 'TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA=='],
+  ['@babel/parser', '7.29.21', 'PBD4t1z/yythmTKxpfqMBzoILri96GfWiGk/oB9N6D9dRdX+8MRgv7SWuS2JKGMgqzPv8OmCRjQndxa0y9km7Q=='],
+  ['estree-walker', '2.0.2', 'Rfkk/Mp/DL7JVje3u18FxFujQlTNR2q6QfMSMB7AvCBx91NGj/ba3kCfza0f6dVDbw7YlRf/nDrn7pQrCCyQ/w=='],
+  ['source-map-js', '1.3.0', 'pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q=='],
+  ['muggle-string', '0.4.1', 'VNTrAak/KhO2i8dqqnqnAHOa3cYBwXEZe9h+D5h/1ZqFSTEFHdM65lR7RoIqq3tBBYavsOXV84NoHXZ0AkPyqQ=='],
+  ['path-browserify', '1.0.1', 'b7uo2UCUOYZcnF/3ID0lulOJi/bafxa1xPe7ZPsammBSpjSWQkjNxlt635YGS2MiR9GjvuXCtz2emr3jbsz98g=='],
+  ['picomatch', '4.0.7', 'qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA=='],
+  ['alien-signals', '3.2.1', 'I8FjmltrfnDFoZedi5CG8DghVYNhzb/Ijluz7tCSJH0xpd0484Kowhbb1XDYOxfJpU1p5wnM2X54dA+IfGyD1g=='],
+  ['@volar/typescript', '2.4.35', 'vwGTiK/ZEh72+VryIUj7MWJKFmktfsscRGJmLAT9OgymS3v5GSmsv8EkKwypRENed1KVY6VblhiQhSixm2sV1Q=='],
+  ['vscode-uri', '3.2.0', 'm2gXo3bn0G1kT9InzMf07fTbqMbGtyckj3bH5ktLO+1Ssv+yiATZ4dhwaQv9UZWxJh6E9IFGnQyjgWVDWVBDrg=='],
+  ['@vue/typescript-plugin', '3.4.4', 'jy0WOjhGzgDPLqCO9DrROKNyF3dMjpS+GKy/4nvXghpqAUUufbLqsJVPYSyr/WfIqfAwY2HOqGqB/tyMPArpOA=='],
+  ['@volar/language-service', '2.4.35', '1fX84XlyaS0FJIf38/Q8MLnaFk3Xcn2EYjwRJvTHpEtRsfY51zJRbmMLbcZARaY3ggsrkBeOJthuOvdylJspwQ=='],
+  ['vscode-languageserver-textdocument', '1.0.16', 'qeNEuOi9a3qkqRf7Gfez2WL2VwlBTLCNekHBGO9kxPVUp9XuY15yfTJ9jwvOwKI0I2MhUUfZq95NSp+LK1CLQg=='],
+  ['@vue/language-service', '3.4.4', '4kcGQ+JPBE4jgoVu6GUIE1xbr8oucYyvydb823IGhkw8rg8OQa+mHLiFj2QeJloL9vV9EY3G6uQDZN0hO2Nynw=='],
+  ['volar-service-typescript', '0.0.72', 'DBXIuTv6ohNxf+Lj3eanvHm/89F1rHBh7y5eREg8dicyFFpNPeLVRp1ERbevCLgnH9H1J3bdHog3RtbqE7jfGw=='],
+  ['semver', '7.8.6', '9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw=='],
+]
+function vueMember(name: string, member: string) {
+  if (name === '@vue/language-core' && /^types\/[\w-]+\.d\.ts$/.test(member)) return true
+  if (name === 'typescript') return /^(?:lib\/(?:typescript\.js|lib[\w.]*\.d\.ts)|package\.json|LICENSE\.txt|ThirdPartyNoticeText\.txt)$/.test(member)
+  return /^[\w./-]+$/.test(member) && !member.split('/').includes('..') &&
+    /(?:\.(?:c?js|json)$|^licen[cs]e(?:\.\w+)?$)/i.test(member) && !/^(?:tests?|__tests__|esm|es)\//.test(member)
+}
+
+export async function installMarkup(win: BrowserWindow, target: string, offline: boolean, types: boolean) {
   let directory: string | undefined
   if (offline) {
-    const choice = await dialog.showOpenDialog(win, { title: '选择 HTML / CSS / Vue 离线包目录', properties: ['openDirectory'] })
+    const choice = await dialog.showOpenDialog(win, { title: types ? '选择 Vue Language Tools 离线包目录' : '选择 HTML / CSS / Vue 离线包目录', properties: ['openDirectory'] })
     directory = choice.filePaths[0]
     if (choice.canceled || !directory) return false
   }
-  for (const [name, version, checksum] of packages) {
+  for (const [name, version, checksum] of types ? vuePackages : packages) {
+    const limit = (name === 'typescript' ? 8 : 1) * 1024 * 1024
     const file = name.split('/').pop() + '-' + version + '.tgz'
-    const archive = await (directory ? readPackage(join(directory, file)) :
-      downloadBytes('https://registry.npmjs.org/' + name + '/-/' + file, 1024 * 1024))
+    const archive = await (directory ? readPackage(join(directory, file), limit) :
+      downloadBytes('https://registry.npmjs.org/' + name + '/-/' + file, limit))
       .catch(() => { throw Error((offline ? '无法读取 ' : '无法下载 ') + file) })
     if (createHash('sha512').update(archive).digest('base64') !== checksum)
       throw Error(file + ' 校验失败，请使用官方原包。')
-    const tar = await unpack(archive, { maxOutputLength: 8 * 1024 * 1024 })
+    const tar = await unpack(archive, { maxOutputLength: 8 * limit })
     for (const [member, bytes] of npmMembers(tar)) {
-      if (!/^(?:lib\/umd\/[\w./-]+|dist\/(?:main|htmlhint)\.js|package\.json|LICENSE\.md|License\.txt|thirdpartynotices\.txt)$/.test(member) ||
+      if (types ? !vueMember(name, member) : !/^(?:lib\/umd\/[\w./-]+|dist\/(?:main|htmlhint)\.js|package\.json|LICENSE\.md|License\.txt|thirdpartynotices\.txt)$/.test(member) ||
         member.split('/').includes('..')) continue
       const path = join(target, 'node_modules', name, member)
       await mkdir(dirname(path), { recursive: true })
@@ -57,62 +90,107 @@ export async function markupDigest(folder: string) {
   return digest.digest('hex')
 }
 
-type Binding = { folder: string; verify: () => Promise<void> }
+type Binding = { folder: string; verify: () => Promise<void>; vue?: { folder: string; verify: () => Promise<void> } }
 type Job = { resolve: (result: unknown) => void; reject: (error: Error) => void; timeout: NodeJS.Timeout }
-let session: { worker: Worker; folder: string; idle?: NodeJS.Timeout; jobs: Map<number, Job> } | undefined
-let starting: { folder: string; ready: Promise<void> } | undefined
-let serial = 0
-
-export function stopMarkup(error = Error('网页语言服务已停止。')) {
-  starting = undefined
-  const current = session
-  session = undefined
-  if (!current) return
-  clearTimeout(current.idle)
-  for (const job of current.jobs.values()) {
-    clearTimeout(job.timeout)
-    job.reject(error)
-  }
-  current.jobs.clear()
-  current.worker.terminate().catch(reason => console.error('无法释放网页语言服务', reason))
+type Response = { id: number; result?: unknown; error?: string }
+type Session = {
+  folder: string
+  jobs: Map<number, Job>
+  idle?: NodeJS.Timeout
+  send: (data: object) => void
+  close: () => void
 }
 
-function start(binding: Binding) {
-  const worker = new Worker(join(__dirname, 'webWorker.cjs'), { workerData: binding.folder })
-  const current: NonNullable<typeof session> = { worker, folder: binding.folder, jobs: new Map() }
-  session = current
-  worker.unref()
-  worker.on('message', ({ id, result, error }) => {
-    const job = current.jobs.get(id)
-    if (!job) return
-    current.jobs.delete(id)
-    clearTimeout(job.timeout)
-    if (error) job.reject(Error(error))
-    else job.resolve(result)
-    if (!current.jobs.size) current.idle = setTimeout(() => stopMarkup(), 30000)
-  })
-  worker.once('error', error => { if (session === current) stopMarkup(error) })
-  worker.once('exit', () => { if (session === current) stopMarkup(Error('网页语言服务异常退出。')) })
-}
+function channel() {
+  let session: Session | undefined
+  let starting: { folder: string; ready: Promise<void> } | undefined
+  let serial = 0
 
-export async function runMarkup(binding: Binding, request: object) {
-  if ((session && session.folder !== binding.folder) || (starting && starting.folder !== binding.folder)) stopMarkup()
-  if (!session) {
-    const pending = starting ??= { folder: binding.folder, ready: binding.verify() }
-    try {
-      await pending.ready
-      if (starting === pending) start(binding)
-    } finally {
-      if (starting === pending) starting = undefined
+  function stop(error = Error('网页语言服务已停止。')) {
+    starting = undefined
+    const current = session
+    session = undefined
+    if (!current) return
+    clearTimeout(current.idle)
+    for (const job of current.jobs.values()) {
+      clearTimeout(job.timeout)
+      job.reject(error)
     }
+    current.jobs.clear()
+    current.close()
   }
-  const current = session
-  if (!current || current.folder !== binding.folder) throw Error('语言服务已切换。')
-  clearTimeout(current.idle)
-  return new Promise<unknown>((resolve, reject) => {
-    const id = ++serial
-    const timeout = setTimeout(() => stopMarkup(Error('网页语言分析超时。')), 10000)
-    current.jobs.set(id, { resolve, reject, timeout })
-    current.worker.postMessage({ id, ...request })
-  })
+
+  function start(binding: Binding, folder: string) {
+    const entry = join(__dirname, 'webWorker.cjs')
+    function receive({ id, result, error }: Response) {
+      const job = current.jobs.get(id)
+      if (!job) return
+      current.jobs.delete(id)
+      clearTimeout(job.timeout)
+      if (error) job.reject(Error(error))
+      else job.resolve(result)
+      if (!current.jobs.size) current.idle = setTimeout(() => stop(), 30000)
+    }
+    function exited() {
+      if (session === current) stop(Error('网页语言服务异常退出。'))
+    }
+    let current: Session
+    if (binding.vue) {
+      // A TypeScript graph can leave hundreds of MB in the Windows process heap after worker termination.
+      const child = utilityProcess.fork(entry, [binding.folder], { serviceName: 'Chert Vue Language Tools' })
+      current = { folder, jobs: new Map(), send: data => child.postMessage(data), close: () => child.kill() }
+      child.on('message', receive)
+      child.once('exit', exited)
+      child.once('error', exited)
+    } else {
+      const worker = new Worker(entry, { workerData: binding.folder })
+      current = { folder, jobs: new Map(), send: data => worker.postMessage(data), close: () => {
+        worker.terminate().catch(reason => console.error('无法释放网页语言服务', reason))
+      } }
+      worker.unref()
+      worker.on('message', receive)
+      worker.once('error', error => { if (session === current) stop(error) })
+      worker.once('exit', exited)
+    }
+    session = current
+  }
+
+  async function run(binding: Binding, request: object) {
+    const folder = JSON.stringify([binding.folder, binding.vue?.folder])
+    if ((session && session.folder !== folder) || (starting && starting.folder !== folder)) stop()
+    if (!session) {
+      const pending = starting ??= { folder, ready: Promise.all([binding.verify(), binding.vue?.verify()]).then(() => {}) }
+      try {
+        await pending.ready
+        if (starting === pending) start(binding, folder)
+      } finally {
+        if (starting === pending) starting = undefined
+      }
+    }
+    const current = session
+    if (!current || current.folder !== folder) throw Error('语言服务已切换。')
+    clearTimeout(current.idle)
+    return new Promise<unknown>((resolve, reject) => {
+      const id = ++serial
+      const timeout = setTimeout(() => stop(Error('网页语言分析超时。')), binding.vue ? 30000 : 10000)
+      current.jobs.set(id, { resolve, reject, timeout })
+      try { current.send({ id, ...request, vueFolder: binding.vue?.folder }) }
+      catch (error) { stop(error instanceof Error ? error : Error(String(error))) }
+    })
+  }
+  return { run, stop }
 }
+
+const markup = channel()
+const vue = channel()
+
+export function runMarkup(binding: Binding, request: object) {
+  return (binding.vue ? vue : markup).run(binding, request)
+}
+
+export function stopMarkup() {
+  markup.stop()
+  vue.stop()
+}
+
+app.once('will-quit', stopMarkup)

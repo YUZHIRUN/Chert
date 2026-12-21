@@ -1,5 +1,5 @@
 import { parentPort, workerData } from 'node:worker_threads'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 type Position = { line: number; character: number }
 type Range = { start: Position; end: Position }
@@ -13,6 +13,10 @@ type Color = { range: Range; color: { red: number; green: number; blue: number; 
 type HtmlNode = { tag?: string; start: number; end: number; startTagEnd?: number; endTagStart?: number; closed: boolean; children: HtmlNode[] }
 type Request = {
   id: number
+  vueFolder?: string
+  path: string
+  root?: string
+  documents: Record<string, string>
   language: 'html' | 'css' | 'vue'
   text: string
   method: 'syncDocument' | 'completion' | 'formatDocument' | 'definition'
@@ -21,7 +25,8 @@ type Request = {
   options?: { tabSize: number; insertSpaces: boolean }
 }
 
-const load = (name: string) => require(join(workerData, 'node_modules', name))
+const folder = workerData ?? process.argv.at(-1)
+const load = (name: string) => require(join(folder, 'node_modules', name))
 const { TextDocument } = load('vscode-languageserver-textdocument')
 const create = (language: string, text: string): Document =>
   TextDocument.create('untitled:document.' + language, language, 1, text)
@@ -121,7 +126,7 @@ function matchesPrefix(label: string, query: string) {
   return true
 }
 
-function analyze(request: Request) {
+async function analyze(request: Request) {
   const { text, language, method, options } = request
   const doc = create(language, text)
   const position = { line: request.line, character: request.column }
@@ -129,8 +134,15 @@ function analyze(request: Request) {
   const component = language === 'vue'
     ? (require('./vueDocument.cjs') as typeof import('./vueDocument.cjs')).vueDocument(text,
         method === 'completion' ? offset : undefined) : undefined
+  const tools = component && request.vueFolder ?
+    require('./vueLanguage.cjs') as typeof import('./vueLanguage.cjs') : undefined
+  const project = () => tools && request.vueFolder ? tools.vueProject(request.vueFolder, {
+    root: request.root ?? dirname(request.path), path: request.path, documents: request.documents, text,
+  }) : undefined
   if (method === 'definition') {
     const target = component?.definition(offset)
+    const resolved = project()?.definition(offset, target?.source)
+    if (resolved) return resolved
     if (!target) return null
     const { line, character } = doc.positionAt(target.offset)
     return { source: target.source, line, column: character }
@@ -139,12 +151,24 @@ function analyze(request: Request) {
   const markup = provider?.service
   if (method === 'formatDocument') {
     const formatter = markup ?? (css ??= cssService())
-    const edits = formatter.format(doc, undefined, {
-      insertSpaces: options?.insertSpaces !== false, tabSize: options?.tabSize ?? 2,
+    const settings = { insertSpaces: options?.insertSpaces !== false, tabSize: options?.tabSize ?? 2 }
+    const formatted = tools && request.vueFolder
+      ? await tools.formatScripts(request.vueFolder, request.path, text, settings) : text
+    const input = formatted === text ? doc : create(language, formatted)
+    const edits = formatter.format(input, undefined, {
+      ...settings,
       wrapLineLength: 120, preserveNewLines: true, endWithNewline: text.endsWith('\n'),
       ...(component ? { unformatted: component.unformatted, templating: ['handlebars'] } : {}),
     })
-    if (component && edits.length) component.checkFormat(TextDocument.applyEdits(doc, edits))
+    if (component) {
+      const result = TextDocument.applyEdits(input, edits)
+      if (formatted !== text) {
+        const { vueDocument } = require('./vueDocument.cjs') as typeof import('./vueDocument.cjs')
+        vueDocument(formatted).checkFormat(result)
+        return [{ range: { start: doc.positionAt(0), end: doc.positionAt(text.length) }, newText: result }]
+      }
+      if (edits.length) component.checkFormat(result)
+    }
     return edits
   }
   const embedded = provider ? embeddedStyles(text, provider, component) : undefined
@@ -154,7 +178,12 @@ function analyze(request: Request) {
   const style = useCss ? (css ??= cssService()) : undefined
   const sheet = style?.parseStylesheet(styleDoc)
   if (method === 'completion') {
-    const local = !inStyle && component ? component.completion(offset) : undefined
+    let local = !inStyle && component ? component.completion(offset) : undefined
+    if (local && tools) {
+      const entries = project()?.complete(offset)
+      if (entries?.length) local = entries
+      else if (/\.[\w$]*$/.test(text.slice(Math.max(0, offset - 128), offset))) return []
+    }
     if (component && !inStyle && !local)
       markup.setDataProviders(true, [provider?.dataProvider('vue', component.data)])
     const result = inStyle ? style.doComplete(styleDoc, position, sheet) :
@@ -165,7 +194,7 @@ function analyze(request: Request) {
       ? text.slice(Math.max(0, offset - 250), offset).match(/\s([@:])[-\w]*$/)?.[1] : undefined
     const items = query || shorthand ? result.items.filter((item: { filterText?: string; label: string }) =>
       (!shorthand || item.label.startsWith(shorthand)) && (!query || matchesPrefix(item.filterText || item.label, query))) : result.items
-    return items.map(({ label, kind, textEdit, insertText, insertTextFormat, filterText, sortText, command }: {
+    return (local && tools ? items.slice(0, 500) : items).map(({ label, kind, textEdit, insertText, insertTextFormat, filterText, sortText, command }: {
       label: string; kind: number; textEdit?: unknown; insertText?: string; insertTextFormat?: number
       filterText?: string; sortText?: string; command?: { command: string }
     }) => ({ label, kind, textEdit, insertText, insertTextFormat, filterText, sortText,
@@ -177,6 +206,13 @@ function analyze(request: Request) {
     const start = Math.min(offset, Math.max(0, text.length - 1))
     return { message, code, severity: 1, range: { start: doc.positionAt(start), end: doc.positionAt(start + length) } }
   }) : markup ? validateHtml(doc, markup.parseHTMLDocument(doc).roots) : []
+  if (tools && component && !component.notices.length) {
+    for (const item of project()?.diagnostics() ?? []) {
+      if (diagnostics.length >= 250) break
+      diagnostics.push({ code: item.code, message: item.message, severity: item.severity,
+        range: { start: doc.positionAt(item.offset), end: doc.positionAt(item.offset + item.length) } })
+    }
+  }
   const colors = []
   if (styleDoc) {
     for (const item of style.doValidation(styleDoc, sheet) as Diagnostic[]) {
@@ -197,7 +233,10 @@ function analyze(request: Request) {
   return { items, colors }
 }
 
-parentPort?.on('message', (request: Request) => {
-  try { parentPort?.postMessage({ id: request.id, result: analyze(request) }) }
-  catch (error) { parentPort?.postMessage({ id: request.id, error: String(error) }) }
-})
+const port = parentPort ?? process.parentPort
+async function respond(request: Request) {
+  try { port.postMessage({ id: request.id, result: await analyze(request) }) }
+  catch (error) { port.postMessage({ id: request.id, error: String(error) }) }
+}
+if (parentPort) parentPort.on('message', respond)
+else process.parentPort.on('message', event => respond(event.data))

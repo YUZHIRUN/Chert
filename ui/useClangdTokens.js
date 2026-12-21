@@ -1,5 +1,5 @@
 import { serviceEnabled as groupEnabled, enabled as syntaxEnabled } from './languagePackages.js'
-import { isMarkup, markupLimit, markupLimitMessage, languageGroup, serviceFor } from '../desktop/languages.ts'
+import { isMarkup, markupLimit, markupLimitMessage, languageOf, languageGroup, serviceFor } from '../desktop/languages.ts'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { owningRoot, pathKey } from './workspacePaths.js'
 
@@ -10,7 +10,10 @@ function providerFor(tab) {
 export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilation, diagnosticRevision, request) {
   const results = shallowRef(new Map())
   const sources = computed((previous) => {
-    const documents = tabs.filter(providerFor).map((tab) => ({
+    const typedVue = groupEnabled('vueTypes') && groupEnabled('vue') && tabs.some(tab => tab.language === 'vue')
+    const documents = tabs.filter(tab => providerFor(tab) || (
+      typedVue && tab.dirty && tab.path && !tab.missing && languageGroup(tab.language) === 'web'
+    )).map((tab) => ({
       provider: providerFor(tab),
       project: owningRoot(tab.path, roots.value),
       path: tab.path,
@@ -60,6 +63,7 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
         if (!provider) return
         const project = owningRoot(tab.path, roots.value)
         const local = isMarkup(tab.language)
+        const typedVue = tab.language === 'vue' && groupEnabled('vueTypes')
         const key = JSON.stringify([provider, local ? tab.path : project ?? tab.path])
         const wait = (unavailableUntil.get(key) ?? 0) - Date.now()
         if (wait > 0) {
@@ -71,7 +75,7 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
         const doc = tab.state.doc
         const path = tab.path
         const previous = results.value.get(tab.id)
-        if ((local || previous?.generation === generation) && previous?.doc === doc && !previous.error) return
+        if (((local && !typedVue) || previous?.generation === generation) && previous?.doc === doc && !previous.error) return
         if (local && doc.length > markupLimit) {
           results.value = new Map(results.value).set(tab.id, { doc, path, provider, error: markupLimitMessage })
           return
@@ -80,6 +84,12 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
           if (!snapshots.has(key)) {
             const group = sources.value.filter(source => source.provider === provider &&
               (!local && project ? source.project === project : source.path === path))
+            if (typedVue && project) {
+              for (const source of sources.value) {
+                if (source.path !== path && source.project === project && source.dirty &&
+                    ['vue', 'web'].includes(languageGroup(languageOf(source.path)))) group.push(source)
+              }
+            }
             snapshots.set(key, {
               files: group.map(source => source.path),
               documents: Object.fromEntries(group.filter(source => local || source.dirty)

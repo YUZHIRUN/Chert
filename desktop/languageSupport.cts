@@ -24,6 +24,8 @@ type Binding = {
   generation: number
 }
 const releases: Record<Tool, Release[]> = {
+  'vue-language-tools': [{ version: supportCatalog.vueTypes.version, url: '', archive: '',
+    files: '05fee53b7e2d3d0d420b4d99cd33ac422c9d04ed6f2569614d40ccb38d228e0b' }],
   'web-markup': [{ version: supportCatalog.html.version, url: '', archive: '',
     files: 'd9af772a0b78eb51e8d4d8e0c18204f2e225523583bca9319569e24c4debf34d' }],
   'typescript-language-server': [nodeReleases['typescript-language-server']],
@@ -72,9 +74,9 @@ function supported(tool: Tool) {
 function location(binding: Binding) {
   return binding.source === 'local' ? binding.folder : join(directory(), binding.folder)
 }
-const managedName = /^(web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
+const managedName = /^(vue-language-tools|web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
 function validBinding(binding: Binding, tool: Tool) {
-  if (tool === 'web-markup' && binding?.source === 'local') return false
+  if ((tool === 'web-markup' || tool === 'vue-language-tools') && binding?.source === 'local') return false
   return binding && typeof binding.folder === 'string' && typeof binding.enabled === 'boolean' &&
     ((tool === 'rust-analyzer' && binding.source === 'local' && typeof binding.version === 'string') ||
       releases[tool].some(release => release.version === binding.version)) &&
@@ -83,7 +85,7 @@ function validBinding(binding: Binding, tool: Tool) {
       binding.folder.startsWith(tool + '-') && managedName.test(binding.folder))
 }
 async function digest(tool: Tool | 'typescript', folder: string) {
-  if (tool === 'web-markup') return markupDigest(folder)
+  if (tool === 'web-markup' || tool === 'vue-language-tools') return markupDigest(folder)
   const hash = createHash('sha256')
   if (tool === 'rust-analyzer') {
     const file = join(folder, 'rust-analyzer.exe')
@@ -157,7 +159,7 @@ export async function loadSupport() {
 }
 
 async function findLocal(tool: Tool) {
-  if (tool === 'web-markup') return
+  if (tool === 'web-markup' || tool === 'vue-language-tools') return
   if (tool === 'rust-analyzer') {
     const local = await localAnalyzer()
     if (local) return { folder: dirname(local.path), version: local.version, source: 'local' as const, enabled: true, generation: 0 }
@@ -220,7 +222,7 @@ function prettierMembers(tar: Buffer) {
 async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) {
   const { tool, name, version } = supportCatalog[group]
   if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
-  if (tool === 'web-markup' || tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
+  if (tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
     if (!offline) {
       const reused = await reusable(group)
       if (reused) return { ...reused }
@@ -229,7 +231,8 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
     const target = location(binding)
     await mkdir(target)
     try {
-      const ready = tool === 'web-markup' ? await installMarkup(win, target, offline) :
+      const ready = tool === 'web-markup' || tool === 'vue-language-tools'
+        ? await installMarkup(win, target, offline, tool === 'vue-language-tools') :
         await installService(win, tool, target, offline)
       if (!ready) {
         await discard(binding, installed)
@@ -346,6 +349,10 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
       throw Error('无法保存安装记录。原有工具和设置已保留。')
     }
     installed = next
+    if (group === 'vueTypes') {
+      invalidateSupport('vue')
+      stopMarkup()
+    } else if (group === 'vue' && previous && installed.vueTypes?.enabled) stopMarkup()
     if (supportCatalog[group].tool === 'web-markup' && previous &&
         ![next.html, next.css, next.vue].some(item => item?.enabled && item.folder === previous.folder))
       stopMarkup()
@@ -368,13 +375,15 @@ export function invalidateSupport(group: string) {
 export function markupBinding(group: 'html' | 'css' | 'vue') {
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + supportCatalog[group].name + '。')
-  return { folder: location(item), generation: item.generation, verify: () => verify('web-markup', item) }
+  const tools = group === 'vue' && installed.vueTypes
+  return { folder: location(item), generation: item.generation, verify: () => verify('web-markup', item),
+    vue: tools && tools.enabled ? { folder: location(tools), verify: () => verify('vue-language-tools', tools) } : undefined }
 }
 
 export async function supportServer(group: string) {
   checkGroup(group)
   const { tool, name } = supportCatalog[group]
-  if (tool === 'web-markup' || tool === 'ruff' || tool === 'prettier') throw Error('此工具不提供语言服务。')
+  if (tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'ruff' || tool === 'prettier') throw Error('此工具不提供语言服务。')
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + name + '。')
   const folder = location(item)
