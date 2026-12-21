@@ -166,7 +166,7 @@ const definitionNavigation = definitionLinks({
 const assist = cppAssist({
   cpp: () => isCpp(current?.language),
   rust: () => current?.language === 'rust',
-  markup: () => isMarkup(current?.language),
+  markup: () => isMarkup(current?.language) && current.language,
   enabled: () => props.cppAssistEnabled && !!props.completeCpp && !!props.signatureCpp && current === props.tab,
   complete: (position, trigger, header) => props.completeCpp(current, position, trigger, header),
   signature: position => props.signatureCpp(current, position),

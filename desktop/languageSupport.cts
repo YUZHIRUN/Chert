@@ -347,7 +347,7 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
     }
     installed = next
     if (supportCatalog[group].tool === 'web-markup' && previous &&
-        ![next.html, next.css].some(item => item?.enabled && item.folder === previous.folder))
+        ![next.html, next.css, next.vue].some(item => item?.enabled && item.folder === previous.folder))
       stopMarkup()
     await changed()
     if (previous) await discard(previous, installed)
@@ -365,7 +365,7 @@ export function invalidateSupport(group: string) {
   if (item) installed[key] = { ...item, generation: ++generation }
 }
 
-export function markupBinding(group: 'html' | 'css') {
+export function markupBinding(group: 'html' | 'css' | 'vue') {
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + supportCatalog[group].name + '。')
   return { folder: location(item), generation: item.generation, verify: () => verify('web-markup', item) }

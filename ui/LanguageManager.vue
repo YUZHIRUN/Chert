@@ -12,7 +12,7 @@ import LanguageDiagnostics from './LanguageDiagnostics.vue'
 const props = defineProps({ initial: String, activeLanguage: String, diagnostics: Map, projects: Array })
 const entries = new Map()
 for (const [language, spec] of Object.entries(languages)) {
-  if (language === 'text' || language === 'vue') continue
+  if (language === 'text') continue
   const id = languageGroup(language)
   if (!entries.has(id)) entries.set(id, {
     id, label: toolchains[id]?.label ?? spec.label, extensions: [], optional: !!modeCatalog[id],

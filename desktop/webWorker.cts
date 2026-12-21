@@ -13,9 +13,9 @@ type Color = { range: Range; color: { red: number; green: number; blue: number; 
 type HtmlNode = { tag?: string; start: number; end: number; startTagEnd?: number; endTagStart?: number; closed: boolean; children: HtmlNode[] }
 type Request = {
   id: number
-  language: 'html' | 'css'
+  language: 'html' | 'css' | 'vue'
   text: string
-  method: 'syncDocument' | 'completion' | 'formatDocument'
+  method: 'syncDocument' | 'completion' | 'formatDocument' | 'definition'
   line: number
   column: number
   options?: { tabSize: number; insertSpaces: boolean }
@@ -25,21 +25,24 @@ const load = (name: string) => require(join(workerData, 'node_modules', name))
 const { TextDocument } = load('vscode-languageserver-textdocument')
 const create = (language: string, text: string): Document =>
   TextDocument.create('untitled:document.' + language, language, 1, text)
+type Component = ReturnType<typeof import('./vueDocument.cjs').vueDocument>
+
 function htmlService() {
   const html = load('vscode-html-languageservice')
-  return { service: html.getLanguageService({ clientCapabilities: html.ClientCapabilities.LATEST }),
-    tokens: html.TokenType, hint: load('htmlhint').HTMLHint }
+  return { dataProvider: html.newHTMLDataProvider, service: html.getLanguageService({ clientCapabilities: html.ClientCapabilities.LATEST }),
+    tokens: html.TokenType }
 }
 function cssService() {
   const css = load('vscode-css-languageservice')
   return css.getCSSLanguageService({ clientCapabilities: css.ClientCapabilities.LATEST })
 }
 let html: ReturnType<typeof htmlService> | undefined
+let vue: ReturnType<typeof htmlService> | undefined
 let css: ReturnType<typeof cssService> | undefined
 
 // Preserve UTF-16 offsets so edits, colors and diagnostics can use the original document positions.
-function embeddedStyles(text: string) {
-  const { service, tokens } = html ??= htmlService()
+function embeddedStyles(text: string, language: ReturnType<typeof htmlService>, component?: Component) {
+  const { service, tokens } = language
   const scanner = service.createScanner(text)
   const ranges: { start: number; end: number; inline: boolean }[] = []
   let style = false
@@ -53,7 +56,7 @@ function embeddedStyles(text: string) {
         if (text[end - 1] === text[start] && end > start + 1) end--
         start++
       }
-      ranges.push({ start, end, inline })
+      if (!component || component.cssAt(start, inline)) ranges.push({ start, end, inline })
       style = false
     } else if (token === tokens.StartTag) style = false
   }
@@ -75,7 +78,8 @@ const optionalEnd = new Set(['html','head','body','li','p','dt','dd','rt','rp','
 function validateHtml(doc: Document, roots: HtmlNode[]) {
   const text = doc.getText()
   const diagnostics: Diagnostic[] = []
-  const { hint, service, tokens } = html ??= htmlService()
+  const { service, tokens } = html ??= htmlService()
+  const hint = load('htmlhint').HTMLHint
   const closing = new Set<number>()
   const stack = [...roots]
   while (stack.length && diagnostics.length < 250) {
@@ -120,38 +124,59 @@ function matchesPrefix(label: string, query: string) {
 function analyze(request: Request) {
   const { text, language, method, options } = request
   const doc = create(language, text)
-  const markup = language === 'html' ? (html ??= htmlService()).service : undefined
+  const position = { line: request.line, character: request.column }
+  const offset = method === 'completion' || method === 'definition' ? doc.offsetAt(position) : 0
+  const component = language === 'vue'
+    ? (require('./vueDocument.cjs') as typeof import('./vueDocument.cjs')).vueDocument(text,
+        method === 'completion' ? offset : undefined) : undefined
+  if (method === 'definition') {
+    const target = component?.definition(offset)
+    if (!target) return null
+    const { line, character } = doc.positionAt(target.offset)
+    return { source: target.source, line, column: character }
+  }
+  const provider = component ? (vue ??= htmlService()) : language === 'html' ? (html ??= htmlService()) : undefined
+  const markup = provider?.service
   if (method === 'formatDocument') {
     const formatter = markup ?? (css ??= cssService())
-    return formatter.format(doc, undefined, {
+    const edits = formatter.format(doc, undefined, {
       insertSpaces: options?.insertSpaces !== false, tabSize: options?.tabSize ?? 2,
       wrapLineLength: 120, preserveNewLines: true, endWithNewline: text.endsWith('\n'),
+      ...(component ? { unformatted: component.unformatted, templating: ['handlebars'] } : {}),
     })
+    if (component && edits.length) component.checkFormat(TextDocument.applyEdits(doc, edits))
+    return edits
   }
-  const embedded = markup ? embeddedStyles(text) : undefined
-  const position = { line: request.line, character: request.column }
-  const offset = method === 'completion' ? doc.offsetAt(position) : 0
+  const embedded = provider ? embeddedStyles(text, provider, component) : undefined
   const inStyle = !markup || embedded?.ranges.some(({ start, end }) => offset >= start && offset <= end)
   const styleDoc = markup ? embedded?.doc : doc
   const useCss = styleDoc && (method === 'syncDocument' || inStyle)
   const style = useCss ? (css ??= cssService()) : undefined
   const sheet = style?.parseStylesheet(styleDoc)
   if (method === 'completion') {
+    const local = !inStyle && component ? component.completion(offset) : undefined
+    if (component && !inStyle && !local)
+      markup.setDataProviders(true, [provider?.dataProvider('vue', component.data)])
     const result = inStyle ? style.doComplete(styleDoc, position, sheet) :
-      markup.doComplete(doc, position, markup.parseHTMLDocument(doc))
+      local ? { items: local } : markup.doComplete(doc, position, markup.parseHTMLDocument(doc))
     // Only discard impossible matches before IPC. CodeMirror still does the fuzzy ranking.
     const query = text.slice(Math.max(0, offset - 250), offset).match(/[-\w]+$/)?.[0].toLowerCase()
-    const items = query ? result.items.filter((item: { filterText?: string; label: string }) =>
-      matchesPrefix(item.filterText || item.label, query)) : result.items
+    const shorthand = component && !inStyle && !local
+      ? text.slice(Math.max(0, offset - 250), offset).match(/\s([@:])[-\w]*$/)?.[1] : undefined
+    const items = query || shorthand ? result.items.filter((item: { filterText?: string; label: string }) =>
+      (!shorthand || item.label.startsWith(shorthand)) && (!query || matchesPrefix(item.filterText || item.label, query))) : result.items
     return items.map(({ label, kind, textEdit, insertText, insertTextFormat, filterText, sortText, command }: {
       label: string; kind: number; textEdit?: unknown; insertText?: string; insertTextFormat?: number
       filterText?: string; sortText?: string; command?: { command: string }
     }) => ({ label, kind, textEdit, insertText, insertTextFormat, filterText, sortText,
-      symbol: inStyle ? (kind === 10 ? 'cssProperty' : undefined) :
+      symbol: local ? undefined : inStyle ? (kind === 10 ? 'cssProperty' : undefined) :
         kind === 10 ? 'htmlTag' : kind === 12 ? 'htmlAttribute' : undefined,
       suggest: command?.command === 'editor.action.triggerSuggest' }))
   }
-  const diagnostics = markup ? validateHtml(doc, markup.parseHTMLDocument(doc).roots) : []
+  const diagnostics: Diagnostic[] = component ? component.notices.slice(0, 250).map(({ offset, length, message, code }) => {
+    const start = Math.min(offset, Math.max(0, text.length - 1))
+    return { message, code, severity: 1, range: { start: doc.positionAt(start), end: doc.positionAt(start + length) } }
+  }) : markup ? validateHtml(doc, markup.parseHTMLDocument(doc).roots) : []
   const colors = []
   if (styleDoc) {
     for (const item of style.doValidation(styleDoc, sheet) as Diagnostic[]) {

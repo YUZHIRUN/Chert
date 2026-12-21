@@ -23,6 +23,34 @@ if (process.argv.includes('--real')) {
   await copyFile('index.html', join(root, 'Chert.html'))
   await copyFile('ui/style.css', join(root, 'Chert.css'))
 }
+const withVue = process.argv.includes('--vue')
+const component = `<script setup lang="ts">
+import SensorCard from './SensorCard.vue'
+const temperature: number = 26
+</script>
+
+<template>
+  <main class="reading">
+    <SensorCard :value="temperature" />
+    <p v-if="temperature > 0">温度 {{ temperature }} ℃</p>
+  </main>
+</template>
+
+<style scoped>
+.reading {
+  color: #1470bc;
+  display: flex;
+}
+</style>`
+const child = '<script setup lang="ts">\ndefineProps<{ value: number }>()\n</script>\n<template><strong>{{ value }} °C</strong></template>'
+if (withVue) {
+  await writeFile(join(root, 'Dashboard.vue'), component)
+  await writeFile(join(root, 'SensorCard.vue'), child)
+  if (process.argv.includes('--real')) {
+    await copyFile('ui/App.vue', join(root, 'App.vue'))
+    await copyFile('ui/EditorPane.vue', join(root, 'EditorPane.vue'))
+  }
+}
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 const errors = []
@@ -197,6 +225,115 @@ async function realDocuments() {
   await waitText('color: #175db7;')
   await page.locator('.cm-chert-color').first().waitFor()
 }
+async function singleFileComponents() {
+  await tree('Dashboard.vue').dblclick()
+  await waitText('const temperature')
+  await settings('Vue')
+  await button('复用并启用').click()
+  await page.getByRole('switch', { name: 'Vue 服务' }).waitFor()
+  assert.equal((await inspect('vue')).path, (await inspect('css')).path)
+  await button('完成').click()
+  const ready = () => page.getByText('Vue 就绪', { exact: true }).waitFor()
+  const colors = page.locator('.cm-chert-color')
+  await ready()
+  await colors.first().waitFor()
+  assert.equal(await page.locator('.cm-chert-diagnostic').count(), 0)
+  await shot('vue-editor')
+  const tag = editor.locator('.cm-line').filter({ hasText: '<SensorCard' }).getByText('SensorCard', { exact: true })
+  await tag.click({ modifiers: ['Control'] })
+  await waitText('defineProps<')
+  await press('Alt+ArrowLeft')
+  await waitText('const temperature')
+  await editor.locator('.cm-line').filter({ hasText: '温度' }).click()
+  await press('End')
+  for (let column = 0; column < 12; column++) await press('ArrowLeft')
+  await press('F12')
+  await editor.locator('.cm-activeLine').filter({ hasText: 'const temperature' }).waitFor()
+  const typeAt = async (content, key) => {
+    const [left, right] = content.split('§')
+    await edit(left + right)
+    await press('Control+Home')
+    const lines = left.split('\n')
+    for (let row = 1; row < lines.length; row++) await press('ArrowDown')
+    await press('End')
+    for (let i = 0; i < right.split('\n')[0].length; i++) await press('ArrowLeft')
+    await page.keyboard.type(key)
+  }
+  const replaceTag = fragment => component.replace('<SensorCard :value="temperature" />', fragment)
+  await typeAt(replaceTag('§ />'), '<Sen')
+  await option('SensorCard').waitFor()
+  await shot('vue-completion')
+  await option('SensorCard').click()
+  await waitText('<SensorCard')
+  await typeAt(replaceTag('<p §></p>'), 'v-i')
+  await option('v-if').click()
+  await waitText('<p v-if="">')
+  await typeAt(replaceTag('<p §></p>'), '@cl')
+  await option('@click').click()
+  await waitText('<p @click="">')
+  await typeAt(replaceTag('<p>{{ § }}</p>'), 'tem')
+  await option('temperature').click()
+  await waitText('<p>{{ temperature }}</p>')
+  await typeAt('<script setup lang="ts">defineProps<{ reading: number }>()</script>\n<template><p>{{ § }}</p></template>', 'rea')
+  await option('reading').click()
+  await waitText('{{ reading }}')
+  await typeAt(replaceTag('<p v-for="station in stations">{{ § }}</p>'), 'sta')
+  await option('station').click()
+  await waitText('{{ station }}')
+  await typeAt(component.replace('26', '26\nfunction read() { const channelId = 7; return § }'), 'cha')
+  await option('channelId').click()
+  await waitText('return channelId')
+  await typeAt(component.replace('flex;', '§;'), 'fl')
+  await option('flex').click()
+  await waitText('display: flex;')
+  const broken = component.replace('26', '')
+    .replace('</main>', '</div>').replace('display:', 'displa:')
+  await edit(broken)
+  await button('问题').click()
+  for (const code of ['vue-template', 'vue-script', 'unknownProperties'])
+    await page.locator('.problem-item[title$="' + code + '"]').first().waitFor()
+  assert.match(await page.locator('.problem-item[title$="vue-script"]').first().innerText(), /第\s*3\s*行/)
+  await shot('vue-diagnostics')
+  await button('问题').click()
+  const expression = '{{ temperature < 30 ? "normal  range" : "high" }}'
+  await edit(component.replace('{{ temperature }}', expression)
+    .replace('.reading {', ' .reading{').replace('display: flex;', 'display:flex;'))
+  await press('Control+Alt+l')
+  await waitText('display: flex;')
+  await waitText(expression)
+  await waitText('const temperature: number = 26')
+  await colors.first().waitFor()
+  await tree('Dashboard.vue').locator('.tree-problem-count').waitFor({ state: 'hidden' })
+  if (process.argv.includes('--real')) {
+    await tree('App.vue').dblclick()
+    await waitText('defineAsyncComponent')
+    await ready()
+    await editor.click()
+    await press('Control+Home')
+    const row = (await readFile(join(root, 'App.vue'), 'utf8')).split('\n').findIndex(line => line.includes('const CodePane ='))
+    assert.ok(row > 0)
+    for (let index = 0; index < row; index++) await press('ArrowDown')
+    await editor.locator('.cm-activeLine').filter({ hasText: 'const CodePane =' }).waitFor()
+    await press('Home')
+    for (let column = 0; column < 8; column++) await press('ArrowRight')
+    await press('F12')
+    await waitText('Editor')
+    await page.locator('.tab-current').filter({ hasText: 'EditorPane.vue' }).first().waitFor()
+    await ready()
+    await shot('vue-real')
+    for (const path of ['App.vue', 'EditorPane.vue']) {
+      assert.deepEqual(await readFile(join(root, path)), await readFile(join('ui', path)))
+      assert.equal(await tree(path).locator('.tree-problem-count').count(), 0)
+    }
+  }
+  assert.equal((await workers()).created, 1)
+  await page.evaluate(() => window.chert.changeSupport('vue', 'uninstall'))
+  await page.getByText('Vue 就绪', { exact: true }).waitFor({ state: 'hidden' })
+  await tree('panel.css').dblclick()
+  await colors.first().waitFor()
+  assert.equal(await readFile(join(root, 'Dashboard.vue'), 'utf8'), component)
+  console.log('Vue 跨组件与模板跳转、分区补全、诊断、格式化、线程复用及独立卸载通过')
+}
 async function lifecycle() {
   await settings('CSS')
   const toggle = name => page.getByRole('switch', { name, exact: true }).click()
@@ -260,6 +397,7 @@ try {
   await markup()
   await stylesheet()
   if (process.argv.includes('--real')) await realDocuments()
+  if (withVue) await singleFileComponents()
   await lifecycle()
   assert.deepEqual(errors, [])
 } catch (error) {

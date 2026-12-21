@@ -21,7 +21,7 @@ const unpack = promisify(gunzip)
 export async function installMarkup(win: BrowserWindow, target: string, offline: boolean) {
   let directory: string | undefined
   if (offline) {
-    const choice = await dialog.showOpenDialog(win, { title: '选择 HTML / CSS 离线包目录', properties: ['openDirectory'] })
+    const choice = await dialog.showOpenDialog(win, { title: '选择 HTML / CSS / Vue 离线包目录', properties: ['openDirectory'] })
     directory = choice.filePaths[0]
     if (choice.canceled || !directory) return false
   }
@@ -63,7 +63,7 @@ let session: { worker: Worker; folder: string; idle?: NodeJS.Timeout; jobs: Map<
 let starting: { folder: string; ready: Promise<void> } | undefined
 let serial = 0
 
-export function stopMarkup(error = Error('HTML / CSS 服务已停止。')) {
+export function stopMarkup(error = Error('网页语言服务已停止。')) {
   starting = undefined
   const current = session
   session = undefined
@@ -74,7 +74,7 @@ export function stopMarkup(error = Error('HTML / CSS 服务已停止。')) {
     job.reject(error)
   }
   current.jobs.clear()
-  current.worker.terminate().catch(reason => console.error('无法释放 HTML / CSS 服务', reason))
+  current.worker.terminate().catch(reason => console.error('无法释放网页语言服务', reason))
 }
 
 function start(binding: Binding) {
@@ -92,7 +92,7 @@ function start(binding: Binding) {
     if (!current.jobs.size) current.idle = setTimeout(() => stopMarkup(), 30000)
   })
   worker.once('error', error => { if (session === current) stopMarkup(error) })
-  worker.once('exit', () => { if (session === current) stopMarkup(Error('HTML / CSS 服务异常退出。')) })
+  worker.once('exit', () => { if (session === current) stopMarkup(Error('网页语言服务异常退出。')) })
 }
 
 export async function runMarkup(binding: Binding, request: object) {
@@ -111,7 +111,7 @@ export async function runMarkup(binding: Binding, request: object) {
   clearTimeout(current.idle)
   return new Promise<unknown>((resolve, reject) => {
     const id = ++serial
-    const timeout = setTimeout(() => stopMarkup(Error('HTML / CSS 分析超时。')), 10000)
+    const timeout = setTimeout(() => stopMarkup(Error('网页语言分析超时。')), 10000)
     current.jobs.set(id, { resolve, reject, timeout })
     current.worker.postMessage({ id, ...request })
   })

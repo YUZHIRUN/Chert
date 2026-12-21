@@ -19,8 +19,9 @@ const progress = ref('')
 const failure = reason => String(reason.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const source = { online: '在线安装', offline: '离线安装', local: '本机已有' }
 const descriptions = {
-  html: '与 CSS 共用安装包，独立启用。检查标签、属性和内嵌样式。',
-  css: '与 HTML 共用安装包，独立启用。只分析当前文档。',
+  vue: '复用 HTML / CSS 工具包。脚本仅做语法检查与本地补全。',
+  html: '与 CSS、Vue 共用安装包，独立启用。检查标签、属性和内嵌样式。',
+  css: '与 HTML、Vue 共用安装包，独立启用。只分析当前文档。',
   rust: '按工程共享服务。默认离线分析，不预热索引，不运行构建脚本和过程宏。',
   web: 'JavaScript 和 TypeScript 共用服务，不自动下载类型声明。',
   python: '使用所选解释器分析导入和类型。',
@@ -38,7 +39,7 @@ function toggleHints(key) {
   rustHints[key] = !rustHints[key]
   localStorage.setItem('chert.rustHints.' + key, String(rustHints[key]))
 }
-const formatKey = ['web', 'rust', 'html', 'css'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
+const formatKey = ['web', 'rust', 'html', 'css', 'vue'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
 const formatOnSave = ref(formatKey && localStorage.getItem('chert.formatOnSave.' + formatKey) === 'true')
 function toggleFormatting() {
   formatOnSave.value = !formatOnSave.value

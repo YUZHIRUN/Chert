@@ -13,6 +13,12 @@ export const languageRules = {
     'id-unique': { label: '重复 ID', level: 2 },
     ...cssRules,
   },
+  vue: {
+    'vue-template': { label: '模板语法', level: 1 },
+    'vue-script': { label: '脚本语法', level: 1 },
+    'vue-structure': { label: '组件结构', level: 1 },
+    ...cssRules,
+  },
   css: cssRules,
   rust: {
     unused_variables: { label: '未使用的变量', level: 3, warningsOnly: true },

@@ -663,6 +663,27 @@ handle('workspaceSymbols', (state, root: string, query: string, compilation?: Co
   if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
   return state.workspace.backend.requestLanguage('workspaceSymbols', { target: root, path: root, text: query, compilation, language })
 })
+async function vueLocation(roots: string[], file: string, result: unknown) {
+  if (!result) return null
+  const { source, line, column } = result as { source?: string; line: number; column: number }
+  if (!source) return { path: file, line, column }
+  const root = roots.filter(folder => within(folder, file)).sort((a, b) => b.length - a.length)[0]
+  if (!root || !/^(?:\.\.?\/|@\/)/.test(source) || /[\\:?#\0]/.test(source)) return null
+  const target = source.startsWith('@/') ? resolve(root, 'src', source.slice(2)) : resolve(dirname(file), source)
+  if (!within(root, target)) return null
+  const candidates = extname(target) === '.vue' ? [target] :
+    extname(target) ? [] : [target + '.vue', join(target, 'index.vue')]
+  for (const path of candidates) {
+    try {
+      if (within(await realpath(root), await realpath(path)) && (await stat(path)).isFile())
+        return { path, line: 0, column: 0 }
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
+  }
+  return null
+}
+
 for (const method of ['definition', 'implementation', 'hover', 'references', 'completion', 'signatureHelp'])
   handle(
     method,
@@ -676,7 +697,11 @@ for (const method of ['definition', 'implementation', 'hover', 'references', 'co
       compilation?: CompilationOptions,
       triggerCharacter?: string,
       headerCompletion?: boolean,
-    ) => state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion }),
+    ) => {
+      const result = state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion })
+      return method === 'definition' && languageOf(path) === 'vue'
+        ? result.then(target => vueLocation(state.workspace.roots, path, target)) : result
+    },
   )
 for (const method of ['prepareRename', 'renameSymbol', 'codeActions', 'formatLanguageDocument'])
   handle(method, (state, path: string, line: number, column: number, documents: Record<string, string>,

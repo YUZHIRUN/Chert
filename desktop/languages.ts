@@ -12,7 +12,7 @@ type Language = {
   label: string
   extensions: string[]
   toolchain?: Toolchain
-  syntax?: 'cpp' | 'javascript' | 'rust' | 'json' | 'markdown' | 'html' | 'css'
+  syntax?: 'cpp' | 'javascript' | 'rust' | 'json' | 'markdown' | 'html' | 'css' | 'vue'
 }
 export const languages: Record<string, Language> = {
   c: { label: 'C', extensions: ['c'], toolchain: 'cpp', syntax: 'cpp' },
@@ -21,7 +21,7 @@ export const languages: Record<string, Language> = {
   typescript: { label: 'TypeScript', extensions: ['ts', 'tsx', 'mts', 'cts'], toolchain: 'web', syntax: 'javascript' },
   python: { label: 'Python', extensions: ['py', 'pyi', 'pyw'], toolchain: 'python' },
   rust: { label: 'Rust', extensions: ['rs'], toolchain: 'rust', syntax: 'rust' },
-  vue: { label: 'Vue', extensions: ['vue'] },
+  vue: { label: 'Vue', extensions: ['vue'], syntax: 'vue' },
   html: { label: 'HTML', extensions: ['html', 'htm'], syntax: 'html' },
   css: { label: 'CSS', extensions: ['css'], syntax: 'css' },
   json: { label: 'JSON', extensions: ['json'], syntax: 'json' },
@@ -51,6 +51,7 @@ const assistance = ['定义跳转', '自动补全', '签名提示', '查找引�
 const markupPack = { tool: 'web-markup', version: '1.0.0', size: '0.93 MiB',
   source: 'npm · VS Code HTML 5.6.2 / CSS 6.3.10 · HTMLHint 1.9.2' } as const
 export const supportCatalog = {
+  vue: { ...markupPack, name: 'Vue', capabilities: ['组件跳转', '模板与脚本补全', '分区诊断', '颜色预览', '模板与样式格式化'] },
   html: { ...markupPack, name: 'HTML', capabilities: ['标签与属性补全', '结构诊断', '内嵌 CSS', '文档格式化'] },
   css: { ...markupPack, name: 'CSS', capabilities: ['属性与值补全', '颜色预览', '实时诊断', '文档格式化'] },
   rust: { tool: 'rust-analyzer', name: 'rust-analyzer', version: '0.3.3154-standalone',
@@ -65,7 +66,7 @@ export const supportCatalog = {
   markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
 } as const
 export type SupportGroup = keyof typeof supportCatalog
-export type Provider = 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
+export type Provider = 'vue-sfc' | 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
 
 type LanguageService = {
   provider: Provider
@@ -79,13 +80,14 @@ const navigation = [
   'definition', 'references', 'hover', 'completion', 'signatureHelp', 'prepareRename', 'renameSymbol',
 ]
 export const markupLimit = 2 * 1024 * 1024
-export const markupLimitMessage = '文档超过 2,097,152 个字符，已暂停 HTML / CSS 智能分析。'
+export const markupLimitMessage = '文档超过 2,097,152 个字符，已暂停智能分析。'
 
-export function isMarkup(language: string): language is 'html' | 'css' {
-  return language === 'html' || language === 'css'
+export function isMarkup(language: string): language is 'html' | 'css' | 'vue' {
+  return language === 'html' || language === 'css' || language === 'vue'
 }
 
 const services: Record<string, LanguageService> = {
+  vue: { provider: 'vue-sfc', formatter: 'lsp', methods: ['completion', 'definition'] },
   html: { provider: 'vscode-html', formatter: 'lsp', methods: ['completion'] },
   css: { provider: 'vscode-css', formatter: 'lsp', methods: ['completion'] },
   rust: {

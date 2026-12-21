@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS 已通过 Windows 功能验证。接下来分批验证 Vue、Tailwind CSS 及其余语言。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件已通过 Windows 功能验证。接下来分批验证 Tailwind CSS 及其余语言。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -91,7 +91,8 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | Python | Pyright 与 Ruff 可分别安装 | 解释器切换、导入跳转、补全、引用、重命名、诊断和格式化已验证 | R12.4 |
 | C#、Java、Swift | 基础编辑 | 逐项验证工程识别、工具链、导航和诊断，记录各平台覆盖 | R12 |
 | HTML、CSS | R12.5B 已验证标签、属性和值补全、自动闭合、结构和样式诊断、颜色预览、格式化 | 多语言资源与兼容性回归 | R12.6 |
-| Vue、Tailwind CSS | 基础编辑，Vue 覆盖单文件组件区块 | 验证 Vue 组件导航、模板与脚本及样式的服务分工、Tailwind 类名补全 | R12.5 后续 |
+| Vue | R12.5B 已验证单文件组件的分区着色、补全、诊断、组件跳转、模板与 CSS 格式化 | 多语言资源回归，评估可选的跨文件类型分析 | R12.6 |
+| Tailwind CSS | 基础编辑 | 识别工程配置和类名补全 | R12.5 后续 |
 | Bash、Shell、PowerShell | 区分脚本类型，支持基础编辑 | 验证 Shell 工具识别及适用的补全、诊断或格式化 | R12 |
 | PHP、Ruby、SQL | 基础编辑 | 按配套工具能力验证导航、补全或格式化。SQL 验证适用方言的语法及格式 | R12 |
 | JSON、TOML、XML、YAML | 基础编辑，JSON 着色入口已有 | 结构导航、校验或格式化，匹配项目可用的配置或 schema | R12 |
@@ -395,11 +396,18 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 #### R12.5B HTML 和 CSS（Windows x64）
 
-- 内置语法着色和 HTML 标签自动闭合。「语言工具 → HTML / CSS」中按需安装同一份工具包（下载约 0.93 MiB），分别启用、停用和卸载。两边都卸载后才删除共享文件。支持在线安装及离线导入，校验各原包和解压文件。
+- 内置语法着色和 HTML 标签自动闭合。「语言工具 → HTML / CSS」中按需安装同一份工具包（下载约 0.93 MiB），分别启用、停用和卸载。最后一个使用方卸载后才删除共享文件。支持在线安装及离线导入，校验各原包和解压文件。
 - 复用 VS Code HTML、CSS 语言服务和 HTMLHint。HTML 支持标签、属性、枚举值补全，检查标签配对、重复属性和重复 ID。CSS 支持属性与值补全、颜色预览和诊断，也适用于 HTML 中的 `<style>` 和 `style` 属性。两种文档均支持 Ctrl+Space、Ctrl+Alt+L 和可选保存时格式化。此轮不解析脚本或索引工程。
 - 只分析正在编辑的文档，切换时补完上一份文档尚未更新的诊断。两种服务共用一个按需启动的工作线程，超过 2,097,152 个 UTF-16 码元时暂停智能分析。单份文档最多返回 250 条诊断、1,000 个色块。实测未安装时 0 个工作线程，二者同时使用时共 1 个，空闲约 30 秒后回收，继续编辑可重新启动。
 - 构建后执行 `node checks/web-languages.mjs --online --idle --real`。在临时工程验证编辑、诊断联动、级别覆盖、保存、启停和卸载。另读取 Chert 的 `index.html`、`ui/style.css` 副本核对真实文档。截图保存在 `artifacts/r125b/screens`。
 - 离线验证时去掉 `--online`，在 `artifacts/r125b/sources` 放入 npm 的 7 个原包，文件名为 `vscode-html-languageservice-5.6.2.tgz`、`vscode-css-languageservice-6.3.10.tgz`、`vscode-languageserver-textdocument-1.0.12.tgz`、`vscode-languageserver-types-3.17.5.tgz`、`vscode-uri-3.1.0.tgz`、`l10n-0.0.18.tgz` 和 `htmlhint-1.9.2.tgz`。
+
+#### R12.5B Vue 单文件组件（Windows x64）
+
+- 打开 `.vue` 时加载 CodeMirror Vue 语法。「语言工具 → Vue」可复用 HTML / CSS 工具包或单独安装。三个入口独立启停、卸载和设置诊断级别，共用一个工作线程，沿用上面的文档限制和空闲回收。Vue 编译器只在分析组件时加载，保留最近一份解析结果，不扫描整个工程。
+- 模板支持导入组件、指令、事件和表达式补全，可从模板跳到脚本声明、`defineProps` 直接声明的属性和 `v-for` 局部变量。Ctrl+单击或 F12 可打开相对路径或常规 `@/`（工程根目录下的 `src`）引用的组件，支持静态导入和常用的 `defineAsyncComponent(() => import(...))`。不执行工程配置，自定义路径别名未覆盖。
+- 脚本使用本地作用域补全和 JS / TS 语法检查，不启动额外的 TypeScript 服务，不做跨文件类型检查。普通 CSS 和 scoped CSS 支持补全、诊断和颜色预览。Ctrl+Alt+L 及可选的保存时格式化处理模板和 CSS，保留脚本、预处理器及自定义区块原文。
+- 构建后执行 `node checks/web-languages.mjs --vue --real --online --idle`。Windows 实测三个入口共用 1 个工作线程，空闲约 30 秒回收，继续编辑时重新启动。临时工程覆盖跨组件跳转与返回、分区补全、错误定位与修复清除、格式化和共享包卸载。Chert 的 `App.vue` 副本可跳转到异步组件 `EditorPane.vue`。截图保存在 `artifacts/r125b/screens`。
 
 #### 逐语言优化默认诊断策略（LG-05）
 
@@ -408,7 +416,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - C 和 C++ 分别核对缺少头文件、未声明符号及编译配置差异。JavaScript 和 TypeScript 分别核对工程检查选项、类型错误与未使用项。Python 继续对照解释器和 Pyright 工程配置。TOML 核对重复键和语法错误。
 - Rust 已验证类型不匹配 `E0308` 保持错误，同位置同编号的 rust-analyzer 和 rustc 主错误合并为一条。`unused_mut` 和 `unused_variables` 的普通警告只涉及清理建议，默认显示为提示。`deny` 升为错误时保留错误级别，用户设置优先。同位置的修复建议收在快速修复菜单。
 - HTML 用解析树核对标签配对，忽略合法省略的结束标签。缺失必要的结束标签和重复属性显示错误，重复 ID 显示警告。CSS 缺少属性值保留错误，未知属性保留警告，空规则集的普通警告降为提示，便于逐步编写样式。内嵌 CSS 归入 HTML 文档的诊断设置。
-- Vue 后续核对模板、脚本、样式的诊断来源和重复报告。其余语言按同样方法选取有代表性的规则，逐项记录结论。
+- Vue 组件结构、模板和脚本的语法错误按区块定位，不叠加 HTMLHint 检查。内嵌 CSS 沿用 CSS 默认级别，单独归入 Vue 设置。其余语言按同样方法选取有代表性的规则，逐项记录结论。
 
 ### R12.6 多语言性能与兼容性验收
 

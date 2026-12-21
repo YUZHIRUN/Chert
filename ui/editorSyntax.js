@@ -23,6 +23,7 @@ const langs = {
   rust: () => import('@codemirror/lang-rust').then(({ rust }) => withRoles(rust(), {
     'Parameter/BoundIdentifier': tags.special(tags.variableName),
   })),
+  vue: () => import('@codemirror/lang-vue').then(module => module.vue()),
   html: () => import('@codemirror/lang-html').then(module => module.html()),
   css: () => import('@codemirror/lang-css').then(module => module.css()),
   json: () => import('@codemirror/lang-json').then((m) => m.json()),

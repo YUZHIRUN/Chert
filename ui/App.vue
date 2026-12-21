@@ -380,7 +380,7 @@ watch([roots, () => languageState.value.support?.rust?.enabled], ([projects, act
 const compilationChange = computed(() => [
   compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
   ...rustChecks,
-  ...['toml', 'web', 'python', 'rust', 'html', 'css'].map(group => languageState.value.support?.[group]?.generation),
+  ...['toml', 'web', 'python', 'rust', 'html', 'css', 'vue'].map(group => languageState.value.support?.[group]?.generation),
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
@@ -624,7 +624,7 @@ const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
 function formatOnSave(tab) {
   const group = languageGroup(tab.language)
   if (group === 'cpp') return cppFormatOnSave.value
-  return ['web', 'python', 'rust', 'html', 'css'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
+  return ['web', 'python', 'rust', 'html', 'css', 'vue'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
 }
 const cppFormatOnSave = ref(localStorage.getItem('chert.cppFormatOnSave') === 'true')
 const treeMutation = ref(false)

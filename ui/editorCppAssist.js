@@ -129,6 +129,14 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
     if (!enabled() || context.state.readOnly) return null
     const { state, pos } = context
     const web = markup()
+    if (web === 'vue') {
+      for (let node = syntaxTree(state).resolveInner(pos, -1); node; node = node.parent) {
+        if (node.name === 'Script') {
+          const { localCompletionSource } = await import('@codemirror/lang-javascript')
+          return localCompletionSource(context)
+        }
+      }
+    }
     const word = context.matchBefore(web ? /[-\w]+/ : /[\p{ID_Continue}]+/u)
     const line = state.doc.lineAt(pos)
     const prefix = state.sliceDoc(line.from, pos)
@@ -137,7 +145,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
     const from = header ? pos - headerPath.split('/').at(-1).length : word?.from ?? pos
     const before = state.sliceDoc(Math.max(line.from, from - 2), from)
     const member = before.endsWith('.') || (cpp() && before.endsWith('->')) || ((cpp() || rust()) && before.endsWith('::'))
-    if (web && !context.explicit && !word && !/(?:<\/?|[:=]["']?|:\s+|<[\w-]+\s+)$/.test(prefix)) return null
+    if (web && !context.explicit && !word && !(web === 'vue' && prefix.endsWith('@')) && !/(?:<\/?|[:=]["']?|:\s+|<[\w-]+\s+)$/.test(prefix)) return null
     if (!web && !header && !context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
       return null
     const syntaxPosition = header ? line.from + prefix.indexOf('#') + 1 : pos

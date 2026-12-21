@@ -72,7 +72,7 @@ export class Backend {
   constructor(private readonly onLanguageEvent: (packet: { event: 'diagnostics' | 'languageRefresh' }) => void) {}
 
   stopLanguages(provider: Provider) {
-    if (provider === 'vscode-html' || provider === 'vscode-css') return Promise.resolve()
+    if (provider === 'vscode-html' || provider === 'vscode-css' || provider === 'vue-sfc') return Promise.resolve()
     return this.current ? this.request('stopLanguageServices', { provider }) : Promise.resolve()
   }
 
