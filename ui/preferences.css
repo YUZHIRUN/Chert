@@ -193,6 +193,7 @@
 }
 .compile-project {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 15px;
   padding: 18px 20px;
 }
@@ -227,6 +228,7 @@
 }
 .compile-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
   min-width: 0;
   padding-top: 13px;
@@ -264,45 +266,50 @@
   font-size: 12px;
 }
 .compile-action:not(:disabled):hover,
-.iar-target-list button:hover {
+.compile-targets button:not(:disabled):hover {
   background: var(--hover);
 }
 .compile-action[aria-pressed='true'],
-.iar-target-list button[aria-pressed='true'] {
+.compile-targets button[aria-pressed='true'] {
   color: var(--accent-text);
   background: var(--selected);
   border-color: var(--focus);
+}
+.compile-source-actions .compile-action {
+  white-space: nowrap;
+  min-height: 30px;
+  padding-inline: 8px;
 }
 .compile-reload {
   border-color: transparent;
   background: transparent;
   color: var(--muted);
 }
-.compile-choices,
-.iar-target-list {
+.compile-targets {
   display: grid;
-  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(min(var(--target-min-width, 150px), 100%), 1fr));
+  gap: 8px;
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.compile-choices button {
-  max-width: 100%;
+.compile-choices {
+  --target-min-width: 215px;
+}
+.compile-choices small {
   text-align: left;
-  overflow-wrap: anywhere;
+  direction: rtl;
 }
-.iar-target-list {
-  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
-}
-.iar-target-list li {
+.compile-targets li {
   min-width: 0;
 }
-.iar-target-list button {
+.compile-targets button {
   display: flex;
   align-items: center;
   text-align: left;
   width: 100%;
   min-height: 40px;
+  height: 100%;
   gap: 8px;
   padding: 7px 10px;
   border: 1px solid var(--input);
@@ -310,26 +317,29 @@
   background: var(--panel);
   color: var(--text);
 }
-.iar-target-list svg,
+.compile-targets button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--primary) 54%, transparent);
+}
+.compile-targets svg,
 .compile-action svg {
   flex: none;
 }
-.iar-target-caption {
+.compile-target-caption {
   display: grid;
   min-width: 0;
   flex: 1;
 }
-.iar-target-caption strong,
-.iar-target-caption small {
+.compile-target-caption strong,
+.compile-target-caption small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.iar-target-caption strong {
+.compile-target-caption strong {
   font-size: 13px;
   font-weight: 600;
 }
-.iar-target-caption small {
+.compile-target-caption small {
   margin: 2px 0 0;
   color: var(--muted);
   font-size: 11px;

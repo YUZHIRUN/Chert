@@ -6,7 +6,7 @@ import { join, relative, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { Text } from '@codemirror/state'
-import { clangdDecorations, decodeClangdTokens } from '../ui/clangdTokens.js'
+import { clangdDecorations, decodeClangdTokens, withInactiveRegions } from '../ui/clangdTokens.js'
 
 const project = process.argv[2] && resolve(process.argv[2])
 if (!project) throw Error('用法：node checks/clangd-bsw.mjs <包含 bsw 的工程目录> [编译数据库目录]')
@@ -24,6 +24,7 @@ function peer(command, args, framed) {
   const child = spawn(command, args, { cwd: project, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
   const pending = new Map()
   const diagnostics = new Map()
+  const regions = new Map()
   const fail = (error) => {
     for (const callback of pending.values()) callback.reject(error)
     pending.clear()
@@ -39,6 +40,10 @@ function peer(command, args, framed) {
       : payload + '\n')
   }
   function receive(value) {
+    if (value.method === 'textDocument/inactiveRegions')
+      regions.set(value.params.textDocument.uri, value.params.regions)
+    if (value.event === 'inactiveRegions')
+      regions.set(value.path, value.regions)
     if (value.method === 'textDocument/publishDiagnostics')
       diagnostics.set(value.params.uri, value.params.diagnostics)
     if (value.method && value.id != null) {
@@ -71,7 +76,7 @@ function peer(command, args, framed) {
     createInterface({ input: child.stdout }).on('line', (line) => receive(JSON.parse(line)))
   }
   return {
-    diagnostics,
+    diagnostics, regions,
     notify(method, params) {
       send({ jsonrpc: '2.0', method, params })
     },
@@ -101,14 +106,14 @@ const direct = peer(clangd, [
   '--background-index', '--log=error', ...(database ? ['--compile-commands-dir=' + database] : []),
 ], true)
 const core = peer(resolve('target/debug', 'chert-core' + suffix), [], false)
-const results = { files: files.length, compared: 0, empty: 0, tokens: 0, zeroWidth: 0, syntaxOnly: 0, colored: 0, fallbackKinds: {}, errors: [], mismatches: [] }
+const results = { files: files.length, compared: 0, empty: 0, tokens: 0, zeroWidth: 0, regions: 0, syntaxOnly: 0, colored: 0, fallbackKinds: {}, errors: [], mismatches: [] }
 try {
   const initialized = await direct.call('initialize', {
     processId: process.pid,
     rootUri: pathToFileURL(project).href,
     capabilities: {
       general: { positionEncodings: ['utf-16'] },
-      textDocument: { semanticTokens: {
+      textDocument: { inactiveRegionsCapabilities: { inactiveRegions: true }, semanticTokens: {
         requests: { full: true }, formats: ['relative'], augmentsSyntaxTokens: true,
         tokenTypes: [
           'namespace', 'type', 'class', 'enum', 'interface', 'struct', 'typeParameter',
@@ -141,7 +146,7 @@ try {
       const [upstream, chert] = await Promise.all([
         direct.call('textDocument/semanticTokens/full', { textDocument: { uri } }),
         core.call('semanticTokens', {
-          path: opened.path, files: [opened.path],
+          path: opened.path, files: [opened.path], diagnosticRevisions: { [opened.path]: 1 },
           compilation: databaseFile ? { database: databaseFile } : undefined,
         }),
       ])
@@ -164,19 +169,40 @@ try {
         expected.push({ from, to: from + length, kind: legend.tokenTypes[kind], modifiers })
       }
       assert.deepEqual(decodeClangdTokens(doc, chert), expected, 'editor offsets and categories')
-      const ranges = clangdDecorations(decodeClangdTokens(doc, chert))
+      const native = !!initialized.capabilities.inactiveRegionsProvider
+      assert.equal(chert.inactiveRegionsProvider, native)
+      const regions = direct.regions.get(uri)
+      assert.deepEqual(core.regions.get(opened.path), regions, 'server and Chert inactive ranges')
+      const base = clangdDecorations(expected, 'clangd', native)
+      const { ranges } = withInactiveRegions({ doc, ...base }, regions?.map(({ start, end }) => ({
+        line: start.line, column: start.character, endLine: end.line, endColumn: end.character,
+      })))
       const indexed = new Set(expected.map(({ from, to, kind, modifiers }) =>
         JSON.stringify([from, to, kind, modifiers.join(' ')]),
       ))
       let colored = 0
       const represented = new Set()
+      const inactive = new Set()
       ranges.between(0, doc.length, (from, to, mark) => {
+        if (mark.spec.inactive) {
+          assert.equal(mark.spec.class, 'cm-inactive-code')
+          inactive.add(from + ':' + to)
+          return
+        }
         const attributes = mark.spec.attributes
         const identity = JSON.stringify([from, to, attributes['data-clangd-kind'], attributes['data-clangd-modifiers']])
         assert.ok(indexed.has(identity), 'editor must preserve the upstream token identity')
         represented.add(identity)
         colored++
       })
+      for (const { start, end } of regions ?? []) {
+        const from = offsets[start.line] + start.character
+        const to = offsets[end.line] + end.character
+        if (from < to) {
+          assert.ok(inactive.delete(from + ':' + to), 'native region must reach the editor')
+          results.regions++
+        }
+      }
       for (const { from, to, kind, modifiers } of expected) {
         if (from === to) {
           results.zeroWidth++
@@ -185,11 +211,13 @@ try {
         const painted = represented.has(JSON.stringify([from, to, kind, modifiers.join(' ')]))
         if (kind === 'comment' || kind === 'inactiveCode') {
           assert.ok(!painted, 'inactive code must retain its lexical colors')
+          if (!native) assert.ok(inactive.delete(from + ':' + to), 'all skipped tokens must be dimmed')
           results.syntaxOnly++
         } else if (!painted) {
           results.fallbackKinds[kind] = (results.fallbackKinds[kind] ?? 0) + 1
         }
       }
+      assert.equal(inactive.size, 0, 'active code must not be dimmed')
       const errors = direct.diagnostics.get(uri)?.filter(({ severity }) => severity === 1) ?? []
       if (errors.length) results.errors.push({ file, errors: errors.length, firstCode: errors[0].code })
       results.compared++

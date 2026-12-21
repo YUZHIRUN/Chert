@@ -270,6 +270,21 @@ async function navigation() {
   console.log('语义标记、行内提示、符号、rustfmt、成员补全通过')
 }
 
+async function conditionalCompilation() {
+  const cfg = condition => currentSource + '\n#[cfg(' + condition + ')]\npub fn alternative() -> u32 {\n    123\n}\n'
+  await replace(cfg('any()'))
+  const disabled = editor.locator('.cm-line').filter({ hasText: 'alternative' })
+  await disabled.locator('.cm-inactive-code').first().waitFor()
+  await editor.locator('.cm-line').filter({ hasText: '123' }).locator('.cm-inactive-code').first().waitFor()
+  assert.equal(await disabled.locator('.cm-chert-diagnostic').count(), 0)
+  assert.equal(await editor.locator('.cm-line').filter({ hasText: 'fn main' }).locator('.cm-inactive-code').count(), 0)
+  await replace(cfg('all()'))
+  await disabled.locator('[data-clangd-kind="function"]').first().waitFor()
+  await editor.locator('.cm-inactive-code').first().waitFor({ state: 'detached' })
+  await replace(currentSource)
+  console.log('Rust 条件编译范围、切换及恢复通过')
+}
+
 async function diagnostics() {
   const mismatched = currentSource.replace('let result=', 'let result: bool = ').replace('voltage: result','voltage: 24')
   await replace(mismatched.trimEnd())
@@ -426,6 +441,7 @@ async function lifecycle() {
 try {
   await setup()
   await navigation()
+  await conditionalCompilation()
   await diagnostics()
   if (process.argv.includes('--real')) await realProject()
   await lifecycle()

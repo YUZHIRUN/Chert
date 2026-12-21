@@ -16,7 +16,9 @@ export const coreExecutable = join(
 )
 type SearchBatch = { matches: unknown[] } | { paths: string[]; truncated: boolean }
 
-function launch(onLanguageEvent: (packet: { event: 'diagnostics' | 'languageRefresh' }) => void) {
+type LanguageEvent = { event: 'diagnostics' | 'languageRefresh' | 'inactiveRegions' }
+
+function launch(onLanguageEvent: (packet: LanguageEvent) => void) {
   const child = spawn(coreExecutable, [], {
     stdio: ['pipe', 'pipe', 'inherit'],
     windowsHide: true,
@@ -42,7 +44,7 @@ function launch(onLanguageEvent: (packet: { event: 'diagnostics' | 'languageRefr
   output.on('line', (line) => {
     try {
       const response = JSON.parse(line)
-      if (response.event === 'diagnostics' || response.event === 'languageRefresh') {
+      if (response.event === 'diagnostics' || response.event === 'languageRefresh' || response.event === 'inactiveRegions') {
         onLanguageEvent(response)
         return
       }
@@ -69,7 +71,7 @@ export class Backend {
   private serial = 0
   private closed = false
 
-  constructor(private readonly onLanguageEvent: (packet: { event: 'diagnostics' | 'languageRefresh' }) => void) {}
+  constructor(private readonly onLanguageEvent: (packet: LanguageEvent) => void) {}
 
   stopLanguages(provider: Provider) {
     if (provider === 'vscode-html' || provider === 'vscode-css' || provider === 'vue-sfc') return Promise.resolve()

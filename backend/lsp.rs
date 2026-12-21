@@ -133,6 +133,7 @@ impl Connection {
         mut command: Command,
         options: Value,
         settings: Value,
+        clangd: bool,
         mut on_notification: impl FnMut(&str, &Value) + Send + 'static,
         mut on_log: impl FnMut(&str) + Send + 'static,
     ) -> Result<Self> {
@@ -223,9 +224,7 @@ impl Connection {
             capabilities: Value::Null,
             failed: false,
         };
-        let initialized = client.call(
-            "initialize",
-            json!({
+        let mut initialize = json!({
                 "processId": std::process::id(),
                 "rootUri": root_uri,
                 "workspaceFolders": folders,
@@ -273,8 +272,12 @@ impl Connection {
                         }
                     }
                 }
-            }),
-        )?;
+        });
+        if clangd {
+            initialize["capabilities"]["textDocument"]["inactiveRegionsCapabilities"] =
+                json!({"inactiveRegions": true});
+        }
+        let initialized = client.call("initialize", initialize)?;
 
         let encoding = initialized
             .pointer("/capabilities/positionEncoding")
@@ -317,6 +320,7 @@ impl Connection {
                 return self.capabilities["renameProvider"]["prepareProvider"] == true;
             }
             "semanticTokens" => return self.legend().is_some(),
+            "inactiveRegions" => "inactiveRegionsProvider",
             "inlayHints" => "inlayHintProvider",
             "formatDocument" => "documentFormattingProvider",
             _ => return false,

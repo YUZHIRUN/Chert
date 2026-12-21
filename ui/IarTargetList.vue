@@ -11,7 +11,7 @@ const showProjects = computed(() => new Set(props.targets.map(target => target.p
 </script>
 
 <template>
-  <ul class="iar-target-list" aria-label="IAR 构建配置">
+  <ul class="compile-targets iar-target-list" aria-label="IAR 构建配置">
     <li v-for="target in targets" :key="target.id">
       <button
         type="button"
@@ -20,7 +20,7 @@ const showProjects = computed(() => new Set(props.targets.map(target => target.p
         @click="$emit('choose', target.id)"
       >
         <FileCode2 :size="16" aria-hidden="true" />
-        <span class="iar-target-caption">
+        <span class="compile-target-caption">
           <strong>{{ target.name }}</strong>
           <small v-if="showProjects">{{ target.project }}</small>
         </span>

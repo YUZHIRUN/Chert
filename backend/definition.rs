@@ -249,15 +249,39 @@ impl Diagnostic {
     }
 }
 
+#[derive(Deserialize, PartialEq, Serialize)]
+struct RegionPosition {
+    line: u32,
+    character: u32,
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
+struct InactiveRegion {
+    start: RegionPosition,
+    end: RegionPosition,
+}
+
 struct DocumentDiagnostics {
     path: PathBuf,
     version: u64,
     revision: Option<u64>,
     items: Option<Vec<Diagnostic>>,
     raw_items: Vec<Value>,
+    inactive_regions: Option<Vec<InactiveRegion>>,
 }
 
 impl DocumentDiagnostics {
+    fn publish_regions(&self, root: &Path, compilation: &CompilationOptions) {
+        if let (Some(revision), Some(regions)) = (self.revision, &self.inactive_regions)
+            && let Err(error) = write_message(&json!({
+                "event":"inactiveRegions", "provider":"clangd", "root":root, "path":self.path,
+                "compilation":compilation, "revision":revision, "regions":regions,
+            }))
+        {
+            eprintln!("发送非活跃代码区域：{error}");
+        }
+    }
+
     fn publish(&self, provider: &str, root: &Path, compilation: &CompilationOptions) {
         if let (Some(revision), Some(items)) = (self.revision, &self.items)
             && let Err(error) = write_message(&json!({
@@ -284,6 +308,38 @@ fn log_path_key(path: &str) -> String {
 }
 
 impl Events {
+    fn current_document(&mut self, identifier: &Value) -> Option<&mut DocumentDiagnostics> {
+        let path = Url::parse(identifier.get("uri")?.as_str()?)
+            .ok()?
+            .to_file_path()
+            .ok()?;
+        let document = self
+            .diagnostics
+            .get_mut(&log_path_key(&path.to_string_lossy()))?;
+        if identifier
+            .get("version")
+            .and_then(Value::as_u64)
+            .is_some_and(|version| version != document.version)
+        {
+            return None;
+        }
+        Some(document)
+    }
+
+    fn record_regions(&mut self, message: &Value, root: &Path, compilation: &CompilationOptions) {
+        let params = &message["params"];
+        let Some(document) = self.current_document(&params["textDocument"]) else {
+            return;
+        };
+        let Ok(regions) = Vec::<InactiveRegion>::deserialize(&params["regions"]) else {
+            return;
+        };
+        if document.inactive_regions.as_ref() != Some(&regions) {
+            document.inactive_regions = Some(regions);
+            document.publish_regions(root, compilation);
+        }
+    }
+
     fn record_diagnostics(
         &mut self,
         message: &Value,
@@ -294,27 +350,9 @@ impl Events {
         let Some(params) = message.get("params") else {
             return false;
         };
-        let Some(path) = params
-            .get("uri")
-            .and_then(Value::as_str)
-            .and_then(|uri| Url::parse(uri).ok())
-            .and_then(|uri| uri.to_file_path().ok())
-        else {
+        let Some(document) = self.current_document(params) else {
             return false;
         };
-        let Some(document) = self
-            .diagnostics
-            .get_mut(&log_path_key(&path.to_string_lossy()))
-        else {
-            return false;
-        };
-        if params
-            .get("version")
-            .and_then(Value::as_u64)
-            .is_some_and(|version| version != document.version)
-        {
-            return false;
-        }
         let Some(items) = params.get("diagnostics").and_then(Value::as_array) else {
             return false;
         };
@@ -486,6 +524,7 @@ impl Client {
             command,
             options,
             settings,
+            clangd,
             {
                 let provider = server.id().to_owned();
                 let root = root.clone();
@@ -495,6 +534,9 @@ impl Client {
                     let (log, signal) = events.as_ref();
                     if let Ok(mut log) = log.lock() {
                         match method {
+                            "textDocument/inactiveRegions" if clangd => {
+                                log.record_regions(message, &root, &compilation);
+                            }
                             "textDocument/publishDiagnostics" => {
                                 if log.record_diagnostics(message, &provider, &root, &compilation) {
                                     signal.notify_all();
@@ -611,6 +653,7 @@ impl Client {
             {
                 document.revision = Some(revision);
                 document.publish(self.server.id(), &self.root, &self.compilation);
+                document.publish_regions(&self.root, &self.compilation);
             }
             return Ok(());
         }
@@ -629,6 +672,7 @@ impl Client {
                     revision,
                     items: None,
                     raw_items: Vec::new(),
+                    inactive_regions: None,
                 },
             );
         }
@@ -752,6 +796,7 @@ impl Client {
             return Ok(json!({
                 "legend": legend,
                 "data": data,
+                "inactiveRegionsProvider": self.server == Server::Clangd && self.connection.supports("inactiveRegions"),
                 "compilation": (self.server==Server::Clangd).then(||self.compilation_status(&request.path)),
             }));
         }

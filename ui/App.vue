@@ -209,6 +209,8 @@ const rulerColumn = ref(
 const vimMode = ref(localStorage.getItem('chert.vim') === 'true')
 const showMinimap = ref(localStorage.getItem('chert.minimap') === 'true')
 const cppHighlighting = ref(localStorage.getItem('chert.cppSyntaxHighlighting') !== 'false')
+const dimInactiveCode = ref(localStorage.getItem('chert.dimInactiveCode') !== 'false')
+watch(dimInactiveCode, value => localStorage.setItem('chert.dimInactiveCode', String(value)))
 const typeHints = ref(localStorage.getItem('chert.typeHints') !== 'false')
 const parameterHints = ref(localStorage.getItem('chert.parameterHints') !== 'false')
 watch(typeHints, value => localStorage.setItem('chert.typeHints', String(value)))
@@ -468,6 +470,8 @@ const languageAnalysis = useLanguageAnalysis(
 )
 const activeSemantic = computed(() => languageAnalysis.value.get(activeDocument.value?.id))
 function editorOptions(group, tab, comparing = false) {
+  const semantic = languageAnalysis.value.get(tab.id)
+  const analysis = semantic && tab.path ? allDiagnostics.value.get(pathKey(tab.path)) : undefined
   return {
     group, tab, dark: dark.value, focused: focusedId.value === group.id,
     definitionEnabled: !comparing && canNavigate(tab),
@@ -477,7 +481,9 @@ function editorOptions(group, tab, comparing = false) {
     showMinimap: !comparing && showMinimap.value, cppHighlighting: tab.language === 'rust' ? enabled('rust') : cppHighlighting.value,
     typeHints: !comparing && (tab.language === 'rust' ? rustHints.types : typeHints.value),
     parameterHints: !comparing && (tab.language === 'rust' ? rustHints.parameters : parameterHints.value),
-    semantic: languageAnalysis.value.get(tab.id), fontFamily: editorFont.value,
+    semantic, fontFamily: editorFont.value,
+    dimInactiveCode: semantic?.provider !== 'clangd' || dimInactiveCode.value,
+    inactiveRegions: analysis?.doc && analysis.doc === semantic.doc ? analysis.inactive : undefined,
     diagnostic: !comparing && tab.path ? diagnostics.value.get(pathKey(tab.path)) : undefined,
     diagnosticFixes: !comparing && canApplyLanguageEdit(tab, 'codeActions') ? requestDiagnosticFixes : undefined,
     indentation: comparing ? undefined : indentationFor(tab) ?? defaultIndentation,
@@ -3398,6 +3404,7 @@ onBeforeUnmount(() => {
       v-model:vim-mode="vimMode"
       v-model:show-minimap="showMinimap"
       v-model:cpp-highlighting="cppHighlighting"
+      v-model:dim-inactive-code="dimInactiveCode"
       v-model:type-hints="typeHints"
       v-model:parameter-hints="parameterHints"
       v-model:show-diagnostic-errors="showDiagnosticErrors"

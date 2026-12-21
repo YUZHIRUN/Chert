@@ -95,9 +95,20 @@ function draw() {
       for (const span of cppSpans(number))
         inks.fill(span.classes, span.from, Math.min(span.to, target - from))
     }
-    const paintInk = (start, end, mark) =>
-      inks.fill(mark.spec.class, Math.max(0, start - from), Math.min(inks.length, end - from))
-    semantic?.between(from, to, paintInk)
+    // A cfg span can overlap semantic colors. Apply the tint after both sets of inks.
+    let inactive
+    semantic?.between(from, to, (start, end, mark) => {
+      const left = Math.max(0, start - from)
+      const right = Math.min(inks.length, end - from)
+      if (mark.spec.inactive) {
+        inactive ??= new Uint8Array(inks.length)
+        inactive.fill(1, left, right)
+      } else inks.fill(mark.spec.class, left, right)
+    })
+    if (inactive) {
+      for (let i = 0; i < inks.length; i++)
+        if (inactive[i]) inks[i] += ' cm-inactive-code'
+    }
 
     let column = 0
     let index = 0
@@ -115,7 +126,7 @@ function draw() {
       const length = Math.min(index - start, columns - column)
       if (classes && !colors.has(classes)) {
         colorProbe.value.className = classes
-        colors.set(classes, getComputedStyle(colorProbe.value).color)
+        colors.set(classes, getComputedStyle(colorProbe.value).webkitTextFillColor)
       }
       context.fillStyle = colors.get(classes) ?? normal
       context.fillRect(

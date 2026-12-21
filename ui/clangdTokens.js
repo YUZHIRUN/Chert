@@ -65,13 +65,40 @@ export function decodeClangdTokens(doc, packet) {
   return tokens
 }
 
-export function clangdDecorations(tokens) {
+const inactiveCode = Decoration.mark({ class: 'cm-inactive-code', inactive: true })
+
+function inactiveRegion(doc, { line, column, endLine, endColumn }) {
+  if (![line, column, endLine, endColumn].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      line > endLine || endLine >= doc.lines) return
+  const start = doc.line(line + 1)
+  const end = doc.line(endLine + 1)
+  if (column > start.length || endColumn > end.length) return
+  const from = start.from + column
+  const to = end.from + endColumn
+  if (from < to) return inactiveCode.range(from, to)
+}
+
+export function withInactiveRegions(packet, regions) {
+  if (!packet?.ranges) return packet
+  const add = regions?.length
+    ? regions.map(item => inactiveRegion(packet.doc, item)).filter(Boolean)
+    : packet.legacyInactive
+  if (!add?.length) return packet
+  return { ...packet, ranges: packet.ranges.update({ add, sort: true }) }
+}
+
+export function clangdDecorations(tokens, provider, nativeRegions) {
+  const legacyInactive = []
   const marks = new Map()
   const ranges = []
   for (const { from, to, kind, modifiers } of tokens) {
-    // clangd's legacy inactive-branch token is named "comment". Let the syntax
-    // grammar color the code and the real comments in those branches.
-    if (from === to || kind === 'comment' || kind === 'inactiveCode') continue
+    if (from === to) continue
+    // Old clangd versions mark skipped lines as comments. Never reinterpret
+    // real comments from other servers or double-paint native ranges.
+    if (!nativeRegions && provider === 'clangd' && (kind === 'inactiveCode' || kind === 'comment')) {
+      legacyInactive.push(inactiveCode.range(from, to))
+      continue
+    }
     const role = Object.hasOwn(roles, kind) ? roles[kind] : null
     if (!role) continue
     const keys = modifiers.join(' ')
@@ -84,7 +111,7 @@ export function clangdDecorations(tokens) {
     }
     ranges.push(marks.get(key).range(from, to))
   }
-  return Decoration.set(ranges, true)
+  return { ranges: Decoration.set(ranges, true), legacyInactive }
 }
 
 class ColorSwatch extends WidgetType {

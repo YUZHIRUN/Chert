@@ -66,7 +66,10 @@ async function makeProject(name) {
   const root = join(fixture, name)
   const source = join(root, 'main.c')
   await mkdir(root)
-  await writeFile(source, '#include "mode.h"\nMode current;\n')
+  await writeFile(source, [
+    '#include "mode.h"', 'Mode current;',
+    '#ifdef BOARD', 'int boardOnly;', '#else', 'int hostOnly;', '#endif', '',
+  ].join('\n'))
   return { root, source }
 }
 async function makeDatabase(project, folder, variant) {
@@ -75,7 +78,7 @@ async function makeDatabase(project, folder, variant) {
   const header = join(include, 'mode.h')
   await mkdir(folder, { recursive: true })
   await mkdir(include)
-  await writeFile(header, 'typedef int Mode;\n')
+  await writeFile(header, 'typedef int Mode;\n' + (variant === 'board' ? '#define BOARD\n' : ''))
   await writeFile(database, JSON.stringify([{
     directory: project.root, file: project.source,
     arguments: ['clang', '-x', 'c', '-I' + include, '-c', project.source],
@@ -97,14 +100,29 @@ try {
   await choose('variants', host.database)
   await loaded(host.database)
   await containsPath(compiler('variants'), host.database)
+  const inactive = name => editor().locator('.cm-line').filter({ hasText: name }).locator('.cm-inactive-code').first()
+  await inactive('boardOnly').waitFor({ state: 'attached' })
+  assert.equal(await inactive('hostOnly').count(), 0)
   await choose('variants', board.database)
   await loaded(board.database)
   await containsPath(compiler('variants'), board.database)
-  assert.equal(await compiler('variants').getByRole('list', {name: '构建目标'}).getByRole('listitem').count(), 2)
+  await inactive('hostOnly').waitFor({ state: 'attached' })
+  assert.equal(await inactive('boardOnly').count(), 0)
+  const targets = compiler('variants').getByRole('list', { name: '构建目标' })
+  const options = targets.getByRole('button')
+  const order = () => options.evaluateAll(buttons => buttons.map(button => button.title))
+  assert.equal(await targets.getByRole('listitem').count(), 2)
+  const initialOrder = await order()
+  assert.equal(await targets.locator('button[aria-pressed=true] svg.lucide-check').count(), 1)
+  assert.equal(await targets.locator('svg.lucide-database').count(), 2)
+  assert.ok(await options.evaluateAll(buttons => buttons.every(button =>
+    button.offsetWidth === button.parentElement.clientWidth && button.offsetTop === buttons[0].offsetTop)))
   await compiler('variants').getByRole('button', {name: host.database, exact: true}).click()
   await loaded(host.database)
+  assert.deepEqual(await order(), initialOrder)
   await compiler('variants').getByRole('button', {name: board.database, exact: true}).click()
   await loaded(board.database)
+  assert.deepEqual(await order(), initialOrder)
   await settings().getByRole('button', { name: '完成', exact: true }).click()
   await editor().locator('[data-clangd-kind="type"]').getByText('Mode', { exact: true }).waitFor()
   await jumpToLine(2)
@@ -121,6 +139,19 @@ try {
   assert.equal(await compiler('variants').getByRole('button', {
     name: board.database, exact: true,
   }).getAttribute('aria-pressed'), 'true')
+  const nested = await makeDatabase(project, join(project.root, 'build', 'LongBuildName'.repeat(5), 'board'), 'nested')
+  await choose('variants', nested.database)
+  await loaded(nested.database)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(810, 720))
+  await page.waitForFunction(() => document.querySelector('.compile-choices')?.clientWidth < 430)
+  const savedTargets = compiler('variants').getByRole('list', { name: '构建目标' })
+  assert.equal(await savedTargets.getByRole('button', { name: nested.database, pressed: true }).count(), 1)
+  assert.equal(await savedTargets.evaluate(list => new Set(Array.from(list.querySelectorAll('strong'), label => label.textContent)).size), 3)
+  assert.ok(await savedTargets.evaluate(list => {
+    const detail = list.closest('.language-detail')
+    return detail.scrollWidth === detail.clientWidth &&
+      Array.from(list.querySelectorAll('button')).every(button => button.offsetWidth === list.clientWidth)
+  }))
   await compiler('variants').getByRole('button', { name: '自动查找' }).click()
   await status().getByText('编译数据库未找到', { exact: true }).waitFor()
   await close()

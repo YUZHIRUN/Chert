@@ -103,10 +103,10 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
           if (coloring || local) tokenModule ??= import('./clangdTokens.js')
           const [packet, tokens] = await Promise.all([packetPromise, coloring || local ? tokenModule : null])
           if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) return
-          const ranges = local ? tokens.colorDecorations(doc, packet.colors) :
-            tokens?.clangdDecorations(tokens.decodeClangdTokens(doc, packet))
+          const highlighting = local ? { ranges: tokens.colorDecorations(doc, packet.colors) } :
+            tokens?.clangdDecorations(tokens.decodeClangdTokens(doc, packet), provider, packet.inactiveRegionsProvider)
           results.value = new Map(results.value).set(tab.id, {
-            provider, doc, path, ranges, compilation: packet?.compilation, generation,
+            provider, doc, path, ...highlighting, compilation: packet?.compilation, generation,
           })
         } catch (error) {
           if (closed || generation !== epoch) return
@@ -172,19 +172,43 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
       context.generation === packet.compilation.generation &&
       (context.database ?? null) === (packet.compilation.database ?? null)
   }
-  const stop = api.onDiagnostics((packet) => {
+  function receive(packet) {
     const key = pathKey(packet.path)
     const tab = documents.value.get(key)
     const doc = tab?.state?.doc
     if (!doc || revisions.get(doc) !== packet.revision || !contextMatches(packet)) return
-    const items = packet.items.filter(({ severity }) => Number.isInteger(severity) && severity >= 1 && severity <= 4)
-    if (!items.length && !records.value.has(key)) return
+    // clangd publishes regions independently of diagnostics, in either order.
+    const previous = records.value.get(key)
+    const current = previous?.doc === doc && contextMatches(previous) ? previous : undefined
+    let items
+    let inactive
+    if (packet.event === 'inactiveRegions') {
+      items = current?.items ?? []
+      inactive = packet.regions.map(({ start, end }) => ({
+        line: start.line, column: start.character, endLine: end.line, endColumn: end.character,
+      }))
+    } else {
+      inactive = packet.provider === 'clangd' ? current?.inactive ?? [] : []
+      items = packet.items.filter(item => {
+        if (packet.provider === 'rust-analyzer' && item.severity === 4 &&
+            (item.code === 'inactive_code' || item.code === 'inactive-code')) {
+          inactive.push(item)
+          return false
+        }
+        return Number.isInteger(item.severity) && item.severity >= 1 && item.severity <= 4
+      })
+    }
+    if (!items.length && !inactive.length && !previous) return
     const next = new Map(records.value)
-    if (items.length) next.set(key, { ...packet, path: tab.path, language: tab.language, doc, fileRevision: tab.fileRevision, items })
+    if (items.length || inactive.length) next.set(key, {
+      provider: packet.provider, root: packet.root, compilation: packet.compilation, revision: packet.revision,
+      path: tab.path, language: tab.language, doc, fileRevision: tab.fileRevision, items, inactive,
+    })
     else next.delete(key)
     records.value = next
-  })
-  onScopeDispose(stop)
+  }
+  onScopeDispose(api.onDiagnostics(receive))
+  onScopeDispose(api.onInactiveRegions(receive))
   function releaseDocument(tab, replaced) {
     const key = pathKey(tab.path)
     const packet = records.value.get(key)
@@ -192,9 +216,9 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
     const next = new Map(records.value)
     const project = contextFor(tab.path)?.project
     // Preview replacement closes the language server document. Keep the findings without retaining its text.
-    if (replaced && project && !tab.dirty && !tab.missing && !tab.conflict &&
+    if (replaced && packet.items.length && project && !tab.dirty && !tab.missing && !tab.conflict &&
       (packet.preview ? packet.preview.version === tab.version : packet.doc === tab.state?.doc)) {
-      next.set(key, { ...packet, doc: undefined, preview: { project, version: tab.version } })
+      next.set(key, { ...packet, doc: undefined, inactive: undefined, preview: { project, version: tab.version } })
     } else next.delete(key)
     records.value = next
   }

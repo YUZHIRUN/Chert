@@ -4,6 +4,16 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
+import { clangdDecorations, withInactiveRegions } from '../ui/clangdTokens.js'
+
+for (const kind of ['comment', 'inactiveCode']) {
+  const tokens = [{ from: 0, to: 8, kind, modifiers: [] }]
+  const legacy = clangdDecorations(tokens, 'clangd', false)
+  assert.equal(legacy.ranges.size, 0)
+  assert.equal(withInactiveRegions(legacy).ranges.size, 1)
+  assert.equal(withInactiveRegions(clangdDecorations(tokens, 'clangd', true)).ranges.size, 0)
+  assert.equal(withInactiveRegions(clangdDecorations(tokens, 'rust-analyzer', false)).ranges.size, 0)
+}
 
 const temporary = resolve(tmpdir())
 const fixture = await mkdtemp(join(temporary, 'chert-semantic-tabs-'))
@@ -16,7 +26,7 @@ const inactiveBranches = [
   '#define TX_PDU_COUNT 0',
   '#if (TX_PDU_COUNT > 0)',
   'typedef enum { TxIdle } TxState;',
-  'const int alternateTarget = 23; // genuine comment',
+  'const int alternateTarget = 23; // genuine comment 中文 🚗',
   '#endif',
   '#if 0',
   'const int literalOff = 24;',
@@ -70,19 +80,44 @@ try {
     await number('literalOff', '24').waitFor()
     const enumRow = editor().locator('.cm-line').filter({ hasText: 'TxState' })
     await enumRow.locator('.cpp-syntax-token.cpp-ink-key').getByText('typedef', { exact: true }).waitFor()
+    await enumRow.locator('.cm-inactive-code').first().waitFor()
     assert.equal(await enumRow.locator('[data-clangd-kind="comment"], .cpp-ink-comment').count(), 0)
+    assert.equal(await editor().locator('.cm-line').filter({ hasText: '#endif' }).locator('.cm-inactive-code').count(), 0)
+    const value = number('literalOff', '24')
+    const fill = await value.evaluate(node => {
+      const style = getComputedStyle(node)
+      return [style.color, style.webkitTextFillColor, style.fontStyle]
+    })
+    assert.notEqual(fill[0], fill[1], 'inactive syntax keeps its hue with a muted text fill')
+    assert.equal(fill[2], 'normal')
     const comment = editor().locator('.cm-line').filter({ hasText: 'alternateTarget' })
       .locator('.cpp-syntax-token.cpp-ink-comment')
-    assert.equal((await comment.innerText()).trim(), '// genuine comment')
+    assert.equal((await comment.innerText()).trim(), '// genuine comment 中文 🚗')
     assert.equal(await number('alternateTarget', '23').evaluate((node) => getComputedStyle(node).fontStyle), 'normal')
   }
 
   await mark('Counter', 'class').waitFor()
   await checkInactiveBranches()
+  const activeComment = editor().locator('.cm-line').filter({ hasText: 'Counter current' })
+  assert.equal(await activeComment.locator('.cm-inactive-code').count(), 0)
+  await page.keyboard.press('Control+,')
+  const settings = page.getByRole('dialog', { name: '工作台设置' })
+  await settings.getByRole('tab', { name: '语言工具', exact: true }).click()
+  await settings.getByRole('button', { name: 'C/C++', exact: true }).click()
+  const dim = settings.getByRole('switch', { name: '淡化未参与编译的代码', exact: true })
+  assert.ok(await dim.isChecked())
+  await dim.click()
+  await editor().locator('.cm-inactive-code').first().waitFor({ state: 'detached' })
+  assert.equal(await page.evaluate(() => localStorage.getItem('chert.dimInactiveCode')), 'false')
+  await mark('current', 'variable').waitFor({ state: 'attached' })
+  await editor().locator('.cpp-ink-key').getByText('typedef', { exact: true }).first().waitFor({ state: 'attached' })
+  await dim.click()
+  await settings.getByRole('button', { name: '完成', exact: true }).click()
+  await checkInactiveBranches()
   await mark('current', 'variable').waitFor()
   await mark('input', 'parameter').waitFor()
   await mark('count', 'property').waitFor()
-  const typed = editor().locator('.cm-line').filter({ hasText: '中文' })
+  const typed = activeComment
     .locator('[data-clangd-kind="class"]').getByText('Counter', { exact: true })
   await typed.waitFor()
   const rgb = await typed.evaluate((node) => {

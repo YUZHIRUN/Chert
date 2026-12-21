@@ -47,7 +47,7 @@ import { javascriptDialect } from './javascriptDialect.js'
 import { languageState, syntaxVersion } from './languagePackages.js'
 import { isMarkup } from '../desktop/languages.ts'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
-import { semanticMarks, showSemanticMarks } from './clangdTokens.js'
+import { semanticMarks, showSemanticMarks, withInactiveRegions } from './clangdTokens.js'
 import { severityNames, severityLabels } from './diagnosticLevels.js'
 import { diagnosticDecorations, diagnosticHover, diagnosticMarks, diagnosticsAt, showDiagnosticMarks } from './editorDiagnostics.js'
 import EditorMinimap from './EditorMinimap.vue'
@@ -79,6 +79,8 @@ const props = defineProps({
   showMinimap: Boolean,
   cppHighlighting: Boolean,
   semantic: Object,
+  inactiveRegions: Array,
+  dimInactiveCode: { type: Boolean, default: true },
   diagnostic: Object,
   diagnosticFixes: Function,
   indentation: Object,
@@ -781,16 +783,19 @@ function matchesView(doc) {
   // Formatting applies a change set separately to the tab and each split editor.
   return doc === view.state.doc || (doc && doc === current?.state?.doc && doc.eq(view.state.doc))
 }
+const editorSemantic = computed(() =>
+  props.dimInactiveCode ? withInactiveRegions(props.semantic, props.inactiveRegions) : props.semantic,
+)
 function applySemanticMarks() {
   if (!view || !current) return
-  const packet = props.semantic
+  const packet = editorSemantic.value
   const enabled = isMarkup(current.language) || props.cppHighlighting
   const marks = enabled ? packet?.ranges ?? Decoration.none : Decoration.none
   if (view.state.field(semanticMarks) === marks) return
   if (enabled && packet && !matchesView(packet.doc)) return
   view.dispatch({ effects: showSemanticMarks.of(marks) })
 }
-watch([() => props.semantic, () => props.cppHighlighting], applySemanticMarks, { flush: 'post' })
+watch([editorSemantic, () => props.cppHighlighting], applySemanticMarks, { flush: 'post' })
 function applyDiagnosticMarks() {
   if (!view || !current) return
   const packet = props.diagnostic
@@ -890,7 +895,7 @@ defineExpose({
 })
 </script>
 <template>
-  <div class="code-editor" :class="{ 'dark-code': dark }">
+  <div class="code-editor" :class="{ 'dark-code': dark, 'cpp-editor': isCpp(tab.language) }">
     <div
       :id="'code-host-' + group.id"
       ref="host"
@@ -902,7 +907,7 @@ defineExpose({
       :controls="'code-host-' + group.id"
       :syntax="minimapSyntax"
       :cpp-syntax="cppHighlighting ? minimapCppSyntax : undefined"
-      :semantic="cppHighlighting ? semantic : undefined"
+      :semantic="cppHighlighting ? editorSemantic : undefined"
       :highlighter="ink"
       :range="minimapRange"
       :dark="dark"

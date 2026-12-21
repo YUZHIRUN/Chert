@@ -1380,6 +1380,21 @@ footer {
   --syntax-bracket-6: #b9a6e0;
 }
 
+/* Only tint glyphs. Selection, diagnostic underlines and the caret keep their contrast. */
+.cm-inactive-code,
+.cm-inactive-code span {
+  -webkit-text-fill-color: color-mix(in srgb, currentColor 40%, var(--syntax-comment));
+}
+.cpp-editor .cm-inactive-code,
+.cpp-editor .cm-inactive-code span {
+  -webkit-text-fill-color: color-mix(in srgb, currentColor 55%, transparent);
+}
+.cpp-editor .cm-inactive-code.cpp-ink-comment,
+.cpp-editor .cpp-ink-comment .cm-inactive-code,
+.cpp-editor .cm-inactive-code .cpp-ink-comment {
+  -webkit-text-fill-color: currentColor;
+}
+
 .cpp-ink-key,
 .cpp-ink-modifier {
   color: var(--syntax-key);

@@ -8,7 +8,9 @@ import {
   TextCursorInput,
   PanelsTopLeft,
   Wrench,
+  Database,
   FolderOpen,
+  Search,
   RotateCw,
   Check,
   Minus,
@@ -19,7 +21,7 @@ import { editorFonts, interfaceFonts, iconThemes, panelSides } from './workbench
 import PreferenceSwitch from './PreferenceSwitch.vue'
 import PreferenceChoices from './PreferenceChoices.vue'
 import IarTargetList from './IarTargetList.vue'
-import { pathKey, workspacePathLabel, workspaceRootLabels } from './workspacePaths.js'
+import { pathKey, within, workspacePathLabel, workspaceRootLabels } from './workspacePaths.js'
 
 import { languageGroup } from '../desktop/languages.ts'
 import LanguageManager from './LanguageManager.vue'
@@ -33,13 +35,23 @@ const props = defineProps({
 const emit = defineEmits(['choose-database', 'set-database', 'reload-database', 'select-iar'])
 
 function databaseChoices(project) {
-  const directories = project.known.map((path) => path.replaceAll('\\', '/').replace(/\/compile_commands\.json$/, ''))
+  const root = project.root.replaceAll('\\', '/').replace(/\/+$/, '')
+  const parent = root.substring(0, root.lastIndexOf('/'))
+  const directories = project.known.map(path => path.replaceAll('\\', '/').replace(/\/compile_commands\.json$/, ''))
   const labels = workspaceRootLabels(directories)
   return project.known.map((path, index) => {
     const folder = directories[index]
-    const local = workspacePathLabel(folder, [project.root])
-    return { path, label: local === folder ? labels.get(folder) || folder : local }
-  })
+    const file = path.replaceAll('\\', '/')
+    const location = parent && !within(file, root) && within(file, parent)
+      ? '../' + workspacePathLabel(file, [parent])
+      : workspacePathLabel(file, [root])
+    return {
+      path,
+      label: labels.get(folder) || folder,
+      location,
+      selected: Boolean(project.selected && pathKey(project.selected) === pathKey(path)),
+    }
+  }).sort((first, second) => first.label.localeCompare(second.label) || first.path.localeCompare(second.path))
 }
 
 function indexLabel(index) {
@@ -64,6 +76,7 @@ const rulerColumn = defineModel('rulerColumn', { required: true })
 const vimMode = defineModel('vimMode', { required: true })
 const showMinimap = defineModel('showMinimap', { required: true })
 const cppHighlighting = defineModel('cppHighlighting', { required: true })
+const dimInactiveCode = defineModel('dimInactiveCode', { type: Boolean, required: true })
 const showDiagnosticErrors = defineModel('showDiagnosticErrors', { type: Boolean, required: true })
 const showDiagnosticHints = defineModel('showDiagnosticHints', { type: Boolean, required: true })
 const showDiagnosticWarnings = defineModel('showDiagnosticWarnings', { type: Boolean, required: true })
@@ -87,6 +100,7 @@ const layoutSwitches = [
 ]
 const cppSwitches = [
   { id: 'cpp-highlighting', label: '语法着色', model: cppHighlighting },
+  { id: 'dim-inactive-code', label: '淡化未参与编译的代码', model: dimInactiveCode },
   { id: 'type-hints', label: '行内类型提示', model: typeHints },
   { id: 'parameter-hints', label: '行内参数名', model: parameterHints },
   { id: 'cpp-format-on-save', label: '保存时格式化', model: cppFormatOnSave },
@@ -358,25 +372,32 @@ defineExpose({ showModal, opened })
                       :aria-pressed="project.selected === null"
                       :disabled="Boolean(choosingDatabase)"
                       @click="emit('set-database', project.root, null)"
-                    >自动查找</button>
+                    ><Search :size="14" aria-hidden="true" />自动查找</button>
                     <button type="button" class="compile-action"
                       :disabled="Boolean(choosingDatabase)"
+                      title="选择编译数据库…" aria-label="选择编译数据库…"
                       @click="emit('choose-database', project.root)"
-                    ><FolderOpen :size="14" aria-hidden="true" />选择编译数据库…</button>
+                    ><FolderOpen :size="14" aria-hidden="true" />选择文件…</button>
                     <button type="button" class="compile-action compile-reload"
                       :disabled="Boolean(choosingDatabase)"
+                      title="重新加载" aria-label="重新加载"
                       @click="emit('reload-database', project.root)"
-                    ><RotateCw :size="14" aria-hidden="true" />重新加载</button>
+                    ><RotateCw :size="14" aria-hidden="true" /></button>
                   </div>
                 </div>
-                <ul v-if="project.known.length" class="compile-choices" aria-label="构建目标">
-                  <li v-for="{ path, label } in databaseChoices(project)" :key="path">
-                    <button type="button" class="compile-action"
-                      :title="path" :aria-label="path"
-                      :aria-pressed="Boolean(project.selected && pathKey(project.selected) === pathKey(path))"
+                <ul v-if="project.known.length" class="compile-targets compile-choices" aria-label="构建目标">
+                  <li v-for="{ path, label, location, selected } in databaseChoices(project)" :key="path">
+                    <button type="button" :title="path" :aria-label="path" :aria-pressed="selected"
                       :disabled="Boolean(choosingDatabase)"
                       @click="emit('set-database', project.root, path)"
-                    ><FileCode2 :size="14" aria-hidden="true" /><span>{{ label }}</span></button>
+                    >
+                      <Database :size="16" aria-hidden="true" />
+                      <span class="compile-target-caption">
+                        <strong>{{ label }}</strong>
+                        <small><bdi dir="ltr">{{ location }}</bdi></small>
+                      </span>
+                      <Check v-if="selected" :size="16" aria-hidden="true" />
+                    </button>
                   </li>
                 </ul>
               </section>

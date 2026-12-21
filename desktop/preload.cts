@@ -146,6 +146,11 @@ contextBridge.exposeInMainWorld('chert', {
     ipcRenderer.on('chert:languageRefresh', receive)
     return () => ipcRenderer.removeListener('chert:languageRefresh', receive)
   },
+  onInactiveRegions(listener: (packet: unknown) => void) {
+    const receive = (_event: Electron.IpcRendererEvent, packet: unknown) => listener(packet)
+    ipcRenderer.on('chert:inactiveRegions', receive)
+    return () => ipcRenderer.removeListener('chert:inactiveRegions', receive)
+  },
   onDiagnostics(listener: (packet: unknown) => void) {
     if (typeof listener !== 'function') throw new TypeError('需要语言诊断处理函数。')
     const receive = (_event: Electron.IpcRendererEvent, packet: unknown) => listener(packet)
