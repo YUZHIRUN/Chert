@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { ChevronDown, ChevronRight, RotateCcw, SlidersHorizontal } from '@lucide/vue'
 import { languageGroup, languages, serviceFor } from '../desktop/languages.ts'
-import { displayLevel, languageRules, overridesFor, setDiagnosticLevel, severityLabels, severityNames } from './diagnosticLevels.js'
+import { displayLevel, languageRules, ruleDefault, overridesFor, setDiagnosticLevel, severityLabels, severityNames } from './diagnosticLevels.js'
 
 const props = defineProps({ group: String, activeLanguage: String, diagnostics: Map })
 const members = Object.keys(languages).filter(id => languageGroup(id) === props.group)
@@ -12,6 +12,9 @@ const overrides = computed(() => overridesFor(language.value))
 const defaults = [1, 2, 3].map(level => ({ key: severityNames[level], label: '服务报告的' + severityLabels[level], level }))
 
 const descriptions = {
+  'rust-analyzer': {
+    E0308: '类型不匹配', E0063: '缺少结构体字段', E0425: '找不到名称', E0432: '导入路径无法解析',
+  },
   pyright: {
     reportOptionalCall: '调用可能为 None 的对象',
     reportOptionalMemberAccess: '访问可能为 None 的对象成员',
@@ -31,10 +34,11 @@ const descriptions = {
 const rules = computed(() => {
   const known = languageRules[language.value] ?? {}
   const labels = descriptions[serviceFor(language.value)]
-  const rows = new Map(Object.entries(known).map(([code, rule]) => [code, { ...rule, code }]))
+  const rows = new Map(Object.entries(known).map(([code, rule]) => [code, { ...rule, code, level: rule.warningsOnly ? 2 : rule.level }]))
   for (const packet of props.diagnostics.values()) {
     if (packet.language !== language.value) continue
     for (const { code, severity, message } of packet.items) {
+      if (known[code]?.warningsOnly && severity === 1) rows.get(code).level = 1
       if (code && !rows.has(code)) rows.set(code, { code, level: severity, message })
     }
   }
@@ -56,7 +60,7 @@ const sections = computed(() => [
 ].filter(section => section.rows.length))
 
 function select(row, level) {
-  const fallback = row.code ? languageRules[language.value]?.[row.code]?.level : row.level
+  const fallback = row.code ? ruleDefault(language.value, row.level, row.code) : row.level
   setDiagnosticLevel(language.value, row.key, level === fallback ? undefined : level)
 }
 </script>

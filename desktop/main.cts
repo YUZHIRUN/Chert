@@ -137,17 +137,35 @@ let gitMutations = Promise.resolve<unknown>(undefined)
 handle('git', (state, directory: string, action: string, options?: {
   path?: string; paths?: string[]; original?: string; text?: string; staged?: boolean;
   revision?: string; base?: string; previous?: string; offset?: number; current?: boolean; checkout?: boolean;
-  line?: number; contents?: string; expected?: string;
+  line?: number; contents?: string; expected?: string; parentRoot?: string | null;
 }) => {
-  const request = () => {
-    if (state.closing || !state.workspace.roots.includes(directory)) throw Error('请先打开对应工程。')
-    return gitRequest({
+  const workspace = state.workspace
+  const approved = workspace.gitParents.get(directory)?.root
+  const repositoryRoot = action === 'status' ? options?.parentRoot ?? undefined : approved
+  const request = async () => {
+    if (state.closing || !workspace.roots.includes(directory)) throw Error('请先打开对应工程。')
+    if (action !== 'status' && workspace.gitParents.get(directory)?.root !== approved)
+      throw Error('Git 仓库已切换，请刷新后重试。')
+    if (repositoryRoot && !within(repositoryRoot, directory)) throw Error('父仓库与工程路径不匹配。')
+    if (action === 'status' && approved !== repositoryRoot) workspace.gitParents.delete(directory)
+    const result = await gitRequest({
+      repositoryRoot,
       directory, action, path: options?.path, paths: options?.paths, original: options?.original, text: options?.text, staged: options?.staged,
       revision: options?.revision, base: options?.base, previous: options?.previous,
       offset: options?.offset, current: options?.current, checkout: options?.checkout,
       line: options?.line, contents: options?.contents, expected: options?.expected,
       dirtyPaths: [...windows.values()].flatMap((window) => [...window.dirtyPaths]),
     })
+    if (action === 'status' && workspace.roots.includes(directory)) {
+      const repository = result as { root?: string; status?: { entries: { path: string }[] } } | null
+      if (repositoryRoot && repository?.root && repository.status &&
+          fileKey(repositoryRoot) === fileKey(repository.root) && fileKey(directory) !== fileKey(repository.root)) {
+        const root = repository.root
+        const files = new Set(repository.status.entries.map(entry => fileKey(join(root, entry.path))))
+        workspace.gitParents.set(directory, { root, files })
+      } else workspace.gitParents.delete(directory)
+    }
+    return result
   }
   if (['status', 'diff', 'options', 'history', 'commitDetails', 'stashes', 'blame', 'worktrees', 'conflict'].includes(action)) return request()
   const operation = gitMutations.then(request)
@@ -155,14 +173,27 @@ handle('git', (state, directory: string, action: string, options?: {
   return operation
 })
 
+handle('gitFile', async (state, directory: string, path: string, reveal = false) => {
+  const workspace = state.workspace
+  const parent = workspace.gitParents.get(directory)
+  if (!parent || !within(parent.root, path) || !parent.files.has(fileKey(path)))
+    throw Error('文件不在已启用的父仓库变更中。')
+  const target = await realpath(path)
+  if (state.closing || fileKey(target) !== fileKey(path) || !workspace.roots.includes(directory) ||
+      workspace.gitParents.get(directory)?.root !== parent.root) throw Error('请刷新 Git 状态后重试。')
+  if (reveal) return shell.showItemInFolder(target)
+  return workspace.open(target, true)
+})
 
 handle('openGitWorktree', async (state, directory: string, path: string) => {
   if (!state.workspace.roots.includes(directory)) throw Error('请先打开对应工程。')
-  const worktrees = await gitRequest({ directory, action: 'worktrees' }) as {
+  const repositoryRoot = state.workspace.gitParents.get(directory)?.root
+  const worktrees = await gitRequest({ directory, repositoryRoot, action: 'worktrees' }) as {
     path: string; prunable?: boolean; bare?: boolean
   }[]
   const selected = worktrees.find((item) => fileKey(item.path) === fileKey(path))
   if (!selected || selected.prunable || selected.bare || state.closing ||
+    state.workspace.gitParents.get(directory)?.root !== repositoryRoot ||
     !state.workspace.roots.includes(directory)) throw Error('所选 Git 工作树已不可用。')
   return openRoot(state, selected.path, true)
 })
@@ -601,7 +632,7 @@ handle('changeLanguage', async (state, id: string, action: string) => {
 handle('languageTools', (_state, group: Toolchain) => describeTools(group))
 handle('chooseLanguageTool', async (state, group: Toolchain, name: Tool, automatic: boolean) => {
   if (!await chooseTool(state.win, group, name, automatic)) return
-  const groups = name === 'node' ? ['web', 'python'] : ['web', 'python'].filter(id => id === group)
+  const groups = name === 'node' ? ['web', 'python'] : ['web', 'python', 'rust'].filter(id => id === group)
   for (const id of groups) invalidateSupport(id)
   await Promise.all([...windows.values()].map(async other => {
     if (other.win.isDestroyed()) return

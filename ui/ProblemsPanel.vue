@@ -54,7 +54,7 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
         {{ showErrors || showWarnings ? '暂无问题' : '错误和警告提示已关闭' }}
       </p>
       <section v-for="group in groups" :key="group.path" class="problem-group">
-        <button class="problem-file" :aria-expanded="!collapsed.has(group.path)" :title="group.path" @click="toggle(group.path)">
+        <button class="problem-file list-row" :aria-expanded="!collapsed.has(group.path)" :title="group.path" @click="toggle(group.path)">
           <component :is="collapsed.has(group.path) ? ChevronRight : ChevronDown" :size="13" />
           <FileGlyph :name="group.name" :size="14" />
           <strong>{{ group.name }}</strong>
@@ -63,7 +63,7 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
         </button>
         <ul v-if="!collapsed.has(group.path)">
           <li v-for="(item, index) in group.items" :key="index + ':' + JSON.stringify(item)" class="problem-row">
-            <button class="problem-item" :data-severity="severityNames[item.severity]"
+            <button class="problem-item list-row" :data-severity="severityNames[item.severity]"
               :title="[severityLabels[item.severity], group.provider, item.code].filter(Boolean).join(' · ')"
               @click="$emit('reveal', group.path, item)">
               <component :is="item.severity === 1 ? CircleAlert : item.severity === 2 ? TriangleAlert : Info" :size="14" aria-hidden="true" />
@@ -109,7 +109,7 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
   border-radius: 6px;
   color: var(--muted);
 }
-.problems-header button:hover, .problem-file:hover, .problem-item:hover { background: var(--hover); }
+.problems-header button:hover { background: var(--hover); }
 .problems-content { overflow: auto; padding: 6px 8px; }
 .problems-empty { margin: 14px 8px; color: var(--muted); }
 .problem-file, .problem-item {
@@ -121,7 +121,7 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
   text-align: left;
   border-radius: 5px;
 }
-.problem-file { padding: 3px 9px; }
+.problem-file { padding: 2px 9px; }
 .problem-file strong { color: var(--title); max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .problem-file svg, .problem-item svg { flex-shrink: 0; }
 .problem-path, .problem-file-count, .problem-position { color: var(--muted); font-size: 11px; }
@@ -129,8 +129,8 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
 .problem-file-count { padding: 1px 7px; background: var(--selected); border-radius: 10px; }
 .problem-group ul { list-style: none; margin: 0 0 4px; padding: 0; }
 .problem-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
-.problem-row:has(.diagnostic-fixes-trigger[aria-expanded='true']) { background: var(--hover); border-radius: 5px; }
-.problem-item { align-items: start; padding: 5px 9px 5px 29px; }
+.problem-row:has(.diagnostic-fixes-trigger[aria-expanded='true']) .problem-item { background-color: var(--selected); }
+.problem-item { align-items: start; padding: 4px 9px 4px 29px; }
 .problem-item svg { margin-top: 2px; }
 .problem-message { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
 .problem-position { flex: none; white-space: nowrap; }

@@ -241,6 +241,12 @@ try {
   }
   await exercise()
   if (realProject) await compile()
+  else {
+    await tool('关闭当前终端').click()
+    await tool('启动终端').click()
+    await tab(4).waitFor()
+    await expectOutput('PS ')
+  }
   await command("Write-Output ('window-pid=' + $PID)")
   await expectOutput('\nwindow-pid=')
   const remainingPid = Number((await page.evaluate(textFromRows)).match(/\nwindow-pid=(\d+)/)?.[1])

@@ -15,6 +15,7 @@ export class WindowWorkspace {
   readonly backend: Backend
   roots: string[] = []
   readonly opened = new Set<string>()
+  readonly gitParents = new Map<string, { root: string; files: Set<string> }>()
   private readonly folderWatches = new Map<string, FSWatcher>()
   private readonly fileWatches = new Map<string, FSWatcher>()
   private readonly changed = new Set<string>()
@@ -31,19 +32,23 @@ export class WindowWorkspace {
 
   constructor(private win: BrowserWindow, private cacheDirectory?: string) {
     this.backend = new Backend((packet) => {
-      if (!win.isDestroyed()) win.webContents.send('chert:diagnostics', packet)
+      if (!win.isDestroyed()) win.webContents.send('chert:' + packet.event, packet)
     })
   }
 
   async root(path: string, append = false) {
     const folder = (await this.backend.request(append ? 'addRoot' : 'root', { path })) as string
     this.roots = append ? [...new Set([...this.roots, folder])] : [folder]
+    for (const project of this.gitParents.keys()) {
+      if (!this.roots.includes(project)) this.gitParents.delete(project)
+    }
     this.updateWatches()
     return folder
   }
 
   async removeRoot(path: string) {
     this.roots = (await this.backend.request('removeRoot', { path })) as string[]
+    this.gitParents.delete(path)
     this.updateWatches()
     return this.roots
   }

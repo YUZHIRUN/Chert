@@ -7,6 +7,7 @@ const props = defineProps({
   title: { type: String, required: true },
   searchLabel: { type: String, required: true },
   loadEntries: Function,
+  searchScope: String,
   searchRevision: String,
 })
 const emit = defineEmits(['choose', 'return-focus'])
@@ -21,7 +22,7 @@ watch([opened, query, () => props.loadEntries, () => props.searchRevision], ([is
   remoteEntries.value = []
   if (!isOpen || !load) return
   const term = value.trim()
-  searchStatus.value = term ? '正在查找…' : '目前仅支持 C/C++，请输入函数、类型或变量名'
+  searchStatus.value = term ? '正在查找…' : ''
   if (!term) return
   let current = true
   let timer = setTimeout(refresh, 150)
@@ -30,7 +31,7 @@ watch([opened, query, () => props.loadEntries, () => props.searchRevision], ([is
       const { entries, indexing } = await load(term)
       if (!current) return
       remoteEntries.value = entries
-      searchStatus.value = indexing ? '工程正在索引…' : '没有匹配的工程符号，目前仅支持 C/C++'
+      searchStatus.value = indexing ? '工程正在索引…' : '没有匹配的工程符号'
       if (indexing) timer = setTimeout(refresh, 850)
     } catch (error) {
       if (current) searchStatus.value = error.message || String(error)
@@ -167,14 +168,16 @@ defineExpose({ open })
             aria-controls="chert-command-results"
             :aria-activedescendant="activeIndex >= 0 ? optionId(activeIndex) : undefined"
             :aria-label="searchLabel"
-            :placeholder="searchLabel === '搜索命令' ? '输入命令名称或快捷键' : searchLabel"
+            :placeholder="loadEntries ? '函数、类型或变量名' : searchLabel === '搜索命令' ? '命令名称或快捷键' : searchLabel"
           />
+          <small v-if="searchScope">{{ searchScope }}</small>
         </label>
         <div id="chert-command-results" class="command-results" role="listbox" :aria-label="title">
           <button
             v-for="(entry, index) in results"
             :key="entry.id"
             :id="optionId(index)"
+            class="list-row"
             role="option"
             type="button"
             tabindex="-1"
@@ -191,7 +194,7 @@ defineExpose({ open })
             <kbd v-if="entry.shortcut">{{ entry.shortcut }}</kbd>
           </button>
         </div>
-        <p v-if="!results.length" class="command-empty" role="status">{{ loadEntries ? searchStatus : '没有匹配项' }}</p>
+        <p v-if="!results.length && (!loadEntries || searchStatus)" class="command-empty" role="status">{{ loadEntries ? searchStatus : '没有匹配项' }}</p>
       </div>
     </dialog>
   </Teleport>
@@ -259,6 +262,9 @@ h2 {
   background: transparent;
   color: var(--title);
 }
+.command-results:empty {
+  display: none;
+}
 .command-results {
   overflow: auto;
   min-height: 0;
@@ -271,13 +277,11 @@ h2 {
   gap: 10px;
   width: 100%;
   min-height: 34px;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: 5px;
   text-align: left;
 }
 .command-results button[aria-selected='true'] {
-  color: var(--accent-text);
-  background: var(--selected);
   box-shadow: inset 2px 0 var(--primary);
 }
 .command-name {

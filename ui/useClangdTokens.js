@@ -1,4 +1,4 @@
-import { serviceEnabled as groupEnabled } from './languagePackages.js'
+import { serviceEnabled as groupEnabled, enabled as syntaxEnabled } from './languagePackages.js'
 import { languageGroup, serviceFor } from '../desktop/languages.ts'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { owningRoot, pathKey } from './workspacePaths.js'
@@ -58,7 +58,7 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
           scheduleRetry = Math.min(scheduleRetry, wait)
           return
         }
-        const coloring = provider === 'clangd' && enabled.value
+        const coloring = provider === 'rust-analyzer' ? syntaxEnabled('rust') : provider === 'clangd' && enabled.value
         const method = coloring ? 'semanticTokens' : provider === 'clangd' ? 'compilationStatus' : 'syncDocument'
         const doc = tab.state.doc
         const path = tab.path
@@ -101,8 +101,15 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
     }
   }
 
+  const unsubscribe = window.chert.onLanguageRefresh(({ provider, root }) => {
+    if (provider !== 'rust-analyzer' || !visibleTabs().some(tab => providerFor(tab) === provider &&
+      pathKey(owningRoot(tab.path, roots.value) ?? '') === pathKey(root))) return
+    ++epoch
+    schedule()
+  })
+  onScopeDispose(unsubscribe)
   watch(compilation, () => unavailableUntil.clear())
-  watch([enabled, roots, compilation], () => {
+  watch([enabled, () => syntaxEnabled('rust'), roots, compilation], () => {
     ++epoch
     results.value = new Map()
     schedule()

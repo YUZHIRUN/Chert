@@ -248,7 +248,7 @@ const countText = computed(() => {
 })
 const pendingChanges = ref(false)
 const summary = computed(() => {
-  if (phase.value === 'error') return '搜索失败'
+  if (phase.value === 'error') return searchError.value ? '' : '搜索失败'
   if (!query.value || !props.roots.length) return ''
   if (phase.value === 'stopped') return '已停止 · ' + countText.value
   if (phase.value === 'searching')
@@ -527,7 +527,7 @@ defineExpose({ focus, openReplace, activate, start, filesChanged })
           v-model="query"
           :aria-label="mode === 'file' ? '搜索文件名' : '搜索文件内容'"
           :placeholder="
-            mode === 'file' ? '文件名、首字母或路径' : regex ? '输入正则表达式' : '输入要查找的文本'
+            mode === 'file' ? '文件名、首字母或路径' : regex ? '正则表达式' : '查找文本'
           "
           :aria-invalid="errorField === 'query'"
           :aria-describedby="errorField === 'query' ? 'search-error' : undefined"
@@ -720,7 +720,7 @@ defineExpose({ focus, openReplace, activate, start, filesChanged })
               <button
                 v-for="hit in pageHits(row.path)"
                 :key="hit.line + ':' + hit.column"
-                class="match-hit"
+                class="match-hit list-row"
                 :data-line="hit.line"
                 :data-column="hit.column"
                 :aria-current="
@@ -1150,7 +1150,7 @@ defineExpose({ focus, openReplace, activate, start, filesChanged })
   border-top: 1px solid color-mix(in srgb, var(--muted) 26%, transparent);
 }
 .match-hit[aria-current] {
-  background: var(--selected);
+  background-color: var(--selected);
 }
 .match-hit .hit-snippet {
   display: flex;

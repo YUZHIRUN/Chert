@@ -1,5 +1,6 @@
 import { app, dialog, type BrowserWindow } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
@@ -8,8 +9,8 @@ import { gunzip } from 'node:zlib'
 import { execFile } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
 import { downloadBytes, readPackage } from './languagePacks.cjs'
-import { formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
-import { manualSdk, typescriptPath } from './languageTools.cjs'
+import { extractAnalyzer, formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
+import { localAnalyzer, selectedRustTool, manualSdk, typescriptPath } from './languageTools.cjs'
 import { supportCatalog, type SupportGroup } from './languages.js'
 
 type Tool = typeof supportCatalog[SupportGroup]['tool']
@@ -25,6 +26,14 @@ const releases: Record<Tool, Release[]> = {
   'typescript-language-server': [nodeReleases['typescript-language-server']],
   pyright: [nodeReleases.pyright],
   ruff: [ruffRelease],
+  'rust-analyzer': [
+    { version: '0.3.3154-standalone', url: 'https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-14/rust-analyzer-x86_64-pc-windows-msvc.zip',
+      archive: '257bd90f70144fd737bd05bce8a465e4935b1dbf9765bfbc451147de65f6e7e5',
+      files: '786d571cd70ff7b0129e425e84bc192ef6a8494c80822586627c7299c80a69e8' },
+    { version: '0.3.3146-standalone', url: 'https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-07/rust-analyzer-x86_64-pc-windows-msvc.zip',
+      archive: 'd64c934956b50792f121edc8286c1995c8d54ab127de6c061b6e5ded99a18fe5',
+      files: '49a71bfff849f6365b4586e949d0579da7cc1e65f90eedbfbd080870a30e79af' },
+  ],
   taplo: [
     { version: '0.10.0', url: 'https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-windows-x86_64.gz',
       archive: '550fdc955343f8a196447a05346ecf8827e391726e4ded577bb00a0a36cf220c',
@@ -44,7 +53,6 @@ const releases: Record<Tool, Release[]> = {
 }
 const files = ['standalone.js', 'plugins/markdown.js', 'plugins/babel.js', 'plugins/estree.js']
 const unpack = promisify(gunzip)
-const maxArchive = 8 * 1024 * 1024
 const directory = () => join(app.getPath('userData'), 'language-support')
 const preferences = () => join(directory(), 'services.json')
 type Installed = Partial<Record<SupportGroup, Binding>>
@@ -56,21 +64,29 @@ function checkGroup(group: string): asserts group is SupportGroup {
   if (typeof group !== 'string' || !Object.hasOwn(supportCatalog, group)) throw Error('未知语言支持包。')
 }
 function supported(tool: Tool) {
-  return !['taplo', 'ruff'].includes(tool) || (process.platform === 'win32' && process.arch === 'x64')
+  return !['taplo', 'ruff', 'rust-analyzer'].includes(tool) || (process.platform === 'win32' && process.arch === 'x64')
 }
 function location(binding: Binding) {
   return binding.source === 'local' ? binding.folder : join(directory(), binding.folder)
 }
-const managedName = /^(taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
+const managedName = /^(rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
 function validBinding(binding: Binding, tool: Tool) {
   return binding && typeof binding.folder === 'string' && typeof binding.enabled === 'boolean' &&
-    releases[tool].some(release => release.version === binding.version) &&
+    ((tool === 'rust-analyzer' && binding.source === 'local' && typeof binding.version === 'string') ||
+      releases[tool].some(release => release.version === binding.version)) &&
     (binding.source === 'local' ? isAbsolute(binding.folder) :
       (binding.source === 'online' || binding.source === 'offline') &&
       binding.folder.startsWith(tool + '-') && managedName.test(binding.folder))
 }
 async function digest(tool: Tool | 'typescript', folder: string) {
   const hash = createHash('sha256')
+  if (tool === 'rust-analyzer') {
+    const file = join(folder, 'rust-analyzer.exe')
+    const info = await lstat(file)
+    if (!info.isFile() || info.size > 96 * 1024 * 1024) throw Error('无效的 rust-analyzer。')
+    for await (const chunk of createReadStream(file)) hash.update(chunk)
+    return hash.digest('hex')
+  }
   for (const file of tool === 'taplo' ? ['taplo.exe'] : tool === 'prettier' ? files : programs[tool]) {
     const path = join(folder, file)
     const info = await lstat(path)
@@ -92,6 +108,10 @@ async function localSdk() {
 }
 async function verify(tool: Tool, binding: Binding) {
   if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
+  if (tool === 'rust-analyzer' && binding.source === 'local') {
+    if (!await localAnalyzer()) throw Error('找不到本机 rust-analyzer，请重新选择或安装。')
+    return
+  }
   const found = await identify(tool, location(binding)).catch(() => undefined)
   if (found?.version !== binding.version) throw Error('工具文件缺失或校验失败，请重新安装。')
   if (tool === 'typescript-language-server') {
@@ -132,6 +152,11 @@ export async function loadSupport() {
 }
 
 async function findLocal(tool: Tool) {
+  if (tool === 'rust-analyzer') {
+    const local = await localAnalyzer()
+    if (local) return { folder: dirname(local.path), version: local.version, source: 'local' as const, enabled: true, generation: 0 }
+    return
+  }
   const paths = new Set((process.env.PATH ?? '').split(delimiter)
     .map(path => path.replace(/^"|"$/g, '')).filter(isAbsolute))
   if (tool === 'typescript-language-server' && !await localSdk()) return
@@ -162,6 +187,10 @@ export async function inspectSupport(group: string) {
   const { tool } = supportCatalog[group]
   const available = supported(tool)
   const current = installed[group]
+  if (tool === 'rust-analyzer' && current && (current.source === 'local' || selectedRustTool(tool))) {
+    const local = await localAnalyzer()
+    if (local) return { available, localVersion: local.version, path: local.path, reuse: null }
+  }
   const error = current && await verify(tool, current).then(() => undefined, reason => String(reason.message))
   const item = available && (!current || error || current.version !== supportCatalog[group].version) && await reusable(group)
   return {
@@ -210,11 +239,13 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
       throw error
     }
   }
+  const analyzer = tool === 'rust-analyzer'
+  const maxArchive = (analyzer ? 24 : 8) * 1024 * 1024
   let bytes: Buffer
   if (offline) {
     const result = await dialog.showOpenDialog(win, {
       title: '选择 ' + name + ' 官方压缩包', properties: ['openFile'],
-      filters: [{ name, extensions: [tool === 'taplo' ? 'gz' : 'tgz'] }],
+      filters: [{ name, extensions: [analyzer ? 'zip' : tool === 'taplo' ? 'gz' : 'tgz'] }],
     })
     if (result.canceled || !result.filePaths[0]) return
     bytes = await readPackage(result.filePaths[0], maxArchive)
@@ -223,10 +254,10 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
     if (reused) return { ...reused }
     const release = releases[tool].find(item => item.version === version)
     if (!release) throw Error('未登记所需版本。')
-    try { bytes = await downloadBytes(release.url, maxArchive, tool === 'taplo' ? 'follow' : 'error') }
+    try { bytes = await downloadBytes(release.url, maxArchive, analyzer || tool === 'taplo' ? 'follow' : 'error') }
     catch { throw Error('无法下载 ' + name + '，请检查网络或选择离线安装。') }
   }
-  const digest = tool === 'taplo' ? createHash('sha256').update(bytes).digest('hex') :
+  const digest = analyzer || tool === 'taplo' ? createHash('sha256').update(bytes).digest('hex') :
     createHash('sha512').update(bytes).digest('base64')
   const release = releases[tool].find(item => item.archive === digest)
   if (!release || (!offline && release.version !== version))
@@ -239,22 +270,29 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
   }
   const folder = tool + '-' + randomUUID()
   const target = join(directory(), folder)
-  const payload = await unpack(bytes, { maxOutputLength: 24 * 1024 * 1024 })
   const binding: Binding = { source: offline ? 'offline' : 'online', folder, version: release.version, enabled: true, generation: 0 }
   await mkdir(target)
   try {
-    if (tool === 'taplo') {
-      await writeFile(join(target, 'taplo.exe'), payload)
-      await writeFile(join(target, 'LICENSE'), taploLicense)
-    } else {
-      await mkdir(join(target, 'plugins'))
-      for (const [file, data] of prettierMembers(payload)) await writeFile(join(target, file), data)
+    if (analyzer) await extractAnalyzer(target, bytes)
+    else {
+      const payload = await unpack(bytes, { maxOutputLength: 24 * 1024 * 1024 })
+      if (tool === 'taplo') {
+        await writeFile(join(target, 'taplo.exe'), payload)
+        await writeFile(join(target, 'LICENSE'), taploLicense)
+      } else {
+        await mkdir(join(target, 'plugins'))
+        for (const [file, data] of prettierMembers(payload)) await writeFile(join(target, file), data)
+      }
     }
     await verify(tool, binding)
     if (tool === 'taplo') {
       const { stdout } = await promisify(execFile)(join(target, 'taplo.exe'), ['lsp', '--help'],
         { cwd: target, windowsHide: true, timeout: 6000, maxBuffer: 65536 })
       if (!stdout.includes('stdio')) throw Error('此 Taplo 构建不支持语言服务。')
+    } else if (analyzer) {
+      const { stdout } = await promisify(execFile)(join(target, 'rust-analyzer.exe'), ['--version'],
+        { cwd: target, windowsHide: true, timeout: 6000, maxBuffer: 65536 })
+      if (!stdout.startsWith('rust-analyzer ' + binding.version + ' ')) throw Error('无法确认 rust-analyzer 版本。')
     } else await runFormatter(target, group, group === 'json' ? '{}' : '# Test', 2, false)
     return binding
   } catch (error) {
@@ -321,7 +359,19 @@ export async function supportServer(group: string) {
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + name + '。')
   const folder = location(item)
-  const paths = tool === 'taplo' ? ['taplo.exe'] : [...programs[tool]]
+  if (tool === 'rust-analyzer' && (item.source === 'local' || selectedRustTool(tool))) {
+    let cached = verified.get(item)
+    if (!cached) {
+      // Re-resolve from the tool settings, never launch a path supplied by the install record.
+      const local = await localAnalyzer()
+      if (!local) throw Error('找不到本机 rust-analyzer，请在语言工具中重新选择或安装。')
+      cached = { stamp: '', server: { executable: local.path } }
+      verified.set(item, cached)
+    }
+    if (item !== installed[group]) throw Error('语言服务已切换。')
+    return { ...cached.server, generation: item.generation }
+  }
+  const paths = tool === 'rust-analyzer' ? ['rust-analyzer.exe'] : tool === 'taplo' ? ['taplo.exe'] : [...programs[tool]]
   const local = tool === 'typescript-language-server'
     ? manualSdk() ?? (item.source === 'local' ? await typescriptPath() : undefined) : undefined
   const files = paths.map(path => join(folder, path))
@@ -337,7 +387,7 @@ export async function supportServer(group: string) {
   if (cached?.stamp !== stamp) {
     await verify(tool, item)
     if (local && !await localSdk()) throw Error('所选 TypeScript 未通过校验，请切换至自动检测或选择官方 5.8.3、5.9.3。')
-    const server = tool === 'taplo' ? { executable: files[0] } : await nodeOptions(tool, folder, local)
+    const server = tool === 'rust-analyzer' || tool === 'taplo' ? { executable: files[0] } : await nodeOptions(tool, folder, local)
     cached = { stamp, server }
     verified.set(item, cached)
   }

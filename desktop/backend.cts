@@ -3,8 +3,8 @@ import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { languageState } from './languagePacks.cjs'
 import { supportServer } from './languageSupport.cjs'
-import { clangdPath } from './languageTools.cjs'
-import { languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, type Provider } from './languages.js'
+import { clangdPath, selectedRustTool } from './languageTools.cjs'
+import { languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, rustGeneration, type Provider } from './languages.js'
 
 export const coreExecutable = join(
   __dirname,
@@ -15,7 +15,7 @@ export const coreExecutable = join(
 )
 type SearchBatch = { matches: unknown[] } | { paths: string[]; truncated: boolean }
 
-function launch(onDiagnostics: (packet: unknown) => void) {
+function launch(onLanguageEvent: (packet: { event: 'diagnostics' | 'languageRefresh' }) => void) {
   const child = spawn(coreExecutable, [], {
     stdio: ['pipe', 'pipe', 'inherit'],
     windowsHide: true,
@@ -41,8 +41,8 @@ function launch(onDiagnostics: (packet: unknown) => void) {
   output.on('line', (line) => {
     try {
       const response = JSON.parse(line)
-      if (response.event === 'diagnostics') {
-        onDiagnostics(response)
+      if (response.event === 'diagnostics' || response.event === 'languageRefresh') {
+        onLanguageEvent(response)
         return
       }
       const request = pending.get(response.id)
@@ -68,7 +68,7 @@ export class Backend {
   private serial = 0
   private closed = false
 
-  constructor(private readonly onDiagnostics: (packet: unknown) => void) {}
+  constructor(private readonly onLanguageEvent: (packet: { event: 'diagnostics' | 'languageRefresh' }) => void) {}
 
   stopLanguages(provider: Provider) {
     return this.current ? this.request('stopLanguageServices', { provider }) : Promise.resolve()
@@ -86,12 +86,29 @@ export class Backend {
     const executable = managed ? managed.executable : await clangdPath()
     if (!executable) throw Error('未找到语言服务器 ' + provider + '，请在语言工具中选择。')
     // Executables and arguments are resolved in the main process, never supplied by the renderer.
-    const options = data.compilation as { database?: string; generation?: number } | undefined
+    const options = data.compilation as { database?: string; generation?: number; cargoCheck?: boolean } | undefined
+    const generation = provider === 'rust-analyzer'
+      ? rustGeneration(managed?.generation, options?.cargoCheck === true)
+      : managed?.generation
+    const server = { ...serverFor(group, executable), ...managed?.options }
+    if (provider === 'rust-analyzer') {
+      Object.assign(server, {
+        cargo: selectedRustTool('cargo'), rustfmt: selectedRustTool('rustfmt'),
+        initializationOptions: {
+          cachePriming: { enable: false }, numThreads: 2, lru: { capacity: 64 },
+          cargo: { allTargets: false, buildScripts: { enable: false } }, procMacro: { enable: false },
+          workspace: { symbol: { search: { kind: 'all_symbols', scope: 'workspace' } } },
+          checkOnSave: options?.cargoCheck === true,
+          check: { command: 'check', workspace: false, allTargets: false, extraArgs: ['--offline', '--jobs', '2'] },
+          inlayHints: { chainingHints: { enable: false }, closingBraceHints: { enable: false } },
+        },
+      })
+    }
     return this.request(method, {
-      ...data, server: { ...serverFor(group, executable), ...managed?.options },
+      ...data, server,
       compilation: provider === 'clangd'
         ? { database: options?.database, generation: options?.generation, clangd: executable }
-        : { generation: managed?.generation },
+        : { generation },
     })
   }
 
@@ -101,7 +118,7 @@ export class Backend {
     onSearchBatch?: (batch: SearchBatch) => void,
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('窗口已关闭。'))
-    if (!this.current) this.current = launch(this.onDiagnostics)
+    if (!this.current) this.current = launch(this.onLanguageEvent)
     const service = this.current
     const id = ++this.serial
     return new Promise((resolve, reject) => {

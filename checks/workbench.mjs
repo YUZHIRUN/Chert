@@ -75,6 +75,13 @@ const welcome = await launch('welcome')
 try {
   await welcome.page.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
   await welcome.page.screenshot({ path: join(screenshots, 'welcome.png') })
+  const toolbarButton = name => welcome.page.getByRole('button', { name, exact: true })
+  await toolbarButton('源代码管理').click()
+  await toolbarButton('打开 Git 工程…').waitFor()
+  await toolbarButton('源代码管理').click()
+  await toolbarButton('集成终端').click()
+  await welcome.page.getByRole('region', { name: '集成终端' }).getByRole('button', { name: '打开工程…' }).waitFor()
+  await toolbarButton('隐藏终端面板').click()
   const openSettings = welcome.page.getByRole('button', { name: '工作台设置', exact: true })
   const settingsBackdrop = () =>
     welcome.page
@@ -99,6 +106,9 @@ try {
   const prefs = welcome.page.getByRole('dialog')
   const measureSettings = () => prefs.evaluate((dialog) => {
     const appearance = dialog.querySelector('#prefs-appearance')
+    const theme = appearance.querySelector('.theme-options button')
+    const icon = theme.querySelector('svg').getBoundingClientRect()
+    const label = theme.querySelector('strong').getBoundingClientRect()
     const footer = dialog.querySelector('.prefs-foot').getBoundingClientRect()
     const frame = dialog.getBoundingClientRect()
     return {
@@ -107,6 +117,7 @@ try {
       availableWidth: window.innerWidth - 40,
       availableHeight: window.innerHeight - 40,
       appearanceOverflow: appearance.scrollHeight - appearance.clientHeight,
+      themeAligned: label.left > icon.right && Math.abs(label.y + label.height / 2 - icon.y - icon.height / 2) < 1,
       footerInside: footer.bottom <= frame.bottom,
     }
   })
@@ -124,6 +135,7 @@ try {
     assert.ok(Math.abs(settings.width - Math.min(1140, settings.availableWidth)) < 1)
     assert.ok(Math.abs(settings.height - Math.min(716, settings.availableHeight)) < 1)
     assert.equal(settings.appearanceOverflow, 0)
+    assert.ok(settings.themeAligned)
     assert.ok(settings.footerInside)
   }
   await welcome.page.getByRole('tab', { name: '编辑器' }).click()
@@ -188,11 +200,12 @@ try {
   await welcome.page.keyboard.press('Enter')
   await discard.waitFor({ state: 'hidden' })
   assert.equal(await closeTab.evaluate((button) => button === document.activeElement), true)
-  await welcome.page.getByText('开发验证未保存修改', { exact: true }).waitFor()
+  const draftText = welcome.page.getByLabel('代码编辑区', { exact: true }).getByText('开发验证未保存修改', { exact: true })
+  await draftText.waitFor()
   await closeTab.click()
   await discard.getByRole('button', { name: '关闭提示' }).click()
   await discard.waitFor({ state: 'hidden' })
-  await welcome.page.getByText('开发验证未保存修改', { exact: true }).waitFor()
+  await draftText.waitFor()
   await closeTab.click()
   await discard.getByRole('button', { name: '放弃修改' }).click()
   await closeTab.waitFor({ state: 'hidden' })

@@ -8,8 +8,8 @@ const props = defineProps({ request: Object, roots: Array, prepare: Function, ap
 const emit = defineEmits(['close', 'jump', 'error', 'changed'])
 const surface = ref(null)
 const stage = ref(new Map())
-const changed = ref(new Set())
-const report = ref([])
+const changed = ref(new Map())
+const issues = ref([])
 const applying = ref(false)
 const currentPage = ref(0)
 const editing = shallowRef(null)
@@ -49,7 +49,7 @@ async function applyEdits() {
   if (applying.value || !stage.value.size) return
   applying.value = true
   editing.value = null
-  report.value = []
+  issues.value = []
   const staged = new Map()
   for (const row of rows) {
     if (!stage.value.has(row.id)) continue
@@ -70,15 +70,17 @@ async function applyEdits() {
         matches: items.map((row, index) => ({ index, replacement: stage.value.get(row.id) })),
       }))
     const result = await props.apply(preview, selections)
-    report.value = result.files
+    issues.value = result.files.filter((file) => file.status !== 'applied' || file.message)
     for (const file of result.files) {
       if (file.status !== 'applied') continue
       for (const row of staged.get(file.path) || []) {
+        row.appliedText = stage.value.get(row.id)
         stage.value.delete(row.id)
       }
-      changed.value.add(file.path)
+      changed.value.set(file.path, file.buffer ? '待保存' : '已写入磁盘')
     }
-    if (changed.value.size) emit('changed')
+    if (result.files.some((file) => file.status === 'applied')) emit('changed')
+    if (issues.value.length) scroller.value.scrollTop = 0
   } catch (error) {
     emit('error', error)
   } finally {
@@ -104,11 +106,9 @@ onMounted(() => surface.value.focus())
       <div>
         <h2>多文件片段</h2>
         <p>
-          {{ request.query }} · {{ request.files.length }} 个文件 · {{ rows.length }} 处匹配<span
-            v-if="request.limited"
-          >
-            · 结果已截断</span
-          >
+          {{ request.query }} · {{ request.files.length }} 个文件 · {{ rows.length }} 处匹配
+          <span v-if="request.limited"> · 结果已截断</span>
+          <span v-if="changed.size" role="status" title="重新搜索可刷新匹配位置"> · 已更新 {{ changed.size }} 个文件</span>
         </p>
       </div>
       <div class="snippet-actions">
@@ -132,19 +132,17 @@ onMounted(() => surface.value.focus())
       </div>
     </header>
     <div ref="scroller" class="snippet-scroll">
-      <ul v-if="report.length" class="snippet-report" aria-live="polite">
-        <li v-for="file in report" :key="file.path">
+      <ul v-if="issues.length" class="snippet-report" aria-live="polite">
+        <li v-for="file in issues" :key="file.path">
           <strong>{{ workspacePathLabel(file.path, roots) }}</strong>
-          <span>{{
-            file.message ||
-            (file.buffer
-              ? '已更新未保存内容。重新搜索可查看新位置。'
-              : '已写入磁盘。重新搜索可查看新位置。')
-          }}</span>
+          <span>{{ file.message || (file.status === 'conflict' ? '发生冲突' : '更新失败') }}</span>
         </li>
       </ul>
       <section v-for="[path, matches] in page" :key="path" class="snippet-file">
-        <h3><FileGlyph :name="path" :size="15" />{{ workspacePathLabel(path, roots) }}</h3>
+        <h3>
+          <FileGlyph :name="path" :size="15" />{{ workspacePathLabel(path, roots) }}
+          <span v-if="changed.has(path)" class="snippet-state">{{ changed.get(path) }}</span>
+        </h3>
         <div
           v-for="row in matches"
           :key="row.match.line + ':' + row.match.column"
@@ -157,6 +155,7 @@ onMounted(() => surface.value.focus())
               '跳到第 ' + (row.match.line + 1) + ' 行第 ' + (row.match.column + 1) + ' 列'
             "
             :disabled="changed.has(path)"
+            :title="changed.has(path) ? '重新搜索可刷新匹配位置' : undefined"
             @click="leave(row.match)"
           >
             {{ row.match.line + 1 }}<ExternalLink :size="12" />
@@ -164,7 +163,7 @@ onMounted(() => surface.value.focus())
           <div class="snippet-content">
             <code
               ><span>{{ row.match.before }}</span
-              ><mark>{{ stage.get(row.id) ?? (row.match.matched || '插入点') }}</mark
+              ><mark>{{ stage.get(row.id) ?? row.appliedText ?? (row.match.matched || '插入点') }}</mark
               ><span>{{ row.match.after }}</span></code
             >
             <textarea
@@ -193,9 +192,7 @@ onMounted(() => surface.value.focus())
           >
             <Pencil :size="14" />
           </button>
-          <span v-else class="snippet-state">{{
-            changed.has(path) ? '文件已更新' : '只读片段'
-          }}</span>
+          <span v-else-if="!changed.has(path)" class="snippet-state">只读片段</span>
         </div>
       </section>
     </div>
@@ -325,8 +322,13 @@ onMounted(() => surface.value.focus())
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.snippet-file h3 .snippet-state {
+  margin-left: auto;
+  flex: none;
+}
 .snippet-state {
   align-self: center;
+  font-weight: 400;
   font-size: 11px;
   color: var(--muted);
 }

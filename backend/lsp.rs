@@ -88,7 +88,11 @@ fn send(input: &Input, value: Value) -> Result<()> {
 fn server_response(message: &Value, settings: &Value, folders: &Value) -> Value {
     let id = &message["id"];
     let result = match message["method"].as_str() {
-        Some("window/workDoneProgress/create") => Value::Null,
+        Some(
+            "window/workDoneProgress/create"
+            | "workspace/semanticTokens/refresh"
+            | "workspace/inlayHint/refresh",
+        ) => Value::Null,
         Some("workspace/workspaceFolders") => folders.clone(),
         Some("workspace/configuration") => {
             let entries = message["params"]["items"].as_array().into_iter().flatten();
@@ -132,6 +136,7 @@ impl Connection {
         mut on_notification: impl FnMut(&str, &Value) + Send + 'static,
         mut on_log: impl FnMut(&str) + Send + 'static,
     ) -> Result<Self> {
+        let refresh = settings.get("rust-analyzer").is_some();
         let root_uri = uri(root)?;
         let folders =
             json!([{"uri":root_uri,"name":root.file_name().unwrap_or_default().to_string_lossy()}]);
@@ -179,6 +184,13 @@ impl Connection {
                             if let Some(method) = message["method"].as_str() {
                                 // A server can query configuration even when the editor has no pending calls.
                                 if message.get("id").is_some() {
+                                    if matches!(
+                                        method,
+                                        "workspace/semanticTokens/refresh"
+                                            | "workspace/inlayHint/refresh"
+                                    ) {
+                                        on_notification(method, &message);
+                                    }
                                     match send(
                                         &input,
                                         server_response(&message, &settings, &folders),
@@ -221,7 +233,8 @@ impl Connection {
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-16"]},
                     "window": {"workDoneProgress": true, "implicitWorkDoneProgressCreate": true},
-                    "workspace": {"configuration":true,"workspaceFolders":true,"workspaceEdit": {"documentChanges": true}},
+                    "workspace": {"semanticTokens":{"refreshSupport":refresh},"inlayHint":{"refreshSupport":refresh},
+                        "configuration":true,"workspaceFolders":true,"workspaceEdit": {"documentChanges": true}},
                     "textDocument": {
                         "synchronization":{"didSave":true},
                         "rename": {"prepareSupport": true},

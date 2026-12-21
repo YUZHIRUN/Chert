@@ -210,7 +210,6 @@ defineExpose({ show, invalidate })
           <div>
             <h2 ref="heading" tabindex="-1">{{ report ? '替换结果' : '替换预览' }}</h2>
             <p v-if="report" role="status">{{ reportSummary }}</p>
-            <p v-else>勾选要应用的改动，可单独编辑每处替换文本。</p>
           </div>
           <button
             class="icon-button close-dialog"
@@ -241,8 +240,8 @@ defineExpose({ show, invalidate })
           role="status"
         >
           <span v-if="errorText">{{ errorText }}</span>
-          <span v-if="stale">请关闭并重新预览，以获取最新结果。</span>
-          <span v-else-if="wasLimited">仅预览当前已列出的匹配。可缩小搜索范围查看更多结果。</span>
+          <span v-if="stale">结果已变化，请关闭后重新预览。</span>
+          <span v-else-if="wasLimited">仅预览已列出的匹配，缩小范围可查看更多。</span>
         </div>
         <div class="preview-scroll" :aria-busy="applying">
           <template v-if="report">
@@ -470,6 +469,11 @@ defineExpose({ show, invalidate })
   gap: 13px;
   align-items: center;
   flex: none;
+}
+.preview-header p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
 }
 .dialog-icon {
   display: grid;

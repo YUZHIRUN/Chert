@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ChevronDown, ChevronRight, Copy, GitFork, List, RefreshCw } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
 import PaneDivider from './PaneDivider.vue'
-import { gitProblem } from './gitWorkspace.js'
+import { gitParentPath, gitProblem } from './gitWorkspace.js'
 import { operationFailure } from './noticeMessage.js'
 
 const props = defineProps({
@@ -322,7 +322,7 @@ onBeforeUnmount(() => { historyRequest++; detailRequest++ })
                 <FileGlyph :name="nameOf(entry.path)" :size="15" />
                 <span class="history-file-label">
                   <strong>{{ nameOf(entry.path) }}</strong>
-                  <small v-if="nameOf(entry.path) !== entry.path">{{ entry.path }}</small>
+                  <small v-if="entry.path.includes('/')">{{ gitParentPath(entry.path) }}</small>
                 </span>
                 <i class="git-mark" :data-kind="entry.kind">{{ entry.kind }}</i>
               </button>
@@ -366,10 +366,11 @@ onBeforeUnmount(() => { historyRequest++; detailRequest++ })
   border: 1px solid transparent;
   border-radius: 7px;
 }
+.history-row:enabled:hover { background: transparent; }
 .history-row:hover .history-entry, .history-file:hover { background: var(--hover); }
 .history-row[aria-expanded='true'] .history-entry {
   border-color: var(--fine);
-  background: var(--hover);
+  background: var(--selected);
   box-shadow: inset 2px 0 0 var(--primary);
 }
 .history-row-content { display: grid; gap: 3px; flex: 1; min-width: 0; }

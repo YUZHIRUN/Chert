@@ -49,6 +49,9 @@ export function languageOf(path?: string) {
 
 const assistance = ['定义跳转', '自动补全', '签名提示', '查找引用', '跨文件重命名', '实时诊断']
 export const supportCatalog = {
+  rust: { tool: 'rust-analyzer', name: 'rust-analyzer', version: '0.3.3154-standalone',
+    capabilities: [...assistance, '语义着色', '行内提示', '快速修复', '文档格式化'],
+    source: 'GitHub · rust-lang/rust-analyzer', size: '17.5 MiB' },
   web: { tool: 'typescript-language-server', name: 'TypeScript Language Server', version: '4.4.1',
     capabilities: [...assistance, '文档格式化'], source: 'npm · typescript-language-server + typescript 5.9.3', size: '4.7 MiB' },
   python: { tool: 'pyright', name: 'Pyright', version: '1.1.414', capabilities: assistance, source: 'npm · pyright', size: '4.1 MiB' },
@@ -58,7 +61,7 @@ export const supportCatalog = {
   markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
 } as const
 export type SupportGroup = keyof typeof supportCatalog
-export type Provider = 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
+export type Provider = 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
 
 type LanguageService = {
   provider: Provider
@@ -72,6 +75,10 @@ const navigation = [
   'definition', 'references', 'hover', 'completion', 'signatureHelp', 'prepareRename', 'renameSymbol',
 ]
 const services: Record<string, LanguageService> = {
+  rust: {
+    provider: 'rust-analyzer', formatter: 'lsp',
+    methods: [...navigation, 'implementation', 'semanticTokens', 'inlayHints', 'codeActions', 'workspaceSymbols'],
+  },
   web: {
     provider: 'typescript-language-server', formatter: 'lsp', methods: navigation,
   },
@@ -90,6 +97,11 @@ const services: Record<string, LanguageService> = {
       'codeActions', 'workspaceSymbols', 'indexCompilation', 'indexProgress', 'stopIndexing',
     ],
   },
+}
+
+export function rustGeneration(generation = 0, cargoCheck = false) {
+  // A new check policy restarts the server. Reject diagnostics from the previous session.
+  return generation * 2 + Number(cargoCheck)
 }
 
 export function serviceForGroup(group: string) {

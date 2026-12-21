@@ -86,18 +86,10 @@ const layoutSwitches = [
   { id: 'status-bar', label: '显示底部状态栏', model: showStatusBar },
 ]
 const cppSwitches = [
-  {
-    id: 'cpp-highlighting',
-    label: '语法着色',
-    model: cppHighlighting,
-    hint: '使用 Tree-sitter 识别语法，连接 clangd 后按工程信息补充语义着色。关闭后以单色显示代码。',
-  },
-  { id: 'type-hints', label: '行内类型提示', model: typeHints,
-    hint: '显示自动推导出的类型，例如 C++ 的 auto 变量。' },
-  { id: 'parameter-hints', label: '行内参数名', model: parameterHints,
-    hint: '在函数调用处显示参数名。提示不写入源文件。' },
-  { id: 'cpp-format-on-save', label: '保存时格式化', model: cppFormatOnSave,
-    hint: '使用当前文件的缩进和工程 .clang-format 中的其他样式。' },
+  { id: 'cpp-highlighting', label: '语法着色', model: cppHighlighting },
+  { id: 'type-hints', label: '行内类型提示', model: typeHints },
+  { id: 'parameter-hints', label: '行内参数名', model: parameterHints },
+  { id: 'cpp-format-on-save', label: '保存时格式化', model: cppFormatOnSave },
 ]
 const editorSwitches = [
   { id: 'line-numbers', label: '显示行号', model: lineNumbers },
@@ -113,7 +105,7 @@ const editorSwitches = [
     id: 'vim-mode',
     label: 'Vim 模式',
     model: vimMode,
-    hint: '按 i 开始输入，按 Esc 返回普通模式。',
+    get hint() { return vimMode.value ? 'i 输入 · Esc 返回普通模式' : undefined },
   },
 ]
 function setColumn(event) {
@@ -126,15 +118,15 @@ const dialog = ref(null)
 const heading = ref(null)
 const opened = ref(false)
 const sections = [
-  ['appearance', '外观', Palette, '主题、字体与图标'],
-  ['editor', '编辑器', TextCursorInput, '文字与排版'],
-  ['languages', '语言工具', Wrench, '语法包与工具链'],
-  ['layout', '工作台布局', PanelsTopLeft, '标题栏与侧栏'],
+  ['appearance', '外观', Palette],
+  ['editor', '编辑器', TextCursorInput],
+  ['languages', '语言工具', Wrench],
+  ['layout', '工作台布局', PanelsTopLeft],
 ]
 const modes = [
-  ['system', '跟随系统', Monitor, '随系统外观切换'],
-  ['light', '浅色', Sun, '始终使用浅色界面'],
-  ['dark', '深色', Moon, '始终使用深色界面'],
+  ['system', '跟随系统', Monitor],
+  ['light', '浅色', Sun],
+  ['dark', '深色', Moon],
 ]
 let opener
 const pathParts = path => path.split(/(?<=[\\/])/)
@@ -199,7 +191,6 @@ defineExpose({ showModal, opened })
       ref="dialog"
       class="preferences"
       aria-labelledby="prefs-title"
-      aria-describedby="prefs-hint"
       @close="restoreFocus"
       @cancel.prevent="close"
       @keydown.tab="containFocus"
@@ -207,7 +198,6 @@ defineExpose({ showModal, opened })
       <div class="prefs-frame">
         <header class="prefs-head">
           <h2 id="prefs-title" tabindex="-1" ref="heading">工作台设置</h2>
-          <p id="prefs-hint">更改即时生效，并保存在本机。</p>
         </header>
         <div class="prefs-layout">
           <div
@@ -218,7 +208,7 @@ defineExpose({ showModal, opened })
             @keydown="navigate"
           >
             <button
-              v-for="[key, label, icon, hint] in sections"
+              v-for="[key, label, icon] in sections"
               :id="'tab-' + key"
               :key="key"
               role="tab"
@@ -228,9 +218,7 @@ defineExpose({ showModal, opened })
               :aria-controls="'prefs-' + key"
               @click="panel = key"
             >
-              <component :is="icon" :size="18" /><span
-                >{{ label }}<small>{{ hint }}</small></span
-              >
+              <component :is="icon" :size="17" /><span>{{ label }}</span>
             </button>
           </div>
           <section
@@ -245,14 +233,13 @@ defineExpose({ showModal, opened })
               <h4>界面主题</h4>
               <div class="theme-options" role="group" aria-label="界面主题">
                 <button
-                  v-for="[mode, label, icon, hint] in modes"
+                  v-for="[mode, label, icon] in modes"
                   :key="mode"
                   :aria-label="label"
                   :aria-pressed="mode === appearance"
                   @click="appearance = mode"
                 >
-                  <component :is="icon" :size="21" /><strong>{{ label }}</strong
-                  ><small>{{ hint }}</small>
+                  <component :is="icon" :size="20" /><strong>{{ label }}</strong>
                 </button>
               </div>
             </div>
@@ -336,10 +323,9 @@ defineExpose({ showModal, opened })
           <section v-show="panel === 'languages'" id="prefs-languages" class="prefs-page"
             role="tabpanel" aria-labelledby="tab-languages">
             <LanguageManager v-if="opened && panel === 'languages'" :initial="selectedGroup"
-              :active-language="activeLanguage" :diagnostics="diagnostics">
+              :active-language="activeLanguage" :diagnostics="diagnostics" :projects="compileProjects">
             <h3>编译数据库</h3>
-            <p class="compile-help">用工程的编译参数查找头文件、跳转定义和识别代码类型。</p>
-            <p v-if="!compileProjects.length" class="compile-help">打开工程后可查看它的编译配置。</p>
+            <p v-if="!compileProjects.length" class="compile-help">尚未打开工程</p>
             <div
               v-for="project in compileProjects"
               :key="project.root"
@@ -404,7 +390,7 @@ defineExpose({ showModal, opened })
                   </p>
                   <p v-if="project.iar?.generating" role="status">正在生成 IAR 编译数据库…</p>
                   <p v-else-if="project.iar?.targets.length && !project.iar.selected && !project.selected">
-                    选择一个构建配置后，Chert 会按工程记住并自动索引。
+                    等待选择构建配置
                   </p>
                   <template v-else-if="project.iar?.database && !project.selected">
                     <div class="compile-index-summary" role="status">
@@ -429,10 +415,10 @@ defineExpose({ showModal, opened })
                   <p v-else-if="project.compilation?.status === 'unknown'" role="status">
                     clangd 正在运行，暂未确认数据库路径。
                   </p>
-                  <p v-else-if="!project.error && !project.iar?.error">打开工程中的 C/C++ 文件后可查看分析状态。</p>
+                  <p v-else-if="!project.error && !project.iar?.error">打开 C/C++ 文件后开始分析</p>
 
                   <p v-if="project.compilation?.inferredFrom">
-                    当前文件的编译参数由 clangd 根据其他文件推断。
+                    编译参数由 clangd 从其他文件推断。
                   </p>
                   <details v-if="project.analyzedFile || (project.iar?.database && !project.selected)" class="compile-details">
                     <summary>分析详情</summary>
@@ -469,7 +455,7 @@ defineExpose({ showModal, opened })
               <h3 class="cpp-tools-title">编辑与显示</h3>
               <div class="prefs-group cpp-options">
                 <PreferenceSwitch v-for="setting in cppSwitches" :key="setting.id"
-                  :id="setting.id" v-model="setting.model.value" :label="setting.label" :hint="setting.hint" />
+                  :id="setting.id" v-model="setting.model.value" :label="setting.label" />
               </div>
             </LanguageManager>
           </section>

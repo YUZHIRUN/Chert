@@ -487,7 +487,7 @@ onBeforeUnmount(() => {
   >
     <template v-for="entry in visible" :key="entry.path">
       <button
-        class="tree-row"
+        class="tree-row list-row"
         :class="{
           'tree-root': entry.root,
           selected: active && pathKey(active) === pathKey(entry.path),

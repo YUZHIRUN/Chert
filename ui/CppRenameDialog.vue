@@ -76,7 +76,7 @@ function editName() {
             <input ref="field" v-model="name" required :disabled="busy" spellcheck="false" autocomplete="off" />
           </label>
           <template v-else>
-            <p class="rename-summary">{{ preview.files.length }} 个文件，{{ preview.count }} 处修改。应用后可在编辑器中审阅并保存。</p>
+            <p class="rename-summary">{{ preview.files.length }} 个文件，{{ preview.count }} 处修改 · 应用后需保存</p>
             <div class="rename-files">
               <details v-for="(file, index) in preview.files" :key="file.path" :open="index === 0 || undefined">
                 <summary><FileCode :size="14" /><span :title="file.label">{{ file.label }}</span><span>{{ file.changes.length }}</span></summary>

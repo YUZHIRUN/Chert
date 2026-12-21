@@ -1,12 +1,13 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, Diff, Ellipsis, File, FolderOpen, GitBranchPlus, Minus, PanelsTopLeft, Plus, RefreshCw, TriangleAlert, Undo2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, Diff, Ellipsis, File, FolderOpen, GitBranchPlus, GitFork, Unlink, Minus, PanelsTopLeft, Plus, RefreshCw, TriangleAlert, Undo2 } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
 import GitHistory from './GitHistory.vue'
 import GitWorktrees from './GitWorktrees.vue'
 import PaneDivider from './PaneDivider.vue'
 import NoticeMessage from './NoticeMessage.vue'
-import { gitMark, gitProblem } from './gitWorkspace.js'
+import { within } from './workspacePaths.js'
+import { gitMark, gitParentPath, gitProblem } from './gitWorkspace.js'
 
 const props = defineProps({
   roots: { type: Array, required: true },
@@ -19,7 +20,7 @@ const props = defineProps({
   run: { type: Function, required: true },
   request: { type: Function, required: true },
 })
-const emit = defineEmits(['select-root', 'diff', 'open-file', 'reveal-file', 'open-worktree', 'notification'])
+const emit = defineEmits(['open-project', 'select-root', 'choose-parent', 'diff', 'open-file', 'reveal-file', 'open-worktree', 'notification'])
 const historyExpanded = ref(false)
 const historyOpened = ref(false)
 const workspace = ref(null)
@@ -132,6 +133,7 @@ const actionDisabled = computed(() => {
 })
 const nameOf = (path) => path?.split(/[\\/]/).filter(Boolean).at(-1) ?? ''
 const repository = computed(() => props.result?.repository)
+const parentEnabled = computed(() => repository.value && within(props.directory, repository.value.root))
 const historyVersion = computed(() => {
   const status = repository.value?.status
   return JSON.stringify([status?.head, status?.branch, status?.upstream, status?.ahead, status?.behind])
@@ -331,7 +333,7 @@ async function submitAction() {
 }
 
 watch([actionText, selectedStash], () => { actionAttempted.value = false })
-watch(() => props.directory, () => {
+watch([() => props.directory, () => repository.value?.root], () => {
   selectedGroup.value = ''
   selectedPaths.value = []
   selectionAnchor = ''
@@ -376,25 +378,41 @@ watch(() => props.directory, () => {
         </div>
       </div>
     </div>
-    <p v-if="!roots.length" class="git-note">打开包含 Git 仓库的工程后即可查看变更。</p>
+    <button v-if="!roots.length" type="button" class="outline within" @click="emit('open-project')">打开 Git 工程…</button>
     <details v-if="roots.length > 1" class="git-repository-choice">
-      <summary aria-label="选择 Git 工程">{{ nameOf(directory) }}<ChevronDown :size="13" /></summary>
+      <summary aria-label="选择 Git 工程" :title="repository?.root || directory">{{ nameOf(directory) }}<ChevronDown :size="13" /></summary>
       <div class="git-repository-list">
         <button v-for="root in roots" :key="root" :title="root" @click="emit('select-root', root); $event.currentTarget.closest('details').open = false">{{ nameOf(root) }}</button>
       </div>
     </details>
-    <p v-if="result?.error && !repository" class="git-note">无法读取 Git 状态，请查看通知。</p>
+    <div v-if="result?.parentRoot" class="git-parent-offer">
+      <strong><GitFork :size="15" />在父目录发现 Git 仓库</strong>
+      <span :title="result.parentRoot">{{ result.parentRoot }}</span>
+      <button type="button" class="primary" :disabled="!!busy"
+        :title="'显示 ' + nameOf(result.parentRoot) + ' 的全部变更'"
+        @click="emit('choose-parent', directory, result.parentRoot, true)">使用此仓库</button>
+    </div>
+    <p v-else-if="result?.error && !repository" class="git-note">无法读取 Git 状态，请查看通知。</p>
     <p v-else-if="directory && !result" class="git-note" role="status">正在读取仓库…</p>
     <p v-else-if="result && !repository" class="git-note">当前工程不在 Git 仓库内。</p>
     <template v-if="repository">
+      <div v-if="roots.length === 1 || parentEnabled" class="git-repository-name" :title="repository.root">
+        <GitFork :size="15" aria-hidden="true" />
+        <strong>{{ nameOf(repository.root) || repository.root }}</strong>
+        <template v-if="parentEnabled">
+          <small>父仓库</small>
+          <button class="git-icon" type="button" title="停用父仓库" aria-label="停用父仓库" :disabled="!!busy"
+            @click="emit('choose-parent', directory, repository.root, false)"><Unlink :size="14" /></button>
+        </template>
+      </div>
       <section v-if="conflicted" class="git-conflicts" aria-label="冲突文件">
         <h3><TriangleAlert :size="15" />冲突文件 <small>{{ conflictEntries.length }}</small></h3>
         <div class="git-conflict-files">
-          <button v-for="entry in conflictEntries" :key="entry.path" type="button" class="git-file"
+          <button v-for="entry in conflictEntries" :key="entry.path" type="button" class="git-file list-row"
             :aria-label="'处理冲突 ' + entry.path" :title="entry.path"
             @click="emit('diff', { directory, entry, staged: false })">
             <FileGlyph :name="nameOf(entry.path)" :size="15" />
-            <span><strong>{{ nameOf(entry.path) }}</strong><small>{{ entry.path }}</small></span>
+            <span><strong>{{ nameOf(entry.path) }}</strong><small v-if="entry.path.includes('/')">{{ gitParentPath(entry.path) }}</small></span>
             <i class="git-mark" data-kind="U" title="合并冲突">U</i>
           </button>
         </div>
@@ -424,7 +442,7 @@ watch(() => props.directory, () => {
               <div v-show="expanded[group.id]" :id="'git-' + group.id + '-files'" class="git-files">
                 <p v-if="!group.entries.length" class="git-note">暂无变更</p>
                 <div v-for="entry in group.entries" :key="entry.path" class="git-row">
-                  <button type="button" class="git-file" :title="entry.path"
+                  <button type="button" class="git-file list-row" :title="entry.path"
                     :aria-label="'查看' + group.label + '差异 ' + entry.path"
                     :aria-pressed="selectedGroup === group.id && selectedPaths.includes(entry.path)"
                     @click="pickEntry($event, group, entry)"
@@ -432,7 +450,7 @@ watch(() => props.directory, () => {
                     @keydown.shift.f10.prevent="showFileMenu($event, group, entry)"
                     @keydown.context-menu.prevent="showFileMenu($event, group, entry)">
                     <FileGlyph :name="nameOf(entry.path)" :size="15" />
-                    <span><strong>{{ nameOf(entry.path) }}</strong><small v-if="entry.path.includes('/')">{{ entry.path.slice(0, entry.path.lastIndexOf('/')) }}</small></span>
+                    <span><strong>{{ nameOf(entry.path) }}</strong><small v-if="entry.path.includes('/')">{{ gitParentPath(entry.path) }}</small></span>
                     <i class="git-mark" :title="labels[group.staged ? entry.index : gitMark(entry)]"
                       :data-kind="group.staged ? entry.index : gitMark(entry)">{{ group.staged ? entry.index : gitMark(entry) }}</i>
                   </button>
@@ -564,7 +582,6 @@ watch(() => props.directory, () => {
   background: var(--popup-bg); box-shadow: var(--popup-shadow);
 }
 .git-menu-selection { margin: 3px 7px; padding: 3px 0; color: var(--muted); font-size: 11px; }
-.git-file[aria-pressed='true'] { background: var(--hover); color: var(--accent-text); }
 .git-action-paths { margin: 0; max-height: 8rem; overflow: auto; padding: 7px 10px; list-style: none;
   border: 1px solid var(--fine); border-radius: 6px; background: var(--panel); color: var(--text); overflow-wrap: anywhere; }
 .git-more-menu hr { margin: 4px 3px; border: 0; border-top: 1px solid var(--fine); }
@@ -583,6 +600,22 @@ watch(() => props.directory, () => {
 }
 .git-content-compact { flex: none; }
 .git-history-group { border-top: 1px solid var(--fine); }
+.git-parent-offer {
+  display: grid; justify-items: start; gap: 8px; margin: 12px; padding: 12px;
+  border: 1px solid var(--fine); border-radius: 9px; background: var(--surface);
+}
+.git-parent-offer strong, .git-repository-name {
+  display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--title); font-size: 13px;
+}
+.git-parent-offer svg, .git-repository-name > svg { flex: none; color: var(--accent-text); }
+.git-parent-offer span { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.git-parent-offer button { border-radius: 6px; padding: 5px 10px; font-size: 12px; }
+.git-repository-name {
+  flex: none; min-height: 36px; padding: 3px 10px 3px 13px; border-bottom: 1px solid var(--fine);
+}
+.git-repository-name strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.git-repository-name small { flex: none; font-size: 11px; color: var(--muted); }
+.git-repository-name button { flex: none; margin-left: auto; }
 .git-repository-choice { margin: 8px 10px 0; }
 .git-repository-choice summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 1px solid var(--input); border-radius: 7px; background: var(--surface); cursor: pointer; }
 .git-repository-choice summary::-webkit-details-marker { display: none; }
@@ -604,13 +637,13 @@ watch(() => props.directory, () => {
 .git-group h3 small { margin-left: auto; font-weight: 400; font-variant-numeric: tabular-nums; font-size: 11px; }
 .git-files { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px 7px; }
 .git-row { display: flex; align-items: center; gap: 3px; min-width: 0; content-visibility: auto; contain-intrinsic-block-size: 29px; }
-.git-file { flex: 1; min-width: 0; min-height: 29px; padding: 3px 4px; text-align: left; display: flex; align-items: center; gap: 6px; border-radius: 5px; }
+.git-file { flex: 1; min-width: 0; min-height: 29px; padding: 2px 4px; text-align: left; display: flex; align-items: center; gap: 6px; border-radius: 5px; }
 .git-file > span { flex: 1; min-width: 0; }
 .git-file strong, .git-file small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .git-file strong { font-weight: 550; font-size: 12px; }
 .git-file small { color: var(--muted); font-size: 10px; }
 .git-icon { width: 26px; height: 26px; display: grid; place-items: center; flex: none; border-radius: 6px; color: var(--muted); }
-.git-icon:enabled:hover, .git-file:hover, .git-repository-list button:hover { color: var(--accent-text); background: var(--hover); }
+.git-icon:enabled:hover, .git-repository-list button:hover { color: var(--accent-text); background: var(--hover); }
 .git-action-dialog { width: min(500px, calc(100vw - 48px)); padding: 0; border: 1px solid var(--popup-border); border-radius: 14px; background: var(--popup-bg); color: var(--text); box-shadow: var(--popup-shadow); }
 .git-action-dialog::backdrop { background: #0f172a34; }
 .git-action-dialog form { display: grid; gap: 9px; padding: 22px; }

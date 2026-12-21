@@ -1,8 +1,13 @@
-import { shallowRef } from 'vue'
+import { shallowRef, reactive } from 'vue'
 import { styleTags, tags } from '@lezer/highlight'
 import { languageGroup, modeCatalog, supportCatalog } from '../desktop/languages.ts'
 
 export const languageState = shallowRef({ disabled: [], packages: {} })
+export const rustHints = reactive({
+  types: localStorage.getItem('chert.rustHints.types') !== 'false',
+  parameters: localStorage.getItem('chert.rustHints.parameters') !== 'false',
+})
+export const rustChecks = reactive(new Set())
 export function enabled(group) {
   return !languageState.value.disabled.includes(group)
 }

@@ -464,6 +464,7 @@ defineExpose({ showOutline, showReferences, showDefinitions, dismissLocations })
           </div>
           <button
             :id="listId + '-' + (page * perPage + index)"
+            class="list-row"
             role="option"
             tabindex="-1"
             :class="{ 'reference-row': mode === 'references' }"
@@ -676,10 +677,6 @@ button.crumb-file svg:last-child {
   padding: 0 7px 0 calc(7px + 10px * var(--depth));
   text-align: left;
   border-radius: 5px;
-}
-.navigation-results button[aria-selected='true'] {
-  background: var(--selected);
-  color: var(--accent-text);
 }
 .navigation-results button svg {
   flex: none;

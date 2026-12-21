@@ -1,6 +1,10 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { pathKey } from './workspacePaths.js'
+import { pathKey, within } from './workspacePaths.js'
 import { errorText, operationFailure } from './noticeMessage.js'
+
+export function gitParentPath(path) {
+  return path.slice(0, Math.max(0, path.lastIndexOf('/')))
+}
 
 export function gitMark(entry) {
   if (entry.conflict) return 'U'
@@ -73,6 +77,11 @@ const success = {
 
 export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange, notify) {
   const repositories = shallowRef(new Map())
+  const parentKey = folder => 'chert.git.parent.' + pathKey(folder)
+  const parents = new Map()
+  const candidates = computed(() => new Map([...repositories.value]
+    .filter(([, value]) => value.parentRoot)
+    .map(([folder, value]) => [folder, value.parentRoot])))
   const selected = ref('')
   const directory = computed(() => {
     if (roots.value.includes(selected.value)) return selected.value
@@ -98,19 +107,26 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
         const batch = [...queued]
         queued.clear()
         const updates = await Promise.all(batch.map(async (folder) => {
+          const parentRoot = parents.get(folder)
           try {
-            return [folder, { repository: await request(folder, 'status') }]
+            const result = await request(folder, 'status', { parentRoot })
+            const value = result?.parentRoot ? { parentRoot: result.parentRoot } : { repository: result }
+            return [folder, value, parentRoot]
           } catch (cause) {
-            return [folder, { repository: repositories.value.get(folder)?.repository, error: gitError(cause) }]
+            return [folder, { error: gitError(cause) }, parentRoot]
           }
         }))
         if (disposed) return
         const next = new Map(repositories.value)
         let changed = false
-        for (const [folder, value] of updates) {
-          if (!roots.value.includes(folder)) continue
+        for (const [folder, value, requestedParent] of updates) {
+          if (!roots.value.includes(folder) || requestedParent !== parents.get(folder)) continue
           const previous = next.get(folder)
-          if (previous && previous.error === value.error &&
+          if (requestedParent && !value.error && (!value.repository || pathKey(value.repository.root) !== pathKey(requestedParent))) {
+            parents.delete(folder)
+            localStorage.removeItem(parentKey(folder))
+          }
+          if (previous && previous.error === value.error && previous.parentRoot === value.parentRoot &&
             previous.repository?.root === value.repository?.root &&
             previous.repository?.status.signature === value.repository?.status.signature) continue
           if (value.error && previous?.error !== value.error)
@@ -122,6 +138,24 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
       }
     })().finally(() => { pending = null })
     return pending
+  }
+
+  function chooseParent(folder, parentRoot, use) {
+    if (!roots.value.includes(folder) || busy.value) return
+    const current = repositories.value.get(folder)
+    if (use) {
+      if (current?.parentRoot !== parentRoot || !within(folder, parentRoot)) return
+      localStorage.setItem(parentKey(folder), parentRoot)
+      parents.set(folder, parentRoot)
+    } else {
+      if (current?.repository?.root !== parentRoot || !within(folder, parentRoot)) return
+      localStorage.removeItem(parentKey(folder))
+      parents.delete(folder)
+    }
+    const next = new Map(repositories.value)
+    next.delete(folder)
+    repositories.value = next
+    return refresh([folder])
   }
 
   function schedule(paths) {
@@ -142,7 +176,7 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
   }
 
   async function run(action, options = {}, inline = false, folder = directory.value) {
-    if (!roots.value.includes(folder) || busy.value) return false
+    if (!roots.value.includes(folder) || !repositoryFor(folder) || busy.value) return false
     busy.value = action
     error.value = null
     feedback.value = ''
@@ -150,7 +184,8 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
       await request(folder, action, options)
       if (['switch', 'pull', 'stashTracked', 'stashAll', 'applyStash', 'discard', 'resolveConflict'].includes(action) ||
         (action === 'createBranch' && options.checkout)) onWorktreeChange()
-      await refresh([folder])
+      const root = repositoryFor(folder)?.root
+      await refresh(root ? roots.value.filter(project => repositoryFor(project)?.root === root) : [folder])
       if (directory.value === folder) feedback.value = success[action]
       return true
     } catch (cause) {
@@ -166,9 +201,24 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
   }
 
   watch(roots, (current, previous) => {
+    if (selected.value && !current.includes(selected.value)) selected.value = ''
+    for (const folder of previous) {
+      if (current.includes(folder)) continue
+      parents.delete(folder)
+      scheduled.delete(folder)
+      queued.delete(folder)
+    }
     if (previous.some((folder) => !current.includes(folder)))
       repositories.value = new Map([...repositories.value].filter(([folder]) => current.includes(folder)))
-    void refresh(current.filter((folder) => !previous.includes(folder)))
+    const added = current.filter((folder) => !previous.includes(folder))
+    for (const folder of added) {
+      const parent = localStorage.getItem(parentKey(folder))
+      if (parent && within(folder, parent)) parents.set(folder, parent)
+    }
+    void refresh(added)
+  })
+  watch(preferredRoot, folder => {
+    if (folder && roots.value.includes(folder)) selected.value = ''
   })
   watch(directory, () => {
     error.value = null
@@ -199,5 +249,5 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
   })
   const repositoryFor = (folder) => repositories.value.get(folder)?.repository
   const entriesFor = (folder) => repositoryFor(folder)?.status.entries ?? []
-  return { selected, directory, result, repository, repositoryFor, marks, ignored, entriesFor, busy, feedback, error, refresh, schedule, run }
+  return { selected, directory, result, repository, repositoryFor, candidates, chooseParent, marks, ignored, entriesFor, busy, feedback, error, refresh, schedule, run }
 }

@@ -1,16 +1,17 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ArrowUpCircle, Check, Download, FolderOpen, Trash2 } from '@lucide/vue'
+import { ArrowUpCircle, ChevronDown, Download, FolderOpen, Trash2 } from '@lucide/vue'
 import { supportCatalog } from '../desktop/languages.ts'
-import { languageState } from './languagePackages.js'
+import { languageState, rustChecks, rustHints } from './languagePackages.js'
 
-const props = defineProps({ group: String, locked: Boolean })
+const props = defineProps({ group: String, locked: Boolean, projects: Array })
 const emit = defineEmits(['pending'])
 const pack = computed(() => supportCatalog[props.group])
 const installed = computed(() => languageState.value.support?.[props.group])
 const shared = computed(() => Object.entries(languageState.value.support ?? {}).some(
   ([group, item]) => group !== props.group && installed.value?.folder === item.folder,
 ))
+const expanded = ref(false)
 const details = ref()
 const error = ref('')
 const confirming = ref(false)
@@ -18,23 +19,29 @@ const progress = ref('')
 const failure = reason => String(reason.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const source = { online: '在线安装', offline: '离线安装', local: '本机已有' }
 const descriptions = {
-  web: 'JavaScript 和 TypeScript 共用一套服务。打开对应文件时启动，不自动下载类型声明。',
-  python: '按所选解释器分析导入和类型。格式化可单独安装下方的 Ruff。',
-  pythonFormat: '按 Ctrl+Alt+L 时运行，不需要启动 Pyright。使用当前缩进，不读取工程配置。',
+  rust: '按工程共享服务。默认离线分析，不预热索引，不运行构建脚本和过程宏。',
+  web: 'JavaScript 和 TypeScript 共用服务，不自动下载类型声明。',
+  python: '使用所选解释器分析导入和类型。',
+  pythonFormat: '使用当前文件的缩进，独立于 Pyright 和工程配置。',
   toml: '打开 TOML 文件时启动服务。停用后仍可单独使用语法着色。',
 }
 const archive = computed(() => {
   if (props.group === 'web') return '同时选择 npm 官方的 typescript-language-server 4.4.1 和 typescript 5.9.3 两个 .tgz 包。'
+  if (props.group === 'rust') return '选择 Windows x64 官方 .zip 原包（2026-12-14 或 2026-12-07）。'
   const kind = { taplo: 'Windows x64 官方 .gz', ruff: 'PyPI 官方 win_amd64.whl' }[pack.value.tool] ?? 'npm 官方 .tgz'
-  return '支持 ' + kind + ' 包，版本 ' + details.value?.versions.join('、') + '。'
+  return kind + ' · ' + (details.value?.versions ?? [pack.value.version]).join('、')
 })
-const formatKey = props.group === 'web' ? 'web' : props.group === 'pythonFormat' ? 'python' : null
+function toggleHints(key) {
+  rustHints[key] = !rustHints[key]
+  localStorage.setItem('chert.rustHints.' + key, String(rustHints[key]))
+}
+const formatKey = ['web', 'rust'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
 const formatOnSave = ref(formatKey && localStorage.getItem('chert.formatOnSave.' + formatKey) === 'true')
 function toggleFormatting() {
   formatOnSave.value = !formatOnSave.value
   localStorage.setItem('chert.formatOnSave.' + formatKey, String(formatOnSave.value))
 }
-const updating = computed(() => installed.value && installed.value.version !== pack.value.version)
+const updating = computed(() => installed.value && !(props.group === 'rust' && installed.value.source === 'local') && installed.value.version !== pack.value.version)
 const button = computed(() => {
   if (details.value?.error) return '重新安装'
   if (updating.value) return '更新至 ' + pack.value.version
@@ -47,6 +54,7 @@ watch(languageState, async (_value, _before, cleanup) => {
   confirming.value = false
   details.value = undefined
   try {
+    error.value = ''
     const info = await window.chert.inspectSupport(props.group)
     if (current) details.value = info
   } catch (reason) {
@@ -75,30 +83,39 @@ async function change(action) {
   <section class="prefs-group support-box" :aria-label="pack.name + ' 语言工具'" :aria-busy="!!progress">
     <div class="support-header">
       <h4>{{ pack.name }}</h4>
-      <span class="support-version">v{{ installed?.version ?? details?.reuse?.version ?? pack.version }}</span>
+      <span v-if="installed" class="support-version">v{{ details?.localVersion ?? installed.version }}</span>
+      <span v-else class="support-version">{{ ['prettier', 'ruff'].includes(pack.tool) ? '格式化' : '语言服务' }}</span>
       <label v-if="installed && !details?.error">
         {{ installed.enabled ? '已启用' : '已停用' }}
         <button class="switch" type="button" role="switch" :aria-label="pack.name + ' 服务'"
           :aria-checked="installed.enabled" :disabled="locked" @click="change(installed.enabled ? 'disable' : 'enable')"><i /></button>
       </label>
-      <span v-else class="support-state">{{ details?.error ? '需修复' : '可选工具' }}</span>
+      <span v-if="details?.error" class="support-state">需修复</span>
+      <span v-else-if="!installed && details?.available" class="support-state">
+        {{ details.reuse ? '无需下载' : pack.size }}
+      </span>
     </div>
-    <div class="support-features">
-      <span v-for="feature in pack.capabilities" :key="feature"><Check :size="13" />{{ feature }}</span>
-    </div>
-    <p v-if="pack.tool === 'prettier'">JSON 和 Markdown 可共用一份工具。按 Ctrl+Alt+L 时运行，完成后释放。</p>
-    <p v-else>{{ descriptions[group] }}</p>
     <label v-if="formatKey && installed?.enabled && !details?.error" class="format-preference">
       保存时格式化
       <button class="switch" type="button" role="switch" :aria-label="pack.name + ' 保存时格式化'"
         :aria-checked="formatOnSave" :disabled="locked" @click="toggleFormatting"><i /></button>
     </label>
-    <div class="support-origin">
-      <span>{{ pack.source }} · {{ group === 'web' ? 'Apache-2.0' : 'MIT' }}</span>
-      <span v-if="installed" :title="details?.path">{{ source[installed.source] }}{{ shared ? ' · 共享中' : '' }}</span>
-      <span v-else-if="details?.reuse">{{ details.reuse.source === 'local' ? '已检测到本机工具' : '已缓存' }} · 无需下载</span>
-      <span v-else>下载约 {{ pack.size }}</span>
-    </div>
+    <template v-if="group === 'rust' && installed?.enabled && !details?.error">
+      <label v-for="(title, key) in { types: '行内类型提示', parameters: '行内参数名' }" :key="key" class="format-preference">
+        {{ title }}
+        <button class="switch" type="button" role="switch" :aria-label="'Rust ' + title" :aria-checked="rustHints[key]"
+          @click="toggleHints(key)"><i /></button>
+      </label>
+      <template v-if="projects?.length">
+        <label v-for="project in projects" :key="project.root" class="format-preference">
+          <span :title="project.root">保存时运行 cargo check · {{ project.name }}</span>
+          <button class="switch" type="button" role="switch" :aria-label="'cargo check · ' + project.name"
+            aria-describedby="rust-check-notice" :aria-checked="rustChecks.has(project.root)"
+            @click="rustChecks.has(project.root) ? rustChecks.delete(project.root) : rustChecks.add(project.root)"><i /></button>
+        </label>
+        <p id="rust-check-notice">仅本次会话。可能执行构建脚本，请只对可信工程开启。</p>
+      </template>
+    </template>
     <p v-if="details && !details.available" role="status">当前平台暂无适用版本。</p>
     <div v-else-if="confirming" class="compile-actions">
       <span>{{ installed.source === 'local' ? '仅解除关联，保留本机工具。' : shared ? '其他语言仍可使用此工具。' : '卸载后将移除这份工具文件。' }}</span>
@@ -110,37 +127,48 @@ async function change(action) {
         :disabled="locked || !details" @click="change('install')">
         <ArrowUpCircle v-if="updating" :size="14" /><Download v-else :size="14" />{{ button }}
       </button>
-      <button class="compile-action" type="button" :disabled="locked" @click="change('offline')">
-        <FolderOpen :size="14" />{{ group.startsWith('python') ? '离线安装 ' + pack.name + '…' : '离线安装…' }}
+      <button class="compile-action" type="button" :disabled="locked" :title="archive"
+        :aria-label="group.startsWith('python') ? '离线安装 ' + pack.name + '…' : undefined" @click="change('offline')">
+        <FolderOpen :size="14" />离线安装…
       </button>
       <button v-if="installed" class="compile-action" type="button" :disabled="locked" @click="confirming = true">
         <Trash2 :size="14" />{{ installed.source === 'local' ? '解除关联' : '卸载' }}
       </button>
+      <button type="button" class="tool-details-toggle" :aria-label="pack.name + ' 详情'" :aria-expanded="expanded"
+        :aria-controls="'support-details-' + group" @click="expanded = !expanded">详情<ChevronDown :size="14" /></button>
     </div>
     <p v-if="progress" role="status">{{ progress }}</p>
     <p v-else-if="error || details?.error" role="alert" class="compile-error">{{ error || details.error }}</p>
-    <p v-else-if="details?.available && !confirming" class="support-hint">
-      离线安装{{ archive }}
-    </p>
+    <div v-show="expanded && !confirming" :id="'support-details-' + group" class="tool-details">
+      <p class="support-features">
+        <strong>功能</strong><span v-for="(feature, index) in pack.capabilities" :key="feature">{{ feature }}{{ index + 1 < pack.capabilities.length ? '、' : '' }}</span>
+      </p>
+      <p v-if="pack.tool === 'prettier'">JSON 和 Markdown 共用，按 Ctrl+Alt+L 运行后释放。</p>
+      <p v-else>{{ descriptions[group] }}</p>
+      <p v-if="installed"><strong>安装方式</strong><span :title="details?.path">{{ details?.localVersion ? '本机已有' : source[installed.source] }}</span>{{ shared ? ' · 共享中' : '' }}</p>
+      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
+      <p v-if="details?.available"><strong>离线安装</strong>{{ archive }}</p>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .support-box { margin: 12px 0 0; min-width: 0; }
-.support-header, .support-origin, .support-features, .support-header label, .support-features span {
+.support-header, .support-header label {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
-.format-preference { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; font-size: 12px; }
-.support-header h4 { margin: 0; color: var(--title); font-size: 14px; }
+.support-header h4 { margin: 0; color: var(--title); font-size: 14px; overflow-wrap: anywhere; }
 .support-header label, .support-state { margin-left: auto; color: var(--muted); font-size: 12px; }
-.support-version, .support-hint { font-size: 11px; }
-.support-version { color: var(--muted); }
-.support-features { gap: 16px; color: var(--accent-text); margin-top: 12px; font-size: 12px; }
-.support-features span { gap: 5px; }
-.support-box p, .support-origin { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 8px 0 0; }
-.support-origin span { overflow-wrap: anywhere; }
-.support-origin { justify-content: space-between; gap: 4px 12px; margin: 14px 0 12px; padding-top: 12px; border-top: 1px solid var(--fine); }
-.support-box .compile-actions { flex-wrap: wrap; gap: 6px; justify-content: flex-start; font-size: 12px; }
-.support-box .support-hint { margin-top: 12px; font-size: 11px; }
+.support-version { color: var(--muted); font-size: 12px; }
+.support-features { text-wrap: balance; }
+.support-features span { display: inline-block; white-space: nowrap; }
+.format-preference {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px;
+}
+.format-preference span { overflow-wrap: anywhere; }
+.format-preference .switch { flex: none; }
+.support-box > p { font-size: 12px; color: var(--muted); line-height: 1.6; margin: 8px 0 0; overflow-wrap: anywhere; }
+.support-box .compile-actions { margin-top: 12px; font-size: 12px; }
+.format-preference ~ .compile-actions { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--fine); }
 .support-box .remove, .support-box p.compile-error { color: var(--diagnostic-error); }
 </style>

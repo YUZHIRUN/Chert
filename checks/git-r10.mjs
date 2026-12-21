@@ -57,7 +57,9 @@ async function checkMerge() {
     path: header, expected: versions.signature, text: 'incoming', dirtyPaths: [join(root, header)],
   }).error, /未保存/)
   await button('源代码管理').click()
-  await button('处理冲突 ' + header, conflictList()).click()
+  const conflictFile = button('处理冲突 ' + header, conflictList())
+  assert.equal(await conflictFile.locator('small').innerText(), header.slice(0, header.lastIndexOf('/')))
+  await conflictFile.click()
   const current = editor().getByRole('region', { name: '当前版本', exact: true })
   const incomingSide = editor().getByRole('region', { name: '合入版本', exact: true })
   await current.getByText('CANIF_TX_QUEUE_DEPTH = 32', { exact: true }).waitFor()
@@ -124,7 +126,7 @@ async function checkMerge() {
   await button('采用当前版本', current).click()
   assert.match(await readFile(join(root, header), 'utf8'), /<{9} HEAD/)
   await button('保存并标记已解决', editor()).click()
-  await editor().getByText('已标记为已解决', { exact: true }).waitFor()
+  await editor().getByText('已解决', { exact: true }).waitFor()
   assert.equal(await readFile(join(root, header), 'utf8'), configuration(48, 'CANIF_DEADLINE'))
   assert.equal(git('ls-files', '-u', '--', header), '')
   assert.equal(git('show', ':' + header), configuration(48, 'CANIF_DEADLINE').trimEnd())
@@ -158,7 +160,7 @@ async function checkMerge() {
   assert.equal(git('rev-parse', ':' + binary), incomingBinary)
   assert.equal(git('ls-files', '-u', '--', header, guide, binary), '')
   await page.getByRole('button', { name: 'CanIf_发送配置.toml（冲突）', exact: true }).click()
-  await editor().getByText('已标记为已解决', { exact: true }).waitFor()
+  await editor().getByText('已解决', { exact: true }).waitFor()
   await page.getByRole('region', { name: '工作台通知提示', exact: true }).waitFor({ state: 'hidden' })
   await snapshot('conflict_resolved')
   console.log('真实 diff3 文本合并、逐块处理和撤销、保存暂存、修改/删除、二进制及冲突保护通过。')
@@ -262,7 +264,7 @@ async function checkComplexConflicts() {
     const expected = git('show', ':3:' + file)
     await button('采用合入版本', incoming).click()
     await save().click()
-    await editor().getByText('已标记为已解决', { exact: true }).waitFor()
+    await editor().getByText('已解决', { exact: true }).waitFor()
     assert.equal(git('show', ':' + file), expected)
   }
 
@@ -300,7 +302,7 @@ async function checkComplexConflicts() {
   const expected = git('show', ':2:' + cWide)
   await button('采用当前版本', side('当前版本')).click()
   await save().click()
-  await editor().getByText('已标记为已解决', { exact: true }).waitFor()
+  await editor().getByText('已解决', { exact: true }).waitFor()
   assert.equal(git('show', ':' + cWide), expected)
 
   const blocks = conflictBlocks(cDense)
@@ -327,7 +329,7 @@ async function checkComplexConflicts() {
     }
   }
   await save().click()
-  await editor().getByText('已标记为已解决', { exact: true }).waitFor()
+  await editor().getByText('已解决', { exact: true }).waitFor()
   const resolved = git('show', ':' + cDense)
   assert.match(resolved, /channel == 0u && depth >= 11u/)
   assert.match(resolved, /channel == 1u && depth >= 8u/)

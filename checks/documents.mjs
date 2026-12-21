@@ -305,8 +305,16 @@ try {
   await writeFile(gamma, '外部更改\n')
   await page.screenshot({ path: join(screenshots, 'r07-snippets.png'), animations: 'disabled' })
   await fragments.getByRole('button', { name: '应用 3 处编辑' }).click()
-  await fragments.getByText('已更新未保存内容。重新搜索可查看新位置。').waitFor()
-  await fragments.getByText('已写入磁盘。重新搜索可查看新位置。').waitFor()
+  await fragments.getByRole('status').filter({ hasText: '已更新 2 个文件' }).waitFor()
+  await fragments.locator('h3').filter({ hasText: '甲.txt' }).getByText('待保存').waitFor()
+  await fragments.locator('h3').filter({ hasText: '乙.txt' }).getByText('已写入磁盘').waitFor()
+  for (const [name, replacement] of [['甲.txt', '甲修改'], ['乙.txt', '乙修改'], ['丙.txt', '丙修改']]) {
+    const group = fragments.locator('.snippet-file').filter({ hasText: name })
+    assert.equal(await group.locator('mark').innerText(), replacement)
+  }
+  assert.equal(await fragments.locator('.snippet-report li').count(), 1)
+  assert.equal(await fragments.locator('.snippet-row .snippet-state').count(), 0)
+  await page.screenshot({ path: join(screenshots, 'r07-snippets-result.png'), animations: 'disabled' })
   assert.equal(await readFile(alpha, 'utf8'), 'alpha needle\n')
   assert.equal(await readFile(beta, 'utf8'), 'beta 乙修改\n')
   assert.equal(await readFile(gamma, 'utf8'), '外部更改\n')
@@ -647,7 +655,7 @@ try {
       minimap: getComputedStyle(element.querySelector('.editor-minimap')).backgroundColor,
     }
   })
-  assert.equal(contrast.syntaxColors, 19)
+  assert.equal(contrast.syntaxColors, 20)
   assert.equal(contrast.editor, contrast.minimap)
   assert.notEqual(contrast.editor, contrast.gutter)
   assert.ok(Number.isFinite(contrast.minimum) && contrast.minimum >= 4.5, String(contrast.minimum))

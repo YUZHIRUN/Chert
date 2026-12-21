@@ -55,6 +55,16 @@ export function manualSdk() {
   return selected.typescript
 }
 
+export function selectedRustTool(name: 'rust-analyzer' | 'cargo' | 'rustfmt') {
+  return selected[name]
+}
+
+export async function localAnalyzer() {
+  const tool = await inspect('rust-analyzer')
+  if (tool.version) return { path: tool.path, version: tool.version }
+  if (selected['rust-analyzer']) throw Error(tool.error)
+}
+
 export async function runtime(name: 'node' | 'python') {
   const tool = await inspect(name)
   if (tool.error) {
@@ -224,7 +234,7 @@ async function version(name: Tool, path: string, exists = false) {
     env: { ...process.env, NODE_OPTIONS: '', RUSTUP_AUTO_INSTALL: '0' },
   }).catch(error => {
     if (name === 'rust-analyzer' && /unknown binary|not installed|not a component/i.test(error.stderr ?? ''))
-      throw Error('当前 Rust 工具链缺少 rust-analyzer 组件，可安装该组件或选择独立程序。')
+      throw Error('当前工具链未安装 rust-analyzer。')
     throw Error('无法运行 ' + name + '，请检查安装和执行权限。')
   })
   const match = (stdout.trim() || stderr.trim()).match(programs[name].version)

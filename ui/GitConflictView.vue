@@ -316,7 +316,7 @@ function submitChoice() {
       <GitMerge :size="18" aria-hidden="true" />
       <div class="conflict-file"><h2>合并冲突</h2><span :title="comparison.entry.path">{{ comparison.entry.path }}</span></div>
       <template v-if="versions">
-        <span v-if="!unresolved" class="conflict-complete" role="status"><Check :size="15" />已标记为已解决</span>
+        <span v-if="!unresolved" class="conflict-complete" role="status"><Check :size="15" />已解决</span>
         <button v-else-if="editable" type="button" class="primary" :disabled="!canSave" @click="emit('resolve', 'result')">
           <Check :size="15" />保存并标记已解决
         </button>

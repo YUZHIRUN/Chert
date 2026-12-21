@@ -100,7 +100,7 @@ watch(() => props.directory, close)
         <div class="git-branches-heading">切换分支</div>
         <p v-if="!options" role="status">正在读取分支…</p>
         <p v-else-if="!options.branches.length">暂无本地分支</p>
-        <button v-for="branch in options?.branches ?? []" :key="branch" type="button"
+        <button v-for="branch in options?.branches ?? []" :key="branch" type="button" class="list-row"
           :aria-current="branch === status.branch ? 'true' : undefined" :title="branch"
           :disabled="!!busy || branch === status.branch" @click="run('switch', { text: branch })">
           <GitBranch :size="13" aria-hidden="true" /><span>{{ branch }}</span>
@@ -128,7 +128,9 @@ watch(() => props.directory, close)
 .git-upstream span { white-space: nowrap; }
 .git-status-actions, .git-branches { display: grid; }
 .git-status-popup button { display: flex; align-items: center; gap: 8px; text-align: left; min-width: 0; padding: 6px 8px; border-radius: 5px; }
-.git-status-popup button:not(:disabled):hover, .git-branches button[aria-current] { background: var(--hover); color: var(--accent-text); }
+.git-status-popup button:not(:disabled):hover { background-color: var(--hover); color: var(--accent-text); }
+.git-branches button { padding-block: 5px; }
+.git-branches button[aria-current] { opacity: 1; }
 .git-branches { max-height: 36vh; overflow: auto; border-top: 1px solid var(--fine); margin-top: 4px; padding-top: 4px; }
 .git-branches-heading, .git-branches p { margin: 0; padding: 5px 8px; color: var(--muted); overflow-wrap: anywhere; }
 .git-remotes { display: flex; align-items: center; gap: 8px; padding: 4px 8px; color: var(--muted); }

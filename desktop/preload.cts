@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 const methods = [
   'git',
+  'gitFile',
   'openGitWorktree',
   'openTerminal',
   'writeTerminal',
@@ -138,6 +139,11 @@ contextBridge.exposeInMainWorld('chert', {
     const onBatch = (_event: Electron.IpcRendererEvent, batch: unknown) => listener(batch)
     ipcRenderer.on('chert:searchBatch', onBatch)
     return () => ipcRenderer.removeListener('chert:searchBatch', onBatch)
+  },
+  onLanguageRefresh(listener: (packet: unknown) => void) {
+    const receive = (_event: Electron.IpcRendererEvent, packet: unknown) => listener(packet)
+    ipcRenderer.on('chert:languageRefresh', receive)
+    return () => ipcRenderer.removeListener('chert:languageRefresh', receive)
   },
   onDiagnostics(listener: (packet: unknown) => void) {
     if (typeof listener !== 'function') throw new TypeError('需要语言诊断处理函数。')

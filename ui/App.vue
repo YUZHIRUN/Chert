@@ -1,6 +1,6 @@
 <script setup>
-import { enabled, languageState, serviceEnabled } from './languagePackages.js'
-import { languageOf, languageGroup, languages, modeCatalog, serviceFor, supportCatalog } from '../desktop/languages.ts'
+import { enabled, languageState, serviceEnabled, rustHints, rustChecks } from './languagePackages.js'
+import { languageOf, languageGroup, languages, toolchains, modeCatalog, serviceFor, supportCatalog, rustGeneration } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -254,6 +254,7 @@ const {
   selected: gitProject, directory: gitDirectory, result: gitResult, repository: gitRepository, repositoryFor: gitRepositoryFor,
   marks: gitMarks, ignored: gitIgnored, entriesFor: gitEntries, refresh: refreshGit, schedule: scheduleGit, run: executeGit,
   busy: gitBusy, error: gitFailure, feedback: gitFeedback,
+  candidates: gitParents, chooseParent: chooseGitParent,
 } = useGitWorkspace(roots, computed(() => active.value?.gitDiff?.directory || owningRoot(active.value?.path, roots.value)), requestGit, () => {
   treeRevision.value++
   for (const tab of tabs) syncFile(tab)
@@ -371,13 +372,23 @@ const iarCompilationOptions = computed((previous) => {
   )) return previous
   return entries
 })
+watch([roots, () => languageState.value.support?.rust?.enabled], ([projects, active]) => {
+  for (const project of rustChecks) {
+    if (!active || !projects.includes(project)) rustChecks.delete(project)
+  }
+})
 const compilationChange = computed(() => [
   compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
-  ...['toml', 'web', 'python'].map(group => languageState.value.support?.[group]?.generation),
+  ...rustChecks,
+  ...['toml', 'web', 'python', 'rust'].map(group => languageState.value.support?.[group]?.generation),
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
 function compilationOptions(path, provider = serviceFor(languageOf(path))) {
+  if (provider === 'rust-analyzer') {
+    const cargoCheck = rustChecks.has(owningRoot(path, roots.value))
+    return { generation: rustGeneration(languageState.value.support?.rust?.generation, cargoCheck), cargoCheck }
+  }
   if (provider !== 'clangd') return { generation: languageState.value.support?.[languageGroup(languageOf(path))]?.generation ?? 0 }
   const project = owningRoot(path, roots.value)
   const manual = project && compileDatabases.value[pathKey(project)]?.selected
@@ -462,7 +473,9 @@ function editorOptions(group, tab, comparing = false) {
     definitionEnabled: !comparing && canNavigate(tab),
     cppAssistEnabled: !comparing && canUseLanguageService(tab) && !!serviceFor(tab.language, 'completion'),
     lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
-    showMinimap: !comparing && showMinimap.value, cppHighlighting: cppHighlighting.value,
+    showMinimap: !comparing && showMinimap.value, cppHighlighting: tab.language === 'rust' ? enabled('rust') : cppHighlighting.value,
+    typeHints: !comparing && (tab.language === 'rust' ? rustHints.types : typeHints.value),
+    parameterHints: !comparing && (tab.language === 'rust' ? rustHints.parameters : parameterHints.value),
     semantic: languageAnalysis.value.get(tab.id), fontFamily: editorFont.value,
     diagnostic: !comparing && tab.path ? diagnostics.value.get(pathKey(tab.path)) : undefined,
     diagnosticFixes: !comparing && canApplyLanguageEdit(tab, 'codeActions') ? requestDiagnosticFixes : undefined,
@@ -610,7 +623,7 @@ const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
 function formatOnSave(tab) {
   const group = languageGroup(tab.language)
   if (group === 'cpp') return cppFormatOnSave.value
-  return (group === 'web' || group === 'python') && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
+  return ['web', 'python', 'rust'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
 }
 const cppFormatOnSave = ref(localStorage.getItem('chert.cppFormatOnSave') === 'true')
 const treeMutation = ref(false)
@@ -650,6 +663,41 @@ function removeNotification(id) {
   if (previewId.value === id) hideNotification()
 }
 
+const gitOffers = new Map()
+function useParentRepository(folder, parentRoot, use) {
+  if (gitBusy.value) return
+  const notice = gitOffers.get(folder)
+  if (notice?.id) removeNotification(notice.id)
+  gitOffers.set(folder, { parentRoot })
+  safe(() => chooseGitParent(folder, parentRoot, use))
+}
+watch([gitParents, roots, iarPrompt, sidebar, gitDirectory], ([candidates, folders, prompt, panel, current]) => {
+  for (const [folder, offer] of gitOffers) {
+    if (!folders.includes(folder) || (offer.id && !candidates.has(folder)) ||
+        (candidates.has(folder) && candidates.get(folder) !== offer.parentRoot)) {
+      if (offer.id) removeNotification(offer.id)
+      gitOffers.delete(folder)
+    } else if (offer.id === previewId.value && panel === 'git' && folder === current) {
+      hideNotification()
+    }
+  }
+  if (prompt) return
+  for (const [folder, parentRoot] of candidates) {
+    if (gitOffers.has(folder) || !folders.includes(folder)) continue
+    const offer = { parentRoot }
+    gitOffers.set(folder, offer)
+    if (panel === 'git' && folder === current) continue
+    offer.id = notify({
+      tone: 'info', title: '为 ' + fileName(folder) + ' 使用父目录 Git 仓库？',
+      description: parentRoot,
+      actions: [
+        { label: '使用整个仓库', run: () => useParentRepository(folder, parentRoot, true) },
+        { label: '暂不使用', run: () => removeNotification(offer.id) },
+      ],
+    })
+  }
+})
+
 const offeredLanguages = new Set()
 watch(() => activeDocument.value?.language, language => {
   if (!language || !Object.hasOwn(modeCatalog, language) || offeredLanguages.has(language)) return
@@ -668,7 +716,6 @@ watch(() => activeDocument.value?.language, language => {
   }
   const id = notify({
     offeredLanguage: language, tone: 'info', title: '为 ' + label + ' 开启语法着色？',
-    description: '安装可选语法包后生效。也可以稍后在「语言工具」中离线安装。',
     actions: [
       { label: '安装', run: install },
       { label: '稍后', run: dismiss },
@@ -1073,7 +1120,7 @@ function addFile(data, preview = false) {
   if (tab) activate(tab, focusedGroup.value, preview)
   return tab
 }
-async function openPath(path, preview = false) {
+async function openPath(path, preview = false, gitFolder) {
   if (!(await closeFragments())) return
   const turn = ++navGeneration
   const existing = tabs.find((t) => t.path && pathKey(t.path) === pathKey(path))
@@ -1081,15 +1128,19 @@ async function openPath(path, preview = false) {
     activate(existing, focusedGroup.value, preview)
     return existing
   }
-  const result = await api.open(path)
+  const result = gitFolder && !owningRoot(path, roots.value)
+    ? await api.gitFile(gitFolder, path)
+    : await api.open(path)
   if (turn === navGeneration) return addFile(result, preview)
 }
 async function openGitDiff({ directory, entry, staged, revision, shortId, base }, background = false) {
   if (!background && !(await closeFragments())) return
+  const repositoryRoot = gitRepositoryFor(directory)?.root
+  if (!repositoryRoot) return
   const conflict = !revision && !!entry.conflict
-  const key = JSON.stringify([directory, entry.path, staged, revision, base, conflict])
+  const key = JSON.stringify([directory, repositoryRoot, entry.path, staged, revision, base, conflict])
   let tab = tabs.find((document) => document.gitDiff?.key === key)
-  const comparison = { key, directory, entry, staged, revision, shortId, base, conflict, versions: tab?.gitDiff.versions }
+  const comparison = { key, directory, repositoryRoot, entry, staged, revision, shortId, base, conflict, versions: tab?.gitDiff.versions }
   if (!tab) {
     tab = shallowReactive({
       id: String(++nextTabId),
@@ -1119,8 +1170,8 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base }
     if (!sourceDocument && path && (conflict || !versions.left.exists || versions.left.text !== null)) {
       try {
         sourceDocument = tabs.find((candidate) => candidate.path && pathKey(candidate.path) === pathKey(path))
-        if (!sourceDocument && owningRoot(path, roots.value)) {
-          const data = await api.open(path)
+        if (!sourceDocument) {
+          const data = owningRoot(path, roots.value) ? await api.open(path) : await api.gitFile(directory, path)
           if (tabs.includes(tab) && tab.gitDiff === comparison) sourceDocument = documentFrom(data)
           else if (data?.path && !tabs.some((candidate) => candidate.path && pathKey(candidate.path) === pathKey(data.path))) {
             await api.closeFile(data.path)
@@ -1143,6 +1194,26 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base }
     }
   }
 }
+watch(() => tabs.filter(tab => {
+  const comparison = tab.gitDiff
+  if (!comparison || applyingRootRemoval.value || tab.sourceDocument?.saving) return false
+  const { directory, repositoryRoot } = comparison
+  const current = gitRepositoryFor(directory)
+  return !roots.value.includes(directory) || current === null || gitParents.value.has(directory) ||
+    (current && current.root !== repositoryRoot)
+}), stale => {
+  if (!stale.length) return
+  const selections = []
+  for (const group of editorGroups) {
+    for (const tab of stale) {
+      if (!group.ids.includes(tab.id)) continue
+      if (tab.sourceDocument?.dirty) layout.open(group, tab.sourceDocument, false)
+      selections.push([group, tab])
+    }
+  }
+  closeTabs(selections, { confirmDiscard: () => false }).catch(fail)
+})
+
 function openWorktree(path) {
   if (!path) return
   if (!roots.value.some((root) => pathKey(root) === pathKey(path))) roots.value = [...roots.value, path]
@@ -1182,7 +1253,8 @@ function canEditConflict(tab) {
 }
 
 function conflictIsUnresolved(comparison) {
-  return gitEntries(comparison.directory).some((entry) => entry.path === comparison.entry.path && entry.conflict)
+  return gitRepositoryFor(comparison.directory)?.root === comparison.repositoryRoot &&
+    gitEntries(comparison.directory).some((entry) => entry.path === comparison.entry.path && entry.conflict)
 }
 
 async function resolveConflict(tab, mode) {
@@ -1208,7 +1280,8 @@ async function resolveConflict(tab, mode) {
 }
 
 function canStageComparison(comparison) {
-  return !gitBusy.value && gitEntries(comparison.directory).some((entry) =>
+  return !gitBusy.value && gitRepositoryFor(comparison.directory)?.root === comparison.repositoryRoot &&
+    gitEntries(comparison.directory).some((entry) =>
     entry.path === comparison.entry.path && entry.worktree !== '.' && !entry.conflict)
 }
 
@@ -1863,7 +1936,8 @@ const hoverCppSymbol = (tab, position) => requestLanguageFeature('hover', tab, p
 const completeCpp = (tab, position, trigger, header) => requestLanguageFeature('completion', tab, position, trigger, header)
 function hintCpp(tab, doc, start, end) {
   if (!serviceFor(tab.language, 'inlayHints')) return null
-  return api.inlayHints(tab.path, { start, end, revision: diagnosticRevision(doc) }, compilationOptions(tab.path))
+  const lastColumn = end === doc.lines ? doc.line(end).length : undefined
+  return api.inlayHints(tab.path, { start, end, lastColumn, revision: diagnosticRevision(doc) }, compilationOptions(tab.path))
 }
 const signatureCpp = (tab, position) => requestLanguageFeature('signatureHelp', tab, position)
 async function implementation(position = pos.value, group = focusedGroup.value, tab = active.value) {
@@ -2739,6 +2813,7 @@ onBeforeUnmount(() => {
           <button
             v-for="theme in themes"
             :key="theme.value"
+            class="list-row"
             role="menuitemradio"
             :aria-checked="appearance === theme.value"
             @click="chooseTheme(theme.value)"
@@ -2837,12 +2912,14 @@ onBeforeUnmount(() => {
           :busy="gitBusy"
           :error="gitFailure"
           :history-target="gitHistoryTarget"
+          @open-project="safe(() => changeRoot())"
           @open-worktree="openWorktree"
           @notification="notify"
           @select-root="gitProject = $event"
+          @choose-parent="useParentRepository"
           @diff="(request) => safe(() => openGitDiff(request))"
-          @open-file="(path) => safe(() => openPath(path))"
-          @reveal-file="(path) => safe(() => fileOperation('treeReveal', path))"
+          @open-file="(path) => safe(() => openPath(path, false, gitDirectory))"
+          @reveal-file="(path) => safe(() => owningRoot(path, roots) ? fileOperation('treeReveal', path) : api.gitFile(gitDirectory, path, true))"
         />
         <ProjectSearch
           v-else
@@ -3067,8 +3144,6 @@ onBeforeUnmount(() => {
                   :complete-cpp="completeCpp"
                   :signature-cpp="signatureCpp"
                   :hint-cpp="hintCpp"
-                  :type-hints="typeHints"
-                  :parameter-hints="parameterHints"
                   @definition="(position, pending) => safe(() => definition(position, pending, group, byId(group.activeId)))"
                   @context="(event, view) => showCodeMenu(event, view, group, byId(group.activeId))"
                   @vim-save="(tab) => safe(() => save(false, tab))"
@@ -3100,10 +3175,7 @@ onBeforeUnmount(() => {
           <section class="welcome-content">
             <div class="welcome-title">
               <img class="mark" :src="flintMark" alt="" />
-              <div>
-                <h1>欢迎使用 Chert</h1>
-                <p>代码编辑器</p>
-              </div>
+              <h1>欢迎使用 Chert</h1>
             </div>
             <div class="welcome-grid">
               <section>
@@ -3152,6 +3224,7 @@ onBeforeUnmount(() => {
           :visible="terminalVisible"
           :directory="owningRoot(active?.path, roots) || root"
           :dark="dark"
+          @open-project="safe(() => changeRoot())"
           @hide="toggleTerminal"
         />
       </main>
@@ -3268,6 +3341,7 @@ onBeforeUnmount(() => {
         <button
           v-for="(id, index) in switchEntries"
           :key="id"
+          class="list-row"
           role="option"
           :aria-selected="index === switchIndex"
           @click="pickSwitch(id)"
@@ -3288,6 +3362,7 @@ onBeforeUnmount(() => {
     <CommandPicker
       ref="picker"
       :title="pickerMode === 'symbols' ? '工程符号搜索' : pickerMode === 'indentation' ? '文件缩进' : pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
+      :search-scope="pickerMode === 'symbols' ? toolchains[languageGroup(symbolLanguage)]?.label ?? languages[symbolLanguage].label : undefined"
       :load-entries="pickerMode === 'symbols' ? searchSymbols : undefined"
       :search-revision="pickerMode === 'symbols' ? symbolSearchRevision : undefined"
       :search-label="pickerMode === 'symbols' ? '搜索工程符号' : pickerMode === 'indentation' ? '搜索缩进方式' : pickerMode === 'snippets' ? '搜索代码片段' : '搜索命令'"
@@ -3439,13 +3514,9 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   text-align: start;
-  padding: 7px 9px;
+  padding: 6px 9px;
   gap: 9px;
   border-radius: 6px;
-}
-.tab-switcher button[aria-selected='true'] {
-  background: var(--selected);
-  color: var(--accent-text);
 }
 .tab-switcher button span,
 .tab-switcher button small {

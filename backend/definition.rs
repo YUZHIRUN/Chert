@@ -23,6 +23,10 @@ pub enum Server {
     Standard {
         id: String,
         executable: PathBuf,
+        #[serde(default)]
+        cargo: Option<PathBuf>,
+        #[serde(default)]
+        rustfmt: Option<PathBuf>,
         #[serde(default, rename = "electronNode")]
         electron_node: bool,
         #[serde(default)]
@@ -33,6 +37,28 @@ pub enum Server {
         #[serde(default)]
         settings: Value,
     },
+}
+
+fn rust_sysroot(root: &Path, cargo: Option<&Path>) -> Option<PathBuf> {
+    let compiler = cargo
+        .and_then(Path::parent)
+        .map(|directory| directory.join(format!("rustc{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("rustc"));
+    let mut probe = Command::new(compiler);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        probe.creation_flags(0x08000000);
+    }
+    let output = probe
+        .current_dir(root)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    let path = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim());
+    (output.status.success() && path.is_absolute()).then_some(path)
 }
 
 impl Server {
@@ -72,11 +98,17 @@ impl Server {
         Ok(())
     }
 
-    fn launch(&self, compilation: &CompilationOptions) -> Result<(Command, Value, Value)> {
+    fn launch(
+        &self,
+        root: &Path,
+        compilation: &CompilationOptions,
+    ) -> Result<(Command, Value, Value)> {
         match self {
             Self::Clangd => Ok((clangd::command(compilation)?, Value::Null, Value::Null)),
             Self::Standard {
                 executable,
+                cargo,
+                rustfmt,
                 electron_node,
                 arguments,
                 initialization_options,
@@ -89,6 +121,22 @@ impl Server {
                 }
                 command.env_remove("NODE_OPTIONS").env_remove("NODE_PATH");
                 command.args(arguments);
+                if self.id() == "rust-analyzer" {
+                    command
+                        .env("RUSTUP_AUTO_INSTALL", "0")
+                        .env("CARGO_NET_OFFLINE", "true");
+                    if let Some(path) = cargo {
+                        command.env("CARGO", path);
+                    }
+                    if let Some(path) = rustfmt {
+                        command.env("RUSTFMT", path);
+                    }
+                    let mut options = initialization_options.clone();
+                    // Auto-discovery can install rust-src via rustup. An explicit sysroot
+                    // lets the server use existing sources without changing the toolchain.
+                    options["cargo"]["sysroot"] = json!(rust_sysroot(root, cargo.as_deref()));
+                    return Ok((command, options.clone(), json!({"rust-analyzer":options})));
+                }
                 Ok((command, initialization_options.clone(), settings.clone()))
             }
         }
@@ -103,6 +151,8 @@ pub fn supports(path: &Path) -> bool {
 pub struct HintRange {
     start: usize,
     end: usize,
+    #[serde(rename = "lastColumn")]
+    last_column: Option<usize>,
     revision: u64,
 }
 
@@ -127,6 +177,61 @@ struct Diagnostic {
 }
 
 impl Diagnostic {
+    fn rust_error_key(&self) -> Option<(u64, u64, u64, u64, u16)> {
+        let code = self.code.as_deref()?.strip_prefix('E')?;
+        if self.severity != 1 || code.len() != 4 {
+            return None;
+        }
+        Some((
+            self.line,
+            self.column,
+            self.end_line,
+            self.end_column,
+            code.parse().ok()?,
+        ))
+    }
+
+    fn for_display(provider: &str, items: &[Value]) -> Vec<Self> {
+        if provider != "rust-analyzer" {
+            return items.iter().filter_map(Self::from_lsp).collect();
+        }
+        // Native analysis and rustc can report the same error in one publication.
+        // Keep the compiler report and keep both originals available for code actions.
+        let mut compiler_errors = BTreeSet::new();
+        let mut lints = BTreeSet::new();
+        let mut reports: Vec<_> = items
+            .iter()
+            .filter_map(|raw| {
+                let item = Self::from_lsp(raw)?;
+                let source = raw["source"].as_str();
+                if source == Some("rustc") {
+                    if let Some(key) = item.rust_error_key() {
+                        compiler_errors.insert(key);
+                    }
+                    if item.severity <= 2
+                        && let Some(code) = raw["code"].as_str()
+                    {
+                        lints.insert((item.line, item.column, code));
+                    }
+                }
+                Some((source, item))
+            })
+            .collect();
+        reports.retain(|(source, item)| match *source {
+            Some("rust-analyzer") => !item
+                .rust_error_key()
+                .is_some_and(|key| compiler_errors.contains(&key)),
+            // rustc also publishes fix suggestions as hints at the lint's location.
+            // The quick fix menu already shows these; don't count them twice.
+            Some("rustc") if item.severity == 4 => !item
+                .code
+                .as_deref()
+                .is_some_and(|code| lints.contains(&(item.line, item.column, code))),
+            _ => true,
+        });
+        reports.into_iter().map(|(_, item)| item).collect()
+    }
+
     fn from_lsp(value: &Value) -> Option<Self> {
         Some(Self {
             line: value.pointer("/range/start/line")?.as_u64()?,
@@ -213,7 +318,7 @@ impl Events {
         let Some(items) = params.get("diagnostics").and_then(Value::as_array) else {
             return false;
         };
-        document.items = Some(items.iter().filter_map(Diagnostic::from_lsp).collect());
+        document.items = Some(Diagnostic::for_display(provider, items));
         document.raw_items.clone_from(items);
         document.publish(provider, root, compilation);
         true
@@ -291,7 +396,13 @@ impl Service {
 
     pub fn release_idle(&mut self) {
         self.clients.retain(|_, client| {
-            (!client.documents.is_empty() || client.last_use.elapsed() < Duration::from_secs(300))
+            let idle_seconds = if client.server.id() == "rust-analyzer" {
+                15
+            } else {
+                300
+            };
+            (!client.documents.is_empty()
+                || client.last_use.elapsed() < Duration::from_secs(idle_seconds))
                 && client.connection.check().is_ok()
         });
     }
@@ -367,7 +478,7 @@ fn workspace_edits(edit: &Value) -> Result<Value> {
 
 impl Client {
     fn start(root: PathBuf, server: Server, compilation: CompilationOptions) -> Result<Self> {
-        let (command, options, settings) = server.launch(&compilation)?;
+        let (command, options, settings) = server.launch(&root, &compilation)?;
         let events: Observer = Arc::default();
         let clangd = server == Server::Clangd;
         let connection = Connection::start(
@@ -387,6 +498,14 @@ impl Client {
                             "textDocument/publishDiagnostics" => {
                                 if log.record_diagnostics(message, &provider, &root, &compilation) {
                                     signal.notify_all();
+                                }
+                            }
+                            "workspace/semanticTokens/refresh" | "workspace/inlayHint/refresh" => {
+                                if let Err(error) = write_message(&json!({
+                                    "event":"languageRefresh", "root":root, "provider":provider,
+                                    "compilation":compilation
+                                })) {
+                                    eprintln!("发送语言标记刷新请求：{error}");
                                 }
                             }
                             "$/progress"
@@ -558,12 +677,16 @@ impl Client {
         if revision != Some(range.revision) {
             return Ok(Value::Null);
         }
+        let (end_line, end_column) = match range.last_column {
+            Some(column) => (range.end - 1, column),
+            None => (range.end, 0),
+        };
         self.connection.call(
             "textDocument/inlayHint",
             json!({
                 "textDocument": {"uri":uri(&request.path)?},
                 "range":{"start":{"line":range.start,"character":0},
-                         "end":{"line":range.end,"character":0}}
+                         "end":{"line":end_line,"character":end_column}}
             }),
         )
     }
@@ -973,4 +1096,36 @@ fn document_location(location: &Value) -> Option<SymbolLocation> {
         column,
         end_column,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_diagnostics_keep_distinct_locations_codes_and_lints() {
+        let report = |source: &str, code: &str, line: usize, severity: usize| {
+            json!({
+                "source": source, "message": source, "code": code, "severity": severity,
+                "range": {"start": {"line":line, "character":1}, "end": {"line":line, "character":4}},
+            })
+        };
+        let items = [
+            report("rust-analyzer", "E0308", 4, 1),
+            report("rustc", "E0308", 4, 1),
+            report("rust-analyzer", "E0308", 5, 1),
+            report("rust-analyzer", "E0063", 4, 1),
+            report("rustc", "unused_mut", 4, 2),
+            report("rustc", "unused_variables", 4, 2),
+            report("rustc", "unused_variables", 4, 4),
+            report("rustc", "unused_variables", 8, 4),
+        ];
+        let displayed = Diagnostic::for_display("rust-analyzer", &items);
+        assert_eq!(displayed.len(), 6);
+        assert_eq!(
+            displayed.first().map(|item| item.message.as_str()),
+            Some("rustc")
+        );
+        assert_eq!(Diagnostic::for_display("clangd", &items).len(), items.len());
+    }
 }

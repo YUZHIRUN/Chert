@@ -244,7 +244,23 @@ async function checkDiffToolsAndFileSelection() {
   assert.equal(await readFile(join(root, tracked), 'utf8'), 'already staged\n')
   await button('取消暂存 ' + tracked).click()
   await button(working + tracked).click()
+  await button(working + second).hover()
+  const rowStyle = (file) => button(working + file).evaluate((row) => {
+    const style = getComputedStyle(row)
+    return {
+      height: row.offsetHeight,
+      fill: style.backgroundColor,
+      inset: style.backgroundClip === 'padding-box' &&
+        parseFloat(style.borderTopWidth) > 0 && parseFloat(style.borderBottomWidth) > 0,
+    }
+  })
+  const selected = await rowStyle(tracked)
+  const hovered = await rowStyle(second)
+  assert.notEqual(selected.fill, hovered.fill)
+  assert.ok(selected.inset && hovered.inset)
   await button(working + second).click({ modifiers: ['Shift'] })
+  assert.deepEqual(await rowStyle(second), { ...hovered, fill: selected.fill })
+  assert.equal(await section('工作区变更').locator('.git-file[aria-pressed="true"]').count(), 2)
   await openMenu(second)
   await menu.getByText('已选中 2 个文件', { exact: true }).waitFor()
   await menu.getByRole('menuitem', { name: '暂存所选变更', exact: true }).click()

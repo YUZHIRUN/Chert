@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
-import { Search, Download, FolderOpen, Trash2, X, Check, ArrowUpCircle } from '@lucide/vue'
+import { Search, Download, FolderOpen, Trash2, X, Check, ArrowUpCircle, ChevronDown } from '@lucide/vue'
 import { languages, languageGroup, toolchains, modeCatalog, latestModeVersion, supportCatalog, serviceForGroup } from '../desktop/languages.ts'
 import { languageState, enabled } from './languagePackages.js'
 import FileGlyph from './FileGlyph.vue'
@@ -9,7 +9,7 @@ import LanguageSupport from './LanguageSupport.vue'
 import LanguageTools from './LanguageTools.vue'
 import LanguageDiagnostics from './LanguageDiagnostics.vue'
 
-const props = defineProps({ initial: String, activeLanguage: String, diagnostics: Map })
+const props = defineProps({ initial: String, activeLanguage: String, diagnostics: Map, projects: Array })
 const entries = new Map()
 for (const [language, spec] of Object.entries(languages)) {
   if (language === 'text' || language === 'vue') continue
@@ -72,16 +72,7 @@ const groups = computed(() => {
   ].filter(group => group.items.length)
 })
 const toggleLabel = computed(() => choice.value === 'cpp' ? 'C/C++ 语言服务' : current.value.label + ' 语法着色')
-const information = computed(() => {
-  if (choice.value === 'cpp') return enabled('cpp')
-    ? '使用 clangd 提供补全、导航和诊断，使用 clang-format 格式化代码。'
-    : '语言服务已停用。保留基础着色、工程配置和工具路径。'
-  if (choice.value === 'python') return '解释器用于查找工程依赖，所有工程共用。可手动选择虚拟环境。语法着色不依赖解释器，补全和诊断需启用 Pyright。'
-  if (current.value.optional) return version.value
-    ? '按需加载语法着色，停用后保留已安装的文件。'
-    : supportCatalog[choice.value] ? '语法着色和语言服务可以分别安装和停用。' : '安装后支持语法着色。未安装时仍可打开和编辑文件。'
-  return '内置语法着色，打开这类文件时加载。'
-})
+const packageExpanded = ref(false)
 function reveal() {
   list.value?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
 }
@@ -109,6 +100,7 @@ async function change(action) {
   } finally { busy.value = '' }
 }
 watch(choice, () => {
+  packageExpanded.value = false
   confirming.value = false
   failure.value = ''
   pane.value.scrollTop = 0
@@ -160,7 +152,8 @@ watch(filter, query => {
     <div id="language-detail" ref="pane" class="language-detail">
       <header>
         <h3>{{ current.label }}</h3>
-        <span>{{ current.optional ? (version ? '语法包 v' + version : hasTools(choice) ? '已安装工具' : '可安装') : '内置' }}</span>
+        <span v-if="!current.optional" class="language-builtin">内置</span>
+        <span class="language-ext">{{ current.extensions.map(ext => '.' + ext).join('  ') }}</span>
         <label v-if="hasSyntax(current)" class="language-toggle">
           {{ choice === 'cpp' ? '语言服务' : '语法着色' }}
           <button type="button" role="switch" class="switch" :aria-label="toggleLabel"
@@ -168,14 +161,11 @@ watch(filter, query => {
             @click="change(enabled(choice) ? 'disable' : 'enable')"><i /></button>
         </label>
       </header>
-      <p class="language-ext">{{ current.extensions.map(ext => '.' + ext).join('   ') }}</p>
-      <p class="language-note">{{ information }}</p>
       <LanguageDiagnostics v-if="serviceForGroup(choice)" :key="choice" :group="choice"
         :active-language="activeLanguage" :diagnostics="diagnostics" />
       <LanguageTools v-if="choice === 'python'" group="python" />
       <div v-if="current.optional" class="prefs-group package-box">
-        <h4>CodeMirror 语法包</h4>
-        <p><template v-if="choice === 'python'">Lezer Python · </template>@codemirror/legacy-modes · {{ latestModeVersion }} · MIT</p>
+        <h4>语法包<span>{{ version ? 'v' + version : '486 KiB' }}</span></h4>
         <div class="compile-actions">
           <template v-if="confirming">
             <span>卸载 {{ current.label }} 语法包？</span>
@@ -188,24 +178,23 @@ watch(filter, query => {
               <ArrowUpCircle v-if="version" :size="14" /><Download v-else :size="14" />{{ version ? '更新' : '安装' }}
             </button>
             <span v-else class="package-current"><Check :size="14" />已是最新版本</span>
-            <button class="compile-action" :disabled="!!busy" @click="change('offline')"><FolderOpen :size="14" />离线安装…</button>
+            <button class="compile-action" :disabled="!!busy" title="选择官方 .tgz 语法包" @click="change('offline')"><FolderOpen :size="14" />离线安装…</button>
             <button v-if="version" class="compile-action" :disabled="!!busy" @click="confirming = true"><Trash2 :size="14" />卸载</button>
+            <button type="button" class="tool-details-toggle" aria-label="语法包详情" aria-controls="syntax-details"
+              :aria-expanded="packageExpanded" @click="packageExpanded = !packageExpanded">详情<ChevronDown :size="14" /></button>
           </template>
         </div>
-        <p>首次下载约 486 KiB，各语言共享。离线安装可选择官方 .tgz 文件。</p>
+        <div v-show="packageExpanded && !confirming" id="syntax-details" class="tool-details">
+          <p><strong>来源</strong><template v-if="choice === 'python'">Lezer Python · </template>@codemirror/legacy-modes · {{ latestModeVersion }} · MIT</p>
+          <p><strong>离线安装</strong>选择官方 .tgz 文件，各语言共用。</p>
+        </div>
       </div>
       <p v-if="busy === choice" role="status">正在处理…</p>
       <p v-if="failure" role="alert" class="compile-error">{{ failure }}</p>
-      <LanguageSupport v-for="id in toolsFor(choice)" :key="id" :group="id" :locked="!!busy"
+      <LanguageSupport v-for="id in toolsFor(choice)" :key="id" :group="id" :projects="projects" :locked="!!busy"
         @pending="pending => busy = pending ? 'support' : ''" />
       <slot v-if="choice === 'cpp'" />
-      <template v-if="toolchains[choice] && choice !== 'python'">
-        <h3 class="cpp-tools-title">工具链</h3>
-        <p v-if="choice === 'cpp'" class="compile-help">本机所有工程共用。更换 clangd 后会重新加载语言服务。</p>
-        <p v-else-if="choice === 'web'" class="compile-help">安装包包含 TypeScript 5.9.3，也可手动选择官方 5.8.3 或 5.9.3。自动检测不到 Node.js 18 及以上版本时使用内置运行时。</p>
-        <p v-else class="compile-help">本机工具检测仅确认安装状态，暂未接入语义补全和诊断。</p>
-        <LanguageTools :group="choice" />
-      </template>
+      <LanguageTools v-if="toolchains[choice] && choice !== 'python'" :group="choice" />
     </div>
   </div>
 </template>
@@ -254,18 +243,16 @@ watch(filter, query => {
 .language-list button:hover { background: var(--hover); }
 .language-list button[aria-pressed=true] { color: var(--accent-text); font-weight: 600; background: var(--selected); }
 .language-detail { flex: 1; overflow: auto; min-width: 0; padding: 20px clamp(14px, 2vw, 24px) 28px; }
-.language-detail header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.language-detail header { margin-bottom: 17px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .language-detail header h3 { margin: 0; font-size: 17px; color: var(--title); }
-.language-detail header > span { padding: 2px 7px; border-radius: 5px; background: var(--selected); font-size: 11px; color: var(--accent-text); }
+.language-builtin { padding: 2px 7px; border-radius: 5px; background: var(--selected); font-size: 11px; color: var(--accent-text); }
 .language-toggle, .package-current { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
 .language-toggle { margin-left: auto; }
 .package-current { color: var(--accent-text); padding-right: 5px; }
-.language-ext, .language-note, .package-box p { font-size: 12px; margin: 8px 0; line-height: 1.65; color: var(--muted); }
-.language-note { margin-bottom: 18px; }
-.language-ext { white-space: pre-wrap; color: var(--accent-text); }
-.package-box h4 { margin: 0; }
-.package-box .compile-actions { margin: 14px 0; }
-.package-box p:last-child { margin-bottom: 0; }
+.language-ext { white-space: pre-wrap; color: var(--muted); font-size: 12px; }
+.package-box h4 { display: flex; align-items: center; justify-content: space-between; margin: 0; color: var(--title); font-size: 14px; }
+.package-box h4 span { font-weight: 400; color: var(--muted); font-size: 12px; }
+.package-box .compile-actions { margin-top: 12px; }
 @media (max-width: 880px) {
   .language-detail { padding: 14px; }
   .language-list button { font-size: 12px; }

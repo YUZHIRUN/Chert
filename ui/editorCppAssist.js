@@ -119,7 +119,7 @@ const signatureState = StateField.define({
   provide: field => showTooltip.from(field),
 })
 
-export function cppAssist({ enabled, complete, signature, report, cpp }) {
+export function cppAssist({ enabled, complete, signature, report, cpp, rust }) {
   async function source(context) {
     if (!enabled() || context.state.readOnly) return null
     const { state, pos } = context
@@ -130,7 +130,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp }) {
     const headerPath = header?.[1] ?? header?.[2]
     const from = header ? pos - headerPath.split('/').at(-1).length : word?.from ?? pos
     const before = state.sliceDoc(Math.max(line.from, from - 2), from)
-    const member = before.endsWith('.') || (cpp() && (before.endsWith('->') || before.endsWith('::')))
+    const member = before.endsWith('.') || (cpp() && before.endsWith('->')) || ((cpp() || rust()) && before.endsWith('::'))
     if (!header && !context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
       return null
     const syntaxPosition = header ? line.from + prefix.indexOf('#') + 1 : pos

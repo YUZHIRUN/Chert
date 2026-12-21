@@ -45,6 +45,7 @@ enum Action {
 struct Request {
     action: Action,
     directory: PathBuf,
+    repository_root: Option<PathBuf>,
     #[serde(default)]
     path: String,
     #[serde(default)]
@@ -1117,6 +1118,23 @@ fn operation(request: Request) -> Result<Value, String> {
             Err("当前文件夹不在 Git 仓库内。".to_owned())
         };
     };
+    let actual = repository_key(&root);
+    let project = repository_key(&request.directory);
+    if actual != project && !project.starts_with(&format!("{actual}/")) {
+        return Err("Git 仓库不包含当前工程。".to_owned());
+    }
+    // Git may now find a different ancestor than the one the user reviewed.
+    let expected = request
+        .repository_root
+        .as_deref()
+        .unwrap_or(&request.directory);
+    if request.action == Action::Status {
+        if actual != project && actual != repository_key(expected) {
+            return Ok(json!({ "parentRoot": root }));
+        }
+    } else if actual != repository_key(expected) {
+        return Err("Git 仓库已变化或尚未启用，请刷新源代码管理。".to_owned());
+    }
     if request.action == Action::Options {
         return Ok(json!({ "branches": branches(&root)?, "remotes": remotes(&root)? }));
     }

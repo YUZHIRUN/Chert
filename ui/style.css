@@ -263,8 +263,17 @@ footer,
 }
 button:where(:not(.switch)):hover:not(:disabled),
 .opened {
-  background: var(--hover);
+  background-color: var(--hover);
   color: var(--primary-hover);
+}
+/* Keep the separator inside the hit target, including on fixed-height rows. */
+button.list-row {
+  border-block: 1px solid transparent;
+  background-clip: padding-box;
+}
+button.list-row:is([aria-pressed='true'], [aria-selected='true'], [aria-checked='true'], [aria-current='true']) {
+  background-color: var(--selected);
+  color: var(--accent-text);
 }
 .menu-list {
   position: absolute;
@@ -306,10 +315,6 @@ button:where(:not(.switch)):hover:not(:disabled),
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-.menu-list button[aria-checked='true'] {
-  background: var(--selected);
-  color: var(--accent-text);
 }
 .menu-check {
   color: var(--accent-text);
@@ -435,7 +440,7 @@ kbd,
 }
 .rail button[aria-pressed='true'],
 .tree-row.selected {
-  background: var(--selected);
+  background-color: var(--selected);
   box-shadow: inset 2px 0 var(--primary);
   color: var(--accent-text);
 }
@@ -1019,11 +1024,6 @@ h1 {
   margin: 0;
   color: var(--title);
 }
-.welcome-title p {
-  margin: 2px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-}
 .welcome-grid {
   background: var(--canvas);
   border: 1px solid var(--fine);
@@ -1220,9 +1220,6 @@ footer {
   text-align: left;
   padding: 0 10px;
 }
-.match-list button:hover {
-  background: var(--hover);
-}
 .match-line {
   width: 23px;
   flex: none;
@@ -1246,7 +1243,7 @@ footer {
 }
 
 .tree-row.tree-picked:not(.selected) {
-  background: var(--hover);
+  background-color: var(--selected);
 }
 .tree-row.tree-ignored:not(.selected, .tree-picked):where([aria-expanded], :not([data-diagnostic])) .tree-name {
   color: color-mix(in srgb, var(--muted) 78%, var(--panel));

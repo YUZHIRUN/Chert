@@ -79,6 +79,7 @@ try {
     await editor.focus()
   } else await page.getByRole('group', { name: '项目文件', exact: true }).waitFor()
   await press('Control+t')
+  await picker.getByText('C/C++', { exact: true }).waitFor()
   const symbol = actual ? 'CDD_DRV8705_Init' : 'CanTransport'
   await query.fill(symbol)
   const result = picker.getByRole('option').filter({ hasText: symbol }).filter({ hasText: actual ? /CDD_DRV8705\.[ch]\b/i : /can\.cpp/i }).first()

@@ -210,6 +210,7 @@ onBeforeUnmount(() => observer?.disconnect())
       <button
         v-for="tab in menuOpen ? tabs : []"
         :key="tab.id"
+        class="list-row"
         role="menuitemradio"
         :aria-checked="tab.id === group.activeId"
         :aria-description="group.preview === tab.id ? previewHint : undefined"
@@ -288,16 +289,12 @@ onBeforeUnmount(() => observer?.disconnect())
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 9px;
+  padding: 5px 9px;
   text-align: left;
   border-radius: 5px;
 }
-.tab-overflow-menu button:hover,
-.tab-overflow-menu button:focus-visible {
-  background: var(--hover);
-}
-.tab-overflow-menu button[aria-checked='true'] {
-  color: var(--accent-text);
+.tab-overflow-menu button:focus-visible:not([aria-checked='true']) {
+  background-color: var(--hover);
 }
 .tab-overflow-menu span {
   flex: 1;

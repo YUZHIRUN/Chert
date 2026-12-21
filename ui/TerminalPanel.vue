@@ -7,7 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 import PaneDivider from './PaneDivider.vue'
 
 const props = defineProps({ visible: Boolean, directory: String, dark: Boolean })
-const emit = defineEmits(['hide'])
+const emit = defineEmits(['hide', 'open-project'])
 const api = window.chert
 const dock = ref(null)
 const sessions = shallowReactive([])
@@ -282,7 +282,10 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <p v-if="error" class="terminal-error" role="alert">{{ error }}</p>
-      <div v-if="!sessions.length" class="terminal-empty">{{ directory ? '点击「新建终端」启动会话' : '打开工程后即可启动终端' }}</div>
+      <div v-if="!sessions.length" class="terminal-empty">
+        <button v-if="directory" type="button" class="outline" @click="createSession"><Plus :size="14" />启动终端</button>
+        <button v-else type="button" class="outline" @click="emit('open-project')">打开工程…</button>
+      </div>
       <section
         v-for="session in sessions"
         v-show="session.id === selected"
@@ -404,12 +407,19 @@ onBeforeUnmount(() => {
   background: var(--hover);
   color: var(--accent-text);
 }
-.terminal-empty, .terminal-error {
+.terminal-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+}
+.terminal-empty button {
+  display: flex;
+  align-items: center;
+}
+.terminal-error {
   margin: 0;
   padding: 9px 13px;
   color: var(--muted);
-}
-.terminal-error {
   background: var(--selected);
   max-height: 75px;
   overflow: auto;

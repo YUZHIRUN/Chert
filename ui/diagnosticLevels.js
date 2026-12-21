@@ -3,6 +3,10 @@ import { shallowRef } from 'vue'
 export const severityNames = ['hidden', 'error', 'warning', 'hint']
 export const severityLabels = ['隐藏', '错误', '警告', '提示']
 export const languageRules = {
+  rust: {
+    unused_variables: { label: '未使用的变量', level: 3, warningsOnly: true },
+    unused_mut: { label: '不需要的 mut', level: 3, warningsOnly: true },
+  },
   python: {
     reportAssignmentType: { label: '赋值类型不匹配', level: 2 },
     reportArgumentType: { label: '参数类型不匹配', level: 2 },
@@ -47,10 +51,16 @@ function validLevel(value) {
 }
 
 // Rule codes come from the server. Localized messages and file paths are never used as rule IDs.
+export function ruleDefault(language, severity, code) {
+  const rule = languageRules[language]?.[code]
+  // A crate may promote an unused lint to a hard error with #[deny].
+  return rule?.warningsOnly && severity !== 2 ? undefined : rule?.level
+}
+
 export function displayLevel(language, severity, code) {
   const rules = overridesFor(language)
   const base = Math.min(3, severity)
-  return (code != null ? validLevel(rules?.['code:' + code]) ?? languageRules[language]?.[code]?.level : undefined)
+  return (code != null ? validLevel(rules?.['code:' + code]) ?? ruleDefault(language, severity, code) : undefined)
     ?? validLevel(rules?.[severityNames[base]]) ?? base
 }
 
