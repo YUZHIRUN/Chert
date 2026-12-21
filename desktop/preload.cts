@@ -51,6 +51,7 @@ const methods = [
   'workspaceSymbols',
   'implementation',
   'completion',
+  'tailwindCompletion',
   'signatureHelp',
   'inlayHints',
   'changeLanguage',

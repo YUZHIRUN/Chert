@@ -106,10 +106,16 @@ async function launch(project = root, file = html, sample = '传感器读数') {
   app = await electron.launch({ executablePath, env, args: [entry, '--user-data-dir=' + profile, project, file] })
   await app.evaluate(() => {
     const threads = process.getBuiltinModule('node:worker_threads')
+    globalThis.tailwindThreads = { created: 0, running: 0 }
     globalThis.markupThreads = { created: 0, running: 0 }
     threads.Worker = class extends threads.Worker {
       constructor(file, options) {
         super(file, options)
+        if (String(file).endsWith('tailwindWorker.cjs')) {
+          globalThis.tailwindThreads.created++
+          globalThis.tailwindThreads.running++
+          this.once('exit', () => globalThis.tailwindThreads.running--)
+        }
         if (String(file).endsWith('webWorker.cjs')) {
           globalThis.markupThreads.created++
           globalThis.markupThreads.running++
@@ -251,6 +257,17 @@ async function realDocuments() {
   await waitText('color: #175db7;')
   await page.locator('.cm-chert-color').first().waitFor()
 }
+const typeAt = async (content, key) => {
+  const [left, right] = content.split('§')
+  await edit(left + right)
+  await press('Control+Home')
+  const lines = left.split('\n')
+  for (let row = 1; row < lines.length; row++) await press('ArrowDown')
+  await press('End')
+  for (let i = 0; i < right.split('\n')[0].length; i++) await press('ArrowLeft')
+  await page.keyboard.type(key)
+}
+
 async function singleFileComponents() {
   await tree('Dashboard.vue').dblclick()
   await waitText('const temperature')
@@ -275,16 +292,6 @@ async function singleFileComponents() {
   for (let column = 0; column < 12; column++) await press('ArrowLeft')
   await press('F12')
   await editor.locator('.cm-activeLine').filter({ hasText: 'const temperature' }).waitFor()
-  const typeAt = async (content, key) => {
-    const [left, right] = content.split('§')
-    await edit(left + right)
-    await press('Control+Home')
-    const lines = left.split('\n')
-    for (let row = 1; row < lines.length; row++) await press('ArrowDown')
-    await press('End')
-    for (let i = 0; i < right.split('\n')[0].length; i++) await press('ArrowLeft')
-    await page.keyboard.type(key)
-  }
   const replaceTag = fragment => component.replace('<SensorCard :value="temperature" />', fragment)
   await typeAt(replaceTag('§ />'), '<Sen')
   await option('SensorCard').waitFor()
@@ -561,6 +568,143 @@ async function micaProject(project) {
   assert.equal(await readFile(other, 'utf8'), layout)
   console.log('MicaStudio 实际组件、@/ 和 @glass-ui/ 跳转、脚本格式化、源文件未改动，跨文件成员', members.map(item => item.label))
 }
+const tailwindThreads = () => app.evaluate(() => globalThis.tailwindThreads)
+async function installTailwind() {
+  await settings('CSS')
+  const pack = page.getByRole('region', { name: 'Tailwind CSS 语言工具' })
+  if (process.argv.includes('--online')) {
+    await pack.getByRole('button', { name: '安装并启用' }).click()
+  } else {
+    await app.evaluate(({ dialog }, archive) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })
+    }, resolve('artifacts/r125tailwind/sources/tailwindcss-4.3.5.tgz'))
+    await pack.getByRole('button', { name: '离线安装 Tailwind CSS…' }).click()
+  }
+  await pack.getByRole('switch', { name: 'Tailwind CSS 服务' }).waitFor({ timeout: 60000 })
+  await shot('tailwind-settings')
+  await button('完成').click()
+  assert.equal((await tailwindThreads()).created, 0)
+}
+
+async function tailwindFixtures() {
+  const theme = join(root, 'tokens.css')
+  const config = join(root, 'tailwind.config.ts')
+  await writeFile(join(root, 'screen.vue'), '<template><main class="screen" /></template>')
+  await writeFile(join(root, 'view.tsx'), 'const view = <main className="screen"/>')
+  await writeFile(join(root, 'panel.jsx'), 'const panel = <main className="screen"/>')
+  await launch()
+  await installTailwind()
+  await typeAt('<div id="§"></div>', 'bg-red-')
+  await page.waitForTimeout(350)
+  assert.equal((await tailwindThreads()).created, 0)
+  const suggest = (token, path = html, css) => page.evaluate(({ path, token, css }) =>
+    window.chert.tailwindCompletion(path, token, css), { path, token, css })
+  assert.equal(await suggest('bg-red-'), null)
+  await writeFile(config, `throw new Error("do not execute config")
+export default { prefix: 'tw-', theme: { extend: { colors: { brand: { 500: '#115580' } } } },
+plugins: [require('missing-plugin')] } satisfies Config`)
+  await page.waitForTimeout(2650)
+  await typeAt('<main class="p-1 hover:§"></main>', 'tw-bg-bra')
+  await option('tw-bg-brand-500').click()
+  await waitText('p-1 hover:tw-bg-brand-500"')
+  await writeFile(join(root, 'main.css'), '@import "tailwindcss";\n@import "./tokens.css";')
+  await writeFile(theme, '@theme { --color-chert: #1256aa; } @utility chert-card { padding: 1rem; }')
+  await page.waitForTimeout(2650)
+  await typeAt('<div class="§"></div>', 'ho')
+  await option('hover:').click()
+  await waitText('class="hover:"')
+  await page.keyboard.type('bg-che')
+  await option('bg-chert').click()
+  await waitText('class="hover:bg-chert"')
+  await typeAt('<div class="§"></div>', 'chert-c')
+  await option('chert-card').click()
+  await waitText('class="chert-card"')
+  await writeFile(theme, '@theme { --color-chert: #cd4523; --color-other: #3366ff; }')
+  assert.equal((await suggest('bg-chert'))[0].detail, '#cd4523')
+  const pick = async (name, content, word) => {
+    await tree(name).dblclick()
+    await waitText(word)
+    await typeAt(content, 'bg-che')
+    await option('bg-chert').waitFor()
+    // CodeMirror ignores keyboard acceptance for 75 ms after a popup opens.
+    await page.waitForTimeout(110)
+    await press('Tab')
+    await waitText('bg-chert')
+    console.log(name, '类名补全与 Tab 接受通过')
+  }
+  await pick('screen.vue', '<template><div :class="[ok ? \'§\' : \'hidden\']"/></template>', 'screen')
+  await pick('view.tsx', 'const view = <main className="§"/>', 'const view')
+  await pick('panel.jsx', 'const panel = <main className={ok ? "§" : ""}/>', 'const panel')
+  await pick('panel.css', '.panel { @apply §; }', 'panel')
+  await typeAt('@import "tailwindcss";\n@theme { --color-local: #113388; }\n.x { @apply §; }', 'bg-loc')
+  await option('bg-local').click()
+  await waitText('@apply bg-local;')
+  await shot('tailwind-apply')
+  assert.equal((await tailwindThreads()).created, 1)
+  await page.evaluate(() => window.chert.changeSupport('tailwind', 'disable'))
+  for (let i = 0; (await tailwindThreads()).running; i++) {
+    assert.ok(i < 40)
+    await page.waitForTimeout(100)
+  }
+  assert.equal(await suggest('bg-chert'), null)
+  await page.evaluate(() => window.chert.changeSupport('tailwind', 'uninstall'))
+  assert.equal((await inspect('tailwind')).path, undefined)
+  console.log('普通工程无候选、v3 静态配置、v4 主题与导入、更新、停用和卸载通过')
+}
+
+async function nuxtDashboard(project) {
+  const path = join(project, 'app/pages/index.vue')
+  const cssPath = join(project, 'app/assets/css/main.css')
+  const original = await readFile(path, 'utf8')
+  const theme = await readFile(cssPath, 'utf8')
+  const color = theme.match(/--color-green-400:\s*([^;]+);/)[1]
+  await launch(project, path, 'flex-col flex-1 min-w-0')
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+  }, sources)
+  await page.evaluate(() => window.chert.changeSupport('vue', 'offline'))
+  await page.getByText('Vue 就绪', { exact: true }).waitFor()
+  await page.evaluate(() => window.chert.changeSupport('css', 'install'))
+  await installTailwind()
+  const diagnose = text => page.evaluate(async ({ path, text }) =>
+    (await window.chert.syncDocument(path, { [path]: text }, [path], {})).items, { path: cssPath, text })
+  assert.deepEqual(await diagnose(theme + '\n.badge { @apply bg-green-400; }'), [])
+  const negative = await diagnose(theme + '\n.badge { unknown-style: red; }\n@theem {}')
+  assert.ok(negative.some(item => item.code === 'unknownProperties'))
+  assert.ok(negative.some(item => item.code === 'unknownAtRules'))
+  assert.equal((await tailwindThreads()).created, 0)
+  console.log('Nuxt 原始 CSS 与 @apply 零误报，错误指令和属性仍有诊断')
+  const row = editor.locator('.cm-line').filter({ hasText: 'flex-col flex-1 min-w-0' }).first()
+  await row.click()
+  await press('End')
+  await press('ArrowLeft')
+  await press('ArrowLeft')
+  await page.keyboard.type(' sm:hover:bg-green-')
+  const choice = option('bg-green-400')
+  await choice.waitFor()
+  assert.ok((await choice.locator('..').innerText()).includes(color))
+  await choice.locator('..').locator('.chert-class-swatch').waitFor()
+  await shot('tailwind-nuxt')
+  await choice.click()
+  await waitText('min-w-0 sm:hover:bg-green-400"')
+  await shot('tailwind-applied')
+  console.log('Nuxt Dashboard，自定义主题与组合变体通过', color, await tailwindThreads())
+  if (process.argv.includes('--idle')) {
+    const start = Date.now()
+    while ((await tailwindThreads()).running) {
+      assert.ok(Date.now() - start < 40000)
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+    console.log('Tailwind 空闲释放', Date.now() - start, 'ms')
+    await press('Control+Space')
+    await option('bg-green-400').waitFor()
+    assert.equal((await tailwindThreads()).created, 2)
+    await press('Escape')
+  }
+  assert.equal(await readFile(path, 'utf8'), original)
+  assert.equal(await readFile(cssPath, 'utf8'), theme)
+}
+
 async function runSuite() {
   await launch()
   await install()
@@ -572,7 +716,10 @@ async function runSuite() {
 }
 try {
   const mica = process.argv.find(value => value.startsWith('--mica='))
-  if (mica) await micaProject(resolve(mica.slice(7)))
+  const nuxt = process.argv.find(value => value.startsWith('--nuxt='))
+  if (nuxt) await nuxtDashboard(resolve(nuxt.slice(7)))
+  else if (process.argv.includes('--tailwind')) await tailwindFixtures()
+  else if (mica) await micaProject(resolve(mica.slice(7)))
   else await runSuite()
   assert.deepEqual(errors, [])
 } catch (error) {

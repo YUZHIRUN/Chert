@@ -471,6 +471,7 @@ function editorOptions(group, tab, comparing = false) {
   return {
     group, tab, dark: dark.value, focused: focusedId.value === group.id,
     definitionEnabled: !comparing && canNavigate(tab),
+    tailwindEnabled: !comparing && serviceEnabled('tailwind') && /\.(?:html?|vue|css|[jt]sx)$/i.test(tab?.path ?? ''),
     cppAssistEnabled: !comparing && canUseLanguageService(tab) && !!serviceFor(tab.language, 'completion'),
     lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
     showMinimap: !comparing && showMinimap.value, cppHighlighting: tab.language === 'rust' ? enabled('rust') : cppHighlighting.value,

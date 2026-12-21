@@ -19,7 +19,7 @@ import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from '.
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
-import { loadSupport, changeSupport, inspectSupport, supportState, invalidateSupport, formatWithTool } from './languageSupport.cjs'
+import { loadSupport, tailwindCompletion, changeSupport, inspectSupport, supportState, invalidateSupport, formatWithTool } from './languageSupport.cjs'
 import { chooseTool, describeTools, formatterPath, loadLanguageTools } from './languageTools.cjs'
 import { isMarkup, languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
 import { formatCppDocument } from './formatting.cjs'
@@ -602,6 +602,14 @@ handle('create', async (state, text: string, name: string) => {
   }
   state.workspace.track(created.path)
   return created
+})
+handle('tailwindCompletion', (state, path: string, prefix: string, stylesheet?: string) => {
+  if (!state.workspace.opened.has(path) || !/\.(?:html?|vue|css|[jt]sx)$/i.test(path) ||
+      typeof prefix !== 'string' || prefix.length > 160 ||
+      (stylesheet !== undefined && (typeof stylesheet !== 'string' || stylesheet.length > 262144 || languageOf(path) !== 'css')))
+    return null
+  const root = state.workspace.roots.filter(folder => within(folder, path)).sort((a, b) => b.length - a.length)[0]
+  return root ? tailwindCompletion(root, path, prefix, stylesheet) : null
 })
 handle('inspectSupport', (_state, group: string) => inspectSupport(group))
 handle('changeSupport', (state, group: string, action: string) =>

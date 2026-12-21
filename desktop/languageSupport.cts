@@ -1,4 +1,4 @@
-import { installMarkup, markupDigest, stopMarkup } from './webTools.cjs'
+import { installMarkup, markupDigest, stopMarkup, tailwindChannel } from './webTools.cjs'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -24,6 +24,10 @@ type Binding = {
   generation: number
 }
 const releases: Record<Tool, Release[]> = {
+  tailwindcss: [{ version: supportCatalog.tailwind.version,
+    url: 'https://registry.npmjs.org/tailwindcss/-/tailwindcss-4.3.5.tgz',
+    archive: 'FcQk9BuffmEHJP2G0XmB2SplU1aLTI7j07Kunk+U74Ny+XiWOtzXz9aujFZ/avntw1e2cOv/3PkgzflQ7gX2vQ==',
+    files: '4f68db5e0085da5bbfbedd41eb0ca7c68b78c88f007a3c3eb87a8afd508d5a95' }],
   'vue-language-tools': [{ version: supportCatalog.vueTypes.version, url: '', archive: '',
     files: '05fee53b7e2d3d0d420b4d99cd33ac422c9d04ed6f2569614d40ccb38d228e0b' }],
   'web-markup': [{ version: supportCatalog.html.version, url: '', archive: '',
@@ -74,9 +78,12 @@ function supported(tool: Tool) {
 function location(binding: Binding) {
   return binding.source === 'local' ? binding.folder : join(directory(), binding.folder)
 }
-const managedName = /^(vue-language-tools|web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
+const managedName = /^(tailwindcss|vue-language-tools|web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
+function managedOnly(tool: Tool | 'typescript') {
+  return tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'tailwindcss'
+}
 function validBinding(binding: Binding, tool: Tool) {
-  if ((tool === 'web-markup' || tool === 'vue-language-tools') && binding?.source === 'local') return false
+  if (managedOnly(tool) && binding?.source === 'local') return false
   return binding && typeof binding.folder === 'string' && typeof binding.enabled === 'boolean' &&
     ((tool === 'rust-analyzer' && binding.source === 'local' && typeof binding.version === 'string') ||
       releases[tool].some(release => release.version === binding.version)) &&
@@ -85,7 +92,7 @@ function validBinding(binding: Binding, tool: Tool) {
       binding.folder.startsWith(tool + '-') && managedName.test(binding.folder))
 }
 async function digest(tool: Tool | 'typescript', folder: string) {
-  if (tool === 'web-markup' || tool === 'vue-language-tools') return markupDigest(folder)
+  if (managedOnly(tool)) return markupDigest(folder)
   const hash = createHash('sha256')
   if (tool === 'rust-analyzer') {
     const file = join(folder, 'rust-analyzer.exe')
@@ -159,7 +166,7 @@ export async function loadSupport() {
 }
 
 async function findLocal(tool: Tool) {
-  if (tool === 'web-markup' || tool === 'vue-language-tools') return
+  if (managedOnly(tool)) return
   if (tool === 'rust-analyzer') {
     const local = await localAnalyzer()
     if (local) return { folder: dirname(local.path), version: local.version, source: 'local' as const, enabled: true, generation: 0 }
@@ -292,6 +299,13 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
       if (tool === 'taplo') {
         await writeFile(join(target, 'taplo.exe'), payload)
         await writeFile(join(target, 'LICENSE'), taploLicense)
+      } else if (tool === 'tailwindcss') {
+        const folder = join(target, 'node_modules', tool)
+        await mkdir(join(folder, 'dist'), { recursive: true })
+        for (const [file, data] of npmMembers(payload)) {
+          if (/^(?:dist\/[\w-]+\.js|[\w-]+\.css|package\.json|LICENSE)$/.test(file))
+            await writeFile(join(folder, file), data, { flag: 'wx' })
+        }
       } else {
         await mkdir(join(target, 'plugins'))
         for (const [file, data] of prettierMembers(payload)) await writeFile(join(target, file), data)
@@ -306,7 +320,7 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
       const { stdout } = await promisify(execFile)(join(target, 'rust-analyzer.exe'), ['--version'],
         { cwd: target, windowsHide: true, timeout: 6000, maxBuffer: 65536 })
       if (!stdout.startsWith('rust-analyzer ' + binding.version + ' ')) throw Error('无法确认 rust-analyzer 版本。')
-    } else await runFormatter(target, group, group === 'json' ? '{}' : '# Test', 2, false)
+    } else if (tool !== 'tailwindcss') await runFormatter(target, group, group === 'json' ? '{}' : '# Test', 2, false)
     return binding
   } catch (error) {
     await discard(binding, installed)
@@ -349,6 +363,10 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
       throw Error('无法保存安装记录。原有工具和设置已保留。')
     }
     installed = next
+    if (group === 'tailwind') {
+      tailwindChannel.stop()
+      for (const language of ['html', 'css', 'vue']) invalidateSupport(language)
+    }
     if (group === 'vueTypes') {
       invalidateSupport('vue')
       stopMarkup()
@@ -372,18 +390,27 @@ export function invalidateSupport(group: string) {
   if (item) installed[key] = { ...item, generation: ++generation }
 }
 
+export async function tailwindCompletion(root: string, path: string, prefix: string, stylesheet?: string) {
+  const item = installed.tailwind
+  if (!item?.enabled) return null
+  const result = await tailwindChannel.run({ folder: location(item), verify: () => verify('tailwindcss', item) },
+    { root, path, prefix, stylesheet })
+  return installed.tailwind === item ? result : null
+}
+
 export function markupBinding(group: 'html' | 'css' | 'vue') {
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + supportCatalog[group].name + '。')
   const tools = group === 'vue' && installed.vueTypes
   return { folder: location(item), generation: item.generation, verify: () => verify('web-markup', item),
+    tailwind: !!installed.tailwind?.enabled,
     vue: tools && tools.enabled ? { folder: location(tools), verify: () => verify('vue-language-tools', tools) } : undefined }
 }
 
 export async function supportServer(group: string) {
   checkGroup(group)
   const { tool, name } = supportCatalog[group]
-  if (tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'ruff' || tool === 'prettier') throw Error('此工具不提供语言服务。')
+  if (managedOnly(tool) || tool === 'ruff' || tool === 'prettier') throw Error('此工具不提供语言服务。')
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + name + '。')
   const folder = location(item)

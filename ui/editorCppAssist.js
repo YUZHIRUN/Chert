@@ -125,11 +125,55 @@ const signatureState = StateField.define({
   provide: field => showTooltip.from(field),
 })
 
-export function cppAssist({ enabled, complete, signature, report, cpp, rust, markup }) {
+function tailwindToken(state, pos) {
+  let literal
+  for (let node = syntaxTree(state).resolveInner(pos, -1); node; node = node.parent) {
+    if (node.name.endsWith('Comment')) return
+    if (['String', 'AttributeValue', 'JSXAttributeValue', 'TemplateString'].includes(node.name)) {
+      const quote = state.sliceDoc(node.from, node.from + 1)
+      if (!['"', "'", '`'].includes(quote) || pos <= node.from ||
+          (pos === node.to && pos > node.from + 1 && state.sliceDoc(pos - 1, pos) === quote)) return
+      literal = node.from + 1
+    }
+    const apply = node.name === 'AtRule'
+    if (!apply && node.name !== 'Attribute' && node.name !== 'JSXAttribute') continue
+    const start = state.sliceDoc(node.from, Math.min(node.from + 48, pos))
+    if (apply ? !/^@apply\s/.test(start) : literal == null || !/^(?:(?::|v-bind:)?class|className)\s*=/.test(start)) return
+    const token = state.sliceDoc(Math.max(literal ?? node.from, pos - 161), pos).match(/[^\s"'`{};]*$/)?.[0]
+    if (token == null || token.length > 160 || !/^[\w!@*.:-]*$/.test(token)) return
+    const from = pos - token.length + token.lastIndexOf(':') + 1
+    const suffix = state.sliceDoc(pos, pos + 160).match(/^[\w.-]*/)[0]
+    return { token, from, to: pos + suffix.length }
+  }
+}
+
+export function cppAssist({ enabled, complete, signature, report, cpp, rust, markup, tailwindPath }) {
   async function source(context) {
-    if (!enabled() || context.state.readOnly) return null
     const { state, pos } = context
+    if (state.readOnly) return null
     const web = markup()
+    const path = tailwindPath?.()
+    const classes = path && tailwindToken(state, pos)
+    if (classes && (classes.token || context.explicit)) {
+      try {
+        const css = web === 'css' && state.doc.length <= 262144 ? state.doc.toString() : undefined
+        const items = await window.chert.tailwindCompletion(path, classes.token, css)
+        if (context.aborted) return null
+        if (items?.length) {
+          const options = items.map(({ label, detail }) => ({
+            label, detail, suggest: label.endsWith(':'),
+            type: label.endsWith(':') ? 'keyword' : 'class',
+            swatch: detail && CSS.supports('color', detail) ? detail : undefined,
+          }))
+          return { from: classes.from, to: classes.to, options, filter: false }
+        }
+      } catch (error) {
+        if (context.aborted) return null
+        if (context.explicit) report('无法获取 Tailwind CSS 补全。' + error.message)
+        else console.warn('无法获取 Tailwind CSS 补全。', error)
+      }
+    }
+    if (!enabled()) return null
     if (web === 'vue' && !serviceEnabled('vueTypes')) {
       for (let node = syntaxTree(state).resolveInner(pos, -1); node; node = node.parent) {
         if (node.name === 'Script') {
@@ -229,6 +273,13 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
       activateOnTypingDelay: 110,
       activateOnCompletion: option => option.type === 'folder' || !!option.suggest,
       maxRenderedOptions: 10,
+      addToOptions: [{ position: 25, render(option) {
+        if (!option.swatch) return null
+        const preview = document.createElement('span')
+        preview.className = 'chert-class-swatch'
+        preview.style.backgroundColor = option.swatch
+        return preview
+      } }],
       tooltipClass: () => 'cm-chert-completion',
     }),
     signatureState,

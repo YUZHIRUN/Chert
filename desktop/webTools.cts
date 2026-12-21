@@ -101,7 +101,7 @@ type Session = {
   close: () => void
 }
 
-function channel() {
+function channel(script = 'webWorker.cjs') {
   let session: Session | undefined
   let starting: { folder: string; ready: Promise<void> } | undefined
   let serial = 0
@@ -121,7 +121,7 @@ function channel() {
   }
 
   function start(binding: Binding, folder: string) {
-    const entry = join(__dirname, 'webWorker.cjs')
+    const entry = join(__dirname, script)
     function receive({ id, result, error }: Response) {
       const job = current.jobs.get(id)
       if (!job) return
@@ -180,6 +180,9 @@ function channel() {
   }
   return { run, stop }
 }
+
+export const tailwindChannel = channel('tailwindWorker.cjs')
+app.once('will-quit', () => tailwindChannel.stop())
 
 const markup = channel()
 const vue = channel()

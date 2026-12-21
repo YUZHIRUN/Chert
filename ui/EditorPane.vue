@@ -87,6 +87,7 @@ const props = defineProps({
   findDefinition: Function,
   hoverSymbol: Function,
   cppAssistEnabled: Boolean,
+  tailwindEnabled: Boolean,
   completeCpp: Function,
   signatureCpp: Function,
   hintCpp: Function,
@@ -164,6 +165,7 @@ const definitionNavigation = definitionLinks({
   navigate: (position, pending) => emit('definition', position, pending),
 })
 const assist = cppAssist({
+  tailwindPath: () => props.tailwindEnabled && current === props.tab && current?.path,
   cpp: () => isCpp(current?.language),
   rust: () => current?.language === 'rust',
   markup: () => isMarkup(current?.language) && current.language,
@@ -191,7 +193,7 @@ watch([() => props.semantic, () => props.cppAssistEnabled, () => props.typeHints
   () => view?.plugin(hintPlugin)?.refresh(), { flush: 'post' })
 function updateCppAssist() {
   if (!view || current !== props.tab) return
-  const extension = props.cppAssistEnabled ? assist : noAssistance
+  const extension = props.cppAssistEnabled || props.tailwindEnabled ? assist : noAssistance
   if (cppAssistance.get(view.state) !== extension)
     view.dispatch({ effects: cppAssistance.reconfigure(extension) })
 }
@@ -537,7 +539,7 @@ function show(tab) {
         diagnosticMarks,
         diagnosticHover(() => props.diagnostic, () => props.diagnosticFixes),
         definitionNavigation,
-        cppAssistance.of(props.cppAssistEnabled ? assist : noAssistance),
+        cppAssistance.of(props.cppAssistEnabled || props.tailwindEnabled ? assist : noAssistance),
         fileSearch,
         historyEvents,
         editorContextEvents((event, editor) => emit('context', event, editor)),
@@ -799,7 +801,7 @@ function applyDiagnosticMarks() {
     view.dispatch({ effects: showDiagnosticMarks.of(marks) })
 }
 watch(() => props.diagnostic, applyDiagnosticMarks, { flush: 'post' })
-watch(() => props.cppAssistEnabled, updateCppAssist, { flush: 'post' })
+watch([() => props.cppAssistEnabled, () => props.tailwindEnabled], updateCppAssist, { flush: 'post' })
 watch([() => props.tab?.language, () => props.tab?.path, () => props.cppHighlighting, languageState], loadLanguage)
 watch(
   () => [
@@ -952,6 +954,13 @@ defineExpose({
   flex: 0 0 1em;
   color: var(--accent-text);
 }
+.code-editor :deep(.cm-chert-completion .chert-class-swatch) {
+  flex: 0 0 1em;
+  height: 1em;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.code-editor :deep(.cm-chert-completion li:has(.chert-class-swatch) .cm-completionIcon) { display: none; }
 .code-editor :deep(.cm-chert-completion .cm-completionIcon-htmlTag::after) { content: '<>'; }
 .code-editor :deep(.cm-chert-completion .cm-completionIcon-htmlAttribute::after) { content: '='; }
 .code-editor :deep(.cm-chert-completion .cm-completionIcon-cssProperty::after) { content: '{}'; }

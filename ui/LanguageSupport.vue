@@ -19,6 +19,7 @@ const progress = ref('')
 const failure = reason => String(reason.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const source = { online: '在线安装', offline: '离线安装', local: '本机已有' }
 const descriptions = {
+  tailwind: '在 HTML、Vue、JSX、TSX 和 CSS 的 @apply 中补全。读取 v4 主题与常见 v3 静态配置，不执行工程脚本。',
   vue: '与 HTML、CSS 共用基础工具包。启用后可选装 Vue Language Tools。',
   vueTypes: '按工程配置解析类型和别名。需启用 Vue，空闲后自动释放。',
   html: '与 CSS、Vue 共用安装包，独立启用。检查标签、属性和内嵌样式。',
@@ -90,7 +91,7 @@ async function change(action) {
     <div class="support-header">
       <h4>{{ pack.name }}</h4>
       <span v-if="installed" class="support-version">v{{ details?.localVersion ?? installed.version }}</span>
-      <span v-else class="support-version">{{ group === 'vueTypes' ? '可选增强' : ['prettier', 'ruff'].includes(pack.tool) ? '格式化' : '语言服务' }}</span>
+      <span v-else class="support-version">{{ ['vueTypes', 'tailwind'].includes(group) ? '可选增强' : ['prettier', 'ruff'].includes(pack.tool) ? '格式化' : '语言服务' }}</span>
       <label v-if="installed && !details?.error">
         {{ installed.enabled ? '已启用' : '已停用' }}
         <button class="switch" type="button" role="switch" :aria-label="pack.name + ' 服务'"
@@ -134,7 +135,7 @@ async function change(action) {
         <ArrowUpCircle v-if="updating" :size="14" /><Download v-else :size="14" />{{ button }}
       </button>
       <button class="compile-action" type="button" :disabled="locked" :title="archive"
-        :aria-label="group.startsWith('python') ? '离线安装 ' + pack.name + '…' : undefined" @click="change('offline')">
+        :aria-label="group.startsWith('python') || group === 'tailwind' ? '离线安装 ' + pack.name + '…' : undefined" @click="change('offline')">
         <FolderOpen :size="14" />离线安装…
       </button>
       <button v-if="installed" class="compile-action" type="button" :disabled="locked" @click="confirming = true">

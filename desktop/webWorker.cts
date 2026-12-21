@@ -14,6 +14,7 @@ type HtmlNode = { tag?: string; start: number; end: number; startTagEnd?: number
 type Request = {
   id: number
   vueFolder?: string
+  tailwind?: boolean
   path: string
   root?: string
   documents: Record<string, string>
@@ -37,13 +38,29 @@ function htmlService() {
   return { dataProvider: html.newHTMLDataProvider, service: html.getLanguageService({ clientCapabilities: html.ClientCapabilities.LATEST }),
     tokens: html.TokenType }
 }
-function cssService() {
+function cssService(tailwind = false) {
   const css = load('vscode-css-languageservice')
-  return css.getCSSLanguageService({ clientCapabilities: css.ClientCapabilities.LATEST })
+  const directives = ['theme', 'utility', 'variant', 'custom-variant', 'source', 'reference', 'apply',
+    'config', 'plugin', 'tailwind', 'screen', 'variants', 'responsive']
+  return css.getCSSLanguageService({
+    clientCapabilities: css.ClientCapabilities.LATEST,
+    customDataProviders: tailwind ? [css.newCSSDataProvider({
+      version: 1.1, atDirectives: directives.map(name => ({ name: '@' + name })),
+    })] : [],
+  })
+}
+
+// CSS treats Tailwind import modifiers as media queries. Keep the offsets of all subsequent diagnostics.
+function tailwindStyles(doc: Document) {
+  const source = doc.getText()
+  const masked = source.replace(/(@import\s+["']tailwindcss(?:\/[\w.-]+)?["'])((?:\s+(?:theme\((?:static|inline|reference|default)\)|prefix\([a-z]+\)|source\((?:none|"[^"]+"|'[^']+')\)))+)(?=\s*;)/g,
+    (_, base, options) => base + options.replace(/[^\r\n]/g, ' '))
+  return source === masked ? doc : create('css', masked)
 }
 let html: ReturnType<typeof htmlService> | undefined
 let vue: ReturnType<typeof htmlService> | undefined
 let css: ReturnType<typeof cssService> | undefined
+let tailwindCss: ReturnType<typeof cssService> | undefined
 
 // Preserve UTF-16 offsets so edits, colors and diagnostics can use the original document positions.
 function embeddedStyles(text: string, language: ReturnType<typeof htmlService>, component?: Component) {
@@ -173,9 +190,11 @@ async function analyze(request: Request) {
   }
   const embedded = provider ? embeddedStyles(text, provider, component) : undefined
   const inStyle = !markup || embedded?.ranges.some(({ start, end }) => offset >= start && offset <= end)
-  const styleDoc = markup ? embedded?.doc : doc
+  let styleDoc = markup ? embedded?.doc : doc
   const useCss = styleDoc && (method === 'syncDocument' || inStyle)
-  const style = useCss ? (css ??= cssService()) : undefined
+  const tailwind = request.tailwind && useCss && /@(?:import\s+["']tailwindcss|apply\b|config\b|tailwind\b|reference\b|theme\b|utility\b)/.test(text)
+  if (tailwind && styleDoc) styleDoc = tailwindStyles(styleDoc)
+  const style = !useCss ? undefined : tailwind ? (tailwindCss ??= cssService(true)) : (css ??= cssService())
   const sheet = style?.parseStylesheet(styleDoc)
   if (method === 'completion') {
     let local = !inStyle && component ? component.completion(offset) : undefined
