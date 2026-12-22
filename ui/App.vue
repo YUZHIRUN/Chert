@@ -1,6 +1,6 @@
 <script setup>
-import { enabled, languageState, serviceEnabled, rustHints, rustChecks } from './languagePackages.js'
-import { isMarkup, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, languages, toolchains, modeCatalog, serviceFor, supportCatalog, rustGeneration } from '../desktop/languages.ts'
+import { enabled, languageState, serviceEnabled, rustHints, rustChecks, useTomlSchema } from './languagePackages.js'
+import { isMarkup, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, languages, toolchains, modeCatalog, serviceFor, supportCatalog, policyGeneration } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -381,15 +381,19 @@ watch([roots, () => languageState.value.support?.rust?.enabled], ([projects, act
 })
 const compilationChange = computed(() => [
   compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
-  ...rustChecks,
-  ...['toml', 'web', 'python', 'rust', 'html', 'css', 'vue', 'xml', 'jsonService'].map(group => languageState.value.support?.[group]?.generation),
+  ...rustChecks, ...roots.value.map(useTomlSchema),
+  ...['toml', 'web', 'python', 'rust', 'html', 'css', 'vue', 'xml', 'jsonService', 'yaml'].map(group => languageState.value.support?.[group]?.generation),
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
 function compilationOptions(path, provider = serviceFor(languageOf(path))) {
+  if (provider === 'taplo') {
+    const tomlSchema = useTomlSchema(owningRoot(path, roots.value))
+    return { generation: policyGeneration(languageState.value.support?.toml?.generation, tomlSchema), tomlSchema }
+  }
   if (provider === 'rust-analyzer') {
     const cargoCheck = rustChecks.has(owningRoot(path, roots.value))
-    return { generation: rustGeneration(languageState.value.support?.rust?.generation, cargoCheck), cargoCheck }
+    return { generation: policyGeneration(languageState.value.support?.rust?.generation, cargoCheck), cargoCheck }
   }
   if (provider !== 'clangd') return { generation: languageState.value.support?.[servicePackage(languageGroup(languageOf(path)))]?.generation ?? 0 }
   const project = owningRoot(path, roots.value)
@@ -639,7 +643,7 @@ const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
 function formatOnSave(tab) {
   const group = languageGroup(tab.language)
   if (group === 'cpp') return cppFormatOnSave.value
-  return ['web', 'python', 'rust', 'html', 'css', 'vue', 'xml'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
+  return ['web', 'python', 'rust', 'html', 'css', 'vue', 'xml', 'toml', 'yaml'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
 }
 const cppFormatOnSave = ref(localStorage.getItem('chert.cppFormatOnSave') === 'true')
 const treeMutation = ref(false)

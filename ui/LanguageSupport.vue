@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowUpCircle, ChevronDown, Download, FolderOpen, Trash2 } from '@lucide/vue'
 import { supportCatalog } from '../desktop/languages.ts'
-import { languageState, rustChecks, rustHints } from './languagePackages.js'
+import { languageState, rustChecks, rustHints, useTomlSchema, toggleTomlSchema } from './languagePackages.js'
 
 const props = defineProps({ group: String, locked: Boolean, projects: Array })
 const emit = defineEmits(['pending'])
@@ -19,6 +19,7 @@ const progress = ref('')
 const failure = reason => String(reason.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const source = { online: '在线安装', offline: '离线安装', local: '本机已有' }
 const descriptions = {
+  yaml: '按文档中的 yaml-language-server 声明加载工程内的 JSON Schema。',
   xml: '按文档声明匹配本地 XSD。支持 XML、ARXML 和 XSD。',
   jsonService: '使用文档的本地 $schema，不联网读取工程引用。',
   tailwind: '在 HTML、Vue、JSX、TSX 和 CSS 的 @apply 中补全。读取 v4 主题与常见 v3 静态配置，不执行工程脚本。',
@@ -33,6 +34,7 @@ const descriptions = {
   toml: '打开 TOML 文件时启动服务。停用后仍可单独使用语法着色。',
 }
 const archive = computed(() => {
+  if (props.group === 'yaml') return '选择包含 20 个 npm 原包的目录。'
   if (props.group === 'xml') return '选择包含 5 个 npm 原包和 W3C xml.xsd 的目录。'
   if (props.group === 'jsonService') return '选择包含 6 个 npm 原包的目录。'
   if (pack.value.tool === 'web-markup') return '选择包含 7 个 npm 原包的目录。'
@@ -46,7 +48,7 @@ function toggleHints(key) {
   rustHints[key] = !rustHints[key]
   localStorage.setItem('chert.rustHints.' + key, String(rustHints[key]))
 }
-const formatKey = ['web', 'rust', 'html', 'css', 'vue', 'xml'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
+const formatKey = ['web', 'rust', 'html', 'css', 'vue', 'xml', 'yaml', 'toml'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
 const formatOnSave = ref(formatKey && localStorage.getItem('chert.formatOnSave.' + formatKey) === 'true')
 function toggleFormatting() {
   formatOnSave.value = !formatOnSave.value
@@ -111,6 +113,15 @@ async function change(action) {
       <button class="switch" type="button" role="switch" :aria-label="pack.name + ' 保存时格式化'"
         :aria-checked="formatOnSave" :disabled="locked" @click="toggleFormatting"><i /></button>
     </label>
+    <template v-if="group === 'toml' && installed?.enabled && !details?.error && projects?.length">
+      <label v-for="project in projects" :key="project.root" class="format-preference">
+        <span :title="project.root">Schema 补全与校验 · {{ project.name }}</span>
+        <button class="switch" type="button" role="switch" :aria-label="'TOML Schema · ' + project.name"
+          aria-describedby="toml-schema-notice" :aria-checked="useTomlSchema(project.root)"
+          @click="toggleTomlSchema(project.root)"><i /></button>
+      </label>
+      <p id="toml-schema-notice">Taplo 可能访问工程指定的远程 Schema。仅对可信工程开启。</p>
+    </template>
     <template v-if="group === 'rust' && installed?.enabled && !details?.error">
       <label v-for="(title, key) in { types: '行内类型提示', parameters: '行内参数名' }" :key="key" class="format-preference">
         {{ title }}
@@ -157,7 +168,7 @@ async function change(action) {
       <p v-if="pack.tool === 'prettier'">JSON 和 Markdown 共用，按 Ctrl+Alt+L 运行后释放。</p>
       <p v-else>{{ descriptions[group] }}</p>
       <p v-if="installed"><strong>安装方式</strong><span :title="details?.path">{{ details?.localVersion ? '本机已有' : source[installed.source] }}</span>{{ shared ? ' · 共享中' : '' }}</p>
-      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'xml' ? 'MIT / ISC / W3C' : group === 'vueTypes' ? 'MIT / Apache-2.0 等' : group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
+      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'yaml' ? 'MIT / ISC 等' : group === 'xml' ? 'MIT / ISC / W3C' : group === 'vueTypes' ? 'MIT / Apache-2.0 等' : group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
       <p v-if="details?.available"><strong>离线安装</strong>{{ archive }}</p>
     </div>
   </section>

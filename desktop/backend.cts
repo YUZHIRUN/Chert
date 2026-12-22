@@ -5,7 +5,7 @@ import { languageState } from './languagePacks.cjs'
 import { dataChannels, runMarkup } from './webTools.cjs'
 import { markupBinding, supportServer } from './languageSupport.cjs'
 import { clangdPath, selectedRustTool } from './languageTools.cjs'
-import { isDataDocument, isMarkup, analysisLimit, limitMessage, languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, rustGeneration, type Provider } from './languages.js'
+import { isDataDocument, isMarkup, analysisLimit, limitMessage, languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, policyGeneration, type Provider } from './languages.js'
 
 export const coreExecutable = join(
   __dirname,
@@ -112,11 +112,13 @@ export class Backend {
     const executable = managed ? managed.executable : await clangdPath()
     if (!executable) throw Error('未找到语言服务器 ' + provider + '，请在语言工具中选择。')
     // Executables and arguments are resolved in the main process, never supplied by the renderer.
-    const options = data.compilation as { database?: string; generation?: number; cargoCheck?: boolean } | undefined
+    const options = data.compilation as { database?: string; generation?: number; cargoCheck?: boolean; tomlSchema?: boolean } | undefined
     const generation = provider === 'rust-analyzer'
-      ? rustGeneration(managed?.generation, options?.cargoCheck === true)
-      : managed?.generation
+      ? policyGeneration(managed?.generation, options?.cargoCheck === true)
+      : provider === 'taplo' ? policyGeneration(managed?.generation, options?.tomlSchema === true) : managed?.generation
     const server = { ...serverFor(group, executable), ...managed?.options }
+    if (provider === 'taplo' && options?.tomlSchema)
+      server.settings = { evenBetterToml: { schema: { enabled: true, catalogs: [] } } }
     if (provider === 'rust-analyzer') {
       Object.assign(server, {
         cargo: selectedRustTool('cargo'), rustfmt: selectedRustTool('rustfmt'),

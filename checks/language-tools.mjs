@@ -8,13 +8,17 @@ import registry from '../dist-shell/languages.js'
 
 const { languageOf, serviceFor, languages } = registry
 const extensions = new Set()
+const providers = {
+  vue: 'vue-sfc', html: 'vscode-html', css: 'vscode-css', c: 'clangd', cpp: 'clangd',
+  javascript: 'typescript-language-server', typescript: 'typescript-language-server', python: 'pyright',
+  rust: 'rust-analyzer', xml: 'xml-tools', json: 'vscode-json', toml: 'taplo', yaml: 'yaml-language-server',
+}
 for (const [id, language] of Object.entries(languages)) {
   for (const extension of language.extensions) {
     assert(!extensions.has(extension), extension)
     extensions.add(extension)
     assert.equal(languageOf('dir.with.dots/name.' + extension.toUpperCase()), id)
   }
-  const providers = { vue: 'vue-sfc', html: 'vscode-html', css: 'vscode-css', c: 'clangd', cpp: 'clangd', javascript: 'typescript-language-server', typescript: 'typescript-language-server', python: 'pyright', rust: 'rust-analyzer' }
   assert.equal(serviceFor(id, 'completion'), providers[id])
 }
 for (const path of [null, '', 'ts', 'src.c\\Makefile', 'test.constructor', 'demo.c.backup'])
@@ -22,7 +26,8 @@ for (const path of [null, '', 'ts', 'src.c\\Makefile', 'test.constructor', 'demo
 assert.equal(serviceFor('cpp', 'unknown'), undefined)
 assert.equal(serviceFor('c', 'formatDocument'), 'clang-format')
 assert.equal(serviceFor('c', 'references'), 'clangd')
-assert.equal(serviceFor('rust', 'formatDocument'), 'lsp')
+for (const id of ['rust', 'xml', 'toml', 'yaml']) assert.equal(serviceFor(id, 'formatDocument'), 'lsp')
+assert.equal(serviceFor('json', 'formatDocument'), 'prettier')
 assert.equal(serviceFor('rust', 'compilationStatus'), undefined)
 assert.equal(serviceFor('rust', 'codeActions'), 'rust-analyzer')
 

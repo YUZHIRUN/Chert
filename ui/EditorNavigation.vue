@@ -106,11 +106,12 @@ watch(
   { flush: 'sync' },
 )
 
+const configLanguage = computed(() => ['yaml', 'toml'].includes(props.tab.language))
 function align() {
   if (!dialog.value?.open || !anchor.value) return
   const rect = anchor.value.getBoundingClientRect()
   const referenceMode = symbolLocations.value
-  const dataOutline = mode.value === 'outline' && ['xml', 'json'].includes(props.tab.language)
+  const dataOutline = mode.value === 'outline' && (configLanguage.value || ['xml', 'json'].includes(props.tab.language))
   const width = Math.min(referenceMode ? 620 : dataOutline ? 520 : 380, Math.max(0, window.innerWidth - 16))
   const height = Math.min(referenceMode ? 480 : 398, Math.max(120, window.innerHeight - 16))
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
@@ -495,11 +496,14 @@ defineExpose({ showOutline, showReferences, showDefinitions, dismissLocations })
               />
               <component
                 v-else
-                :is="item.kind === '标题' ? Hash : item.kind === '键' ? Braces : Code2"
+                :is="item.kind === '标题' ? Hash : item.kind === '键' ? Braces : configLanguage ? ListTree : Code2"
                 :size="14"
               />
               <span class="navigation-name">{{ item.name }}</span>
-              <small v-if="mode === 'outline'"><span class="symbol-kind" :title="item.kind">{{ item.detail || item.kind }}</span><span class="symbol-line">{{ item.line + 1 }}</span></small>
+              <small v-if="mode === 'outline'">
+                <span class="symbol-kind" :title="item.kind">{{ item.detail || (configLanguage && filter.trim() && item.scope) || item.kind }}</span>
+                <span class="symbol-line">{{ item.line + 1 }}</span>
+              </small>
               <small v-else-if="symbolLocations">第 {{ item.line + 1 }} 行 · 第 {{ item.column + 1 }} 列</small>
               <ChevronRight v-else-if="item.directory" :size="12" />
             </template>

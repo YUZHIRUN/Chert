@@ -48,7 +48,8 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
     const targets = new Set(visibleTabs())
     // Switching tabs during the debounce must not leave a previous revision in Problems.
     for (const tab of tabs) {
-      if (!isMarkup(tab.language) || !tab.state?.doc || targets.has(tab)) continue
+      if (!tab.state?.doc || targets.has(tab)) continue
+      if (!isMarkup(tab.language) && tab.language !== 'toml') continue
       const previous = results.value.get(tab.id)
       if (previous && (previous.doc !== tab.state.doc || (previous.dirty && !tab.dirty))) targets.add(tab)
     }
@@ -254,7 +255,7 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
       return context.project === packet.preview.project &&
         (!tab || (!tab.dirty && !tab.missing && tab.version === packet.preview.version))
     }
-    return tab?.fileRevision === packet.fileRevision &&
+    return tab?.fileRevision === packet.fileRevision && tab?.state?.doc === packet.doc &&
       (!isMarkup(packet.language) || tab?.state?.doc?.length <= analysisLimit(packet.language))
   })))
   watch(current, (valid) => {

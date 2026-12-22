@@ -6,6 +6,16 @@ import { documentOutline } from '../ui/documentOutline.js'
 
 const cases = [
   [
+    'toml',
+    '# [comment]\n[bus.front]\nspeed = 2\n[[frames]]\nmessage = """\n[ignored]\n"""',
+    [['bus.front', 2, 2], ['speed', 3, 1], ['frames', 4, 3], ['message', 5, 1]],
+  ],
+  [
+    'yaml',
+    'bus:\n  message: |\n    ignored: 1\n  frames:\n    - id: 18\n---\nnext: true',
+    [['bus', 1, 1], ['message', 2, 3], ['frames', 4, 3], ['id', 5, 7], ['next', 7, 1]],
+  ],
+  [
     'javascript',
     '// class 假 {}\nfunction 你好() {}\nconst run = () => 4;\nclass Test { method() {} }',
     [
@@ -116,4 +126,4 @@ for (const suffix of ['ts', 'mts', 'cts', 'tsx', 'js', 'mjs', 'cjs', 'jsx']) {
     assert.equal(symbols.at(-1).line, source.split('\n').length - 1, path)
   }
 }
-console.log('大纲的七种语言、JSX/TSX 方言、类型断言、中文和 UTF-16 列、代码块及切换语言通过。')
+console.log('文件大纲、TOML 表数组与 YAML 多文档、JSX/TSX 方言、类型断言、中文和 UTF-16 列、代码块及切换语言通过。')

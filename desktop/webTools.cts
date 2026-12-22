@@ -13,6 +13,28 @@ const protocolPackages = [
   ['vscode-uri', '3.1.0', '/BpdSx+yCQGnCvecbyXdxHDkuk55/G3xwnC0GqY4gmQ3j+A+g8kzzgB4Nk/SINjqn6+waqw3EgbVF2QKExkRxQ=='],
   ['@vscode/l10n', '0.0.18', 'KYSIHVmslkaCDyw013pphY+d7x1qV8IZupYfeIfzNA+nsaWHbn5uPuQRvdRFsa9zFzGeudPuoGoZ1Op4jrJXIQ=='],
 ]
+const yamlPackages = [
+  ['yaml-language-server', '2.0.0', 'vT6ZEMTkXJA9Ixo07ByLgPkkt/L22fJdVDGAoB3EpPq3DCfKkMYeEeZdK5ECU6alwFUofhETo94/OV8GUxGuBg=='],
+  ['@vscode/l10n', '0.0.18', 'KYSIHVmslkaCDyw013pphY+d7x1qV8IZupYfeIfzNA+nsaWHbn5uPuQRvdRFsa9zFzGeudPuoGoZ1Op4jrJXIQ=='],
+  ['ajv', '8.20.0', 'Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA=='],
+  ['fast-deep-equal', '3.1.3', 'f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q=='],
+  ['fast-uri', '3.1.9', 'hS/0Wt3Ya043oKXs0sIxrMpKQITXhMLIrVAKKXi4gozGC9v7YRWVnXIZzjNPTO02M9BdxLCWqK1yRXgNziVyJQ=='],
+  ['json-schema-traverse', '1.0.0', 'NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug=='],
+  ['require-from-string', '2.0.2', 'Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw=='],
+  ['ajv-draft-04', '1.0.0', 'mv00Te6nmYbRp5DCwclxtt7yV/joXJPGS7nM+97GdxvuttCOfgI3K4U25zboyeX0O+myI8ERluxQe5wljMmVIw=='],
+  ['ajv-i18n', '4.2.0', 'v/ei2UkCEeuKNXh8RToiFsUclmU+G57LO1Oo22OagNMENIw+Yb8eMwvHu7Vn9fmkjJyv6XclhJ8TbuigSglPkg=='],
+  ['jsonc-parser', '3.3.1', 'HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ=='],
+  ['picomatch', '4.0.7', 'qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA=='],
+  ['prettier', '3.10.3', 'BTnIlluKDaNehpeqxmLdnGWzqQymkp9A7bk0oPcKBeXaTGreVa0Kc/Wmu/T1baKNCbxvDPBVCaRP4ZGCfL16QA=='],
+  ['request-light', '0.5.8', '3Zjgh+8b5fhRJBQZoy+zbVKpAQGLyka0MPgW3zruTF4dFFJ8Fqcfu9YsAvi/rvdcaTeWG3MkbZv4WKxAn/84Lg=='],
+  ['vscode-languageserver', '10.1.2', 'pXPWde3RytdeBVEs6PulOOT5OpeXC5GkWRpcT11f5rNn41jviQsAYPyAqJ/0oVGETQLKPJtYbHNiMPlfLb0NTQ=='],
+  ['vscode-languageserver-protocol', '3.18.4', 'CCXbyr99dafRJzJH/0Ryk7ly5T8XPmSR0//OuF2w4m+9JiOin7zcAT5iET8GRE7Z9taFBejb3GbM0a0mbjdbrg=='],
+  ['vscode-jsonrpc', '9.0.3', 'qETYf9PCl1lVfwR+oBmMfc4vP2nqLNA35ABxorw3j06+xlKRgDVxbLgKm4Y/xPL0YWdeDjLoI4ImICIT3nB0zQ=='],
+  ['vscode-languageserver-types', '3.18.4', 'nQsacoiijvl0fRf2q28uFDrAVwRhdCa3QveiF7/CX0r18mLR5FU/1WskSsCKOjmEbtteKUnY8x8Yzxop+k0zwg=='],
+  ['vscode-languageserver-textdocument', '1.0.16', 'qeNEuOi9a3qkqRf7Gfez2WL2VwlBTLCNekHBGO9kxPVUp9XuY15yfTJ9jwvOwKI0I2MhUUfZq95NSp+LK1CLQg=='],
+  ['vscode-uri', '3.2.0', 'm2gXo3bn0G1kT9InzMf07fTbqMbGtyckj3bH5ktLO+1Ssv+yiATZ4dhwaQv9UZWxJh6E9IFGnQyjgWVDWVBDrg=='],
+  ['yaml', '2.8.3', 'AvbaCLOO2Otw/lW5bmh9d/WEdcDFdQp2Z2ZUH3pX9U2ihyUY0nvLv7J6TrWowklRGPYbB/IuIMfYgxaCPg5Bpg=='],
+]
 const jsonPackages = [
   ['vscode-json-languageservice', '5.6.4', 'i0MhkFmnQAbYr+PiE6Th067qa3rwvvAErCEUo0ql+ghFXHvxbwG3kLbwMaIUrrbCLUDEeULiLgROJjtuyYoIsA=='],
   ['jsonc-parser', '3.3.1', 'HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ=='],
@@ -66,20 +88,26 @@ function vueMember(name: string, member: string) {
     /(?:\.(?:c?js|json)$|^licen[cs]e(?:\.\w+)?$)/i.test(member) && !/^(?:tests?|__tests__|esm|es)\//.test(member)
 }
 
-type WorkerPack = 'web-markup' | 'vue-language-tools' | 'xml-tools' | 'vscode-json'
+function yamlMember(name: string, file: string) {
+  if (/^(?:package\.json|license(?:\.\w+)?|notice(?:\.\w+)?)$/i.test(file)) return true
+  if (name === 'prettier') return /^(?:standalone|plugins\/(?:yaml|estree))\.mjs$/.test(file)
+  return !/^(?:test|tests|examples|browser|coverage|__tests__)\//.test(file) && /\.(?:[cm]?js|json)$/.test(file)
+}
+
+type WorkerPack = 'yaml-language-server' | 'web-markup' | 'vue-language-tools' | 'xml-tools' | 'vscode-json'
 export async function installMarkup(win: BrowserWindow, target: string, offline: boolean, tool: WorkerPack) {
   const types = tool === 'vue-language-tools'
   const data = tool === 'xml-tools' || tool === 'vscode-json'
-  const label = { 'web-markup': 'HTML / CSS / Vue', 'vue-language-tools': 'Vue Language Tools', 'xml-tools': 'XML', 'vscode-json': 'JSON' }[tool]
+  const label = { 'yaml-language-server': 'YAML', 'web-markup': 'HTML / CSS / Vue', 'vue-language-tools': 'Vue Language Tools', 'xml-tools': 'XML', 'vscode-json': 'JSON' }[tool]
   let directory: string | undefined
   if (offline) {
     const choice = await dialog.showOpenDialog(win, { title: '选择 ' + label + ' 离线包目录', properties: ['openDirectory'] })
     directory = choice.filePaths[0]
     if (choice.canceled || !directory) return false
   }
-  const dependencies = tool === 'xml-tools' ? xmlPackages : tool === 'vscode-json' ? jsonPackages : types ? vuePackages : packages
+  const dependencies = tool === 'yaml-language-server' ? yamlPackages : tool === 'xml-tools' ? xmlPackages : tool === 'vscode-json' ? jsonPackages : types ? vuePackages : packages
   for (const [name, version, checksum] of dependencies) {
-    const limit = (name === 'typescript' ? 8 : 1) * 1024 * 1024
+    const limit = (name === 'typescript' || name === 'prettier' ? 8 : 1) * 1024 * 1024
     const file = name.split('/').pop() + '-' + version + '.tgz'
     const archive = await (directory ? readPackage(join(directory, file), limit) :
       downloadBytes('https://registry.npmjs.org/' + name + '/-/' + file, limit))
@@ -88,9 +116,11 @@ export async function installMarkup(win: BrowserWindow, target: string, offline:
       throw Error(file + ' 校验失败，请使用官方原包。')
     const tar = await unpack(archive, { maxOutputLength: 8 * limit })
     for (const [member, bytes] of npmMembers(tar)) {
-      if (data ? (member.split('/').includes('..') || !/^(?:lib\/umd\/[\w./-]+|dist\/cjs\/[\w./-]+\.js|package\.json|license(?:\.\w+)?|COPYING|saxes\.js|xml(?:ns)?\/[\w./-]+\.js|dist\/main\.js|index-node\.js|xmllint-node\.js|xmllint\.wasm)$/i.test(member)) :
-        types ? !vueMember(name, member) : !/^(?:lib\/umd\/[\w./-]+|dist\/(?:main|htmlhint)\.js|package\.json|LICENSE\.md|License\.txt|thirdpartynotices\.txt)$/.test(member) ||
-        member.split('/').includes('..')) continue
+      const protocol = tool === 'yaml-language-server' && name === 'vscode-languageserver-protocol' && member === 'lib/common/protocol.$.js'
+      if (member.split('/').includes('..') || (!protocol && !/^[\w./-]+$/.test(member))) continue
+      if (tool === 'yaml-language-server' ? !yamlMember(name, member) :
+        data ? !/^(?:lib\/umd\/[\w./-]+|dist\/cjs\/[\w./-]+\.js|package\.json|license(?:\.\w+)?|COPYING|saxes\.js|xml(?:ns)?\/[\w./-]+\.js|dist\/main\.js|index-node\.js|xmllint-node\.js|xmllint\.wasm)$/i.test(member) :
+        types ? !vueMember(name, member) : !/^(?:lib\/umd\/[\w./-]+|dist\/(?:main|htmlhint)\.js|package\.json|LICENSE\.md|License\.txt|thirdpartynotices\.txt)$/.test(member)) continue
       const path = join(target, 'node_modules', name, member)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, bytes, { flag: 'wx' })
@@ -211,8 +241,9 @@ function channel(script = 'webWorker.cjs') {
   return { run, stop }
 }
 
-export const dataChannels = { xml: channel('dataWorker.cjs'), json: channel('dataWorker.cjs') }
+export const dataChannels = { yaml: channel('dataWorker.cjs'), xml: channel('dataWorker.cjs'), json: channel('dataWorker.cjs') }
 app.once('will-quit', () => {
+  dataChannels.yaml.stop()
   dataChannels.xml.stop()
   dataChannels.json.stop()
 })

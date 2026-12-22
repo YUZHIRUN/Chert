@@ -170,7 +170,7 @@ const assist = cppAssist({
   tailwindPath: () => props.tailwindEnabled && current === props.tab && current?.path,
   cpp: () => isCpp(current?.language),
   rust: () => current?.language === 'rust',
-  markup: () => isMarkup(current?.language) && current.language,
+  markup: () => (isMarkup(current?.language) || current?.language === 'toml') && current.language,
   xmlElements: () => props.semantic?.path === current?.path ? props.semantic?.elements : undefined,
   enabled: () => props.cppAssistEnabled && !!props.completeCpp && !!props.signatureCpp && current === props.tab,
   complete: (position, trigger, header) => props.completeCpp(current, position, trigger, header),

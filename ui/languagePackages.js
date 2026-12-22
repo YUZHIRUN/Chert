@@ -8,6 +8,15 @@ export const rustHints = reactive({
   parameters: localStorage.getItem('chert.rustHints.parameters') !== 'false',
 })
 export const rustChecks = reactive(new Set())
+const schemaChoices = reactive(new Map())
+export function useTomlSchema(root) {
+  return !!root && (schemaChoices.get(root) ?? localStorage.getItem('chert.tomlSchema.' + root) === 'true')
+}
+export function toggleTomlSchema(root) {
+  const enabled = !useTomlSchema(root)
+  localStorage.setItem('chert.tomlSchema.' + root, String(enabled))
+  schemaChoices.set(root, enabled)
+}
 export function enabled(group) {
   return !languageState.value.disabled.includes(group)
 }
@@ -44,10 +53,7 @@ export async function loadMode(language, version) {
       })] })
       return new LanguageSupport(parser, parser.data.of({ autocomplete: grammar.languageData.autocomplete }))
     }
-    // The stream modes use "atom" for map keys and section headers as well as literals.
-    const tokenTable = language === 'yaml' ? { atom: tags.propertyName, meta: tags.punctuation }
-      : language === 'toml' ? { atom: tags.namespace } : null
-    return new LanguageSupport(StreamLanguage.define(tokenTable ? { ...grammar, tokenTable } : grammar))
+    return new LanguageSupport(StreamLanguage.define(grammar))
   } catch (error) {
     // Chromium caches failed module imports, even after a damaged archive is repaired.
     retries.set(path, attempt + 1)

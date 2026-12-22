@@ -12,7 +12,7 @@ type Language = {
   label: string
   extensions: string[]
   toolchain?: Toolchain
-  syntax?: 'cpp' | 'javascript' | 'rust' | 'json' | 'xml' | 'markdown' | 'html' | 'css' | 'vue'
+  syntax?: 'cpp' | 'javascript' | 'rust' | 'json' | 'xml' | 'toml' | 'yaml' | 'markdown' | 'html' | 'css' | 'vue'
 }
 export const languages: Record<string, Language> = {
   c: { label: 'C', extensions: ['c'], toolchain: 'cpp', syntax: 'cpp' },
@@ -26,9 +26,9 @@ export const languages: Record<string, Language> = {
   css: { label: 'CSS', extensions: ['css'], syntax: 'css' },
   json: { label: 'JSON', extensions: ['json'], syntax: 'json' },
   markdown: { label: 'Markdown', extensions: ['md', 'markdown', 'mdown'], syntax: 'markdown' },
-  toml: { label: 'TOML', extensions: ['toml'] },
+  toml: { label: 'TOML', extensions: ['toml'], syntax: 'toml' },
   xml: { label: 'XML', extensions: ['xml', 'arxml', 'xsd', 'xsl', 'xslt'], syntax: 'xml' },
-  yaml: { label: 'YAML', extensions: ['yaml', 'yml'] },
+  yaml: { label: 'YAML', extensions: ['yaml', 'yml'], syntax: 'yaml' },
   java: { label: 'Java', extensions: ['java'] },
   csharp: { label: 'C#', extensions: ['cs', 'csx'] },
   powershell: { label: 'PowerShell', extensions: ['ps1', 'psm1', 'psd1'] },
@@ -51,6 +51,9 @@ const assistance = ['定义跳转', '自动补全', '签名提示', '查找引�
 const markupPack = { tool: 'web-markup', version: '1.0.0', size: '0.93 MiB',
   source: 'npm · VS Code HTML 5.6.2 / CSS 6.3.10 · HTMLHint 1.9.2' } as const
 export const supportCatalog = {
+  yaml: { tool: 'yaml-language-server', name: 'YAML Language Server', version: '2.0.0', size: '4.13 MiB',
+    source: 'npm · Red Hat YAML Language Server',
+    capabilities: ['键名与值补全', '实时诊断', '本地 JSON Schema', '文档格式化'] },
   xml: { tool: 'xml-tools', name: 'XML Tools', version: '1.0.0', size: '382 KiB',
     source: 'Saxes 6.0.0 · xmllint-wasm 5.3.0 · xml-formatter 3.7.1',
     capabilities: ['标签与属性补全', '实时诊断', '本地 XSD 校验', '文档格式化'] },
@@ -70,12 +73,12 @@ export const supportCatalog = {
     capabilities: [...assistance, '文档格式化'], source: 'npm · typescript-language-server + typescript 5.9.3', size: '4.7 MiB' },
   python: { tool: 'pyright', name: 'Pyright', version: '1.1.414', capabilities: assistance, source: 'npm · pyright', size: '4.1 MiB' },
   pythonFormat: { tool: 'ruff', name: 'Ruff', version: '0.17.8', capabilities: ['文档格式化'], source: 'PyPI · ruff', size: '10 MiB' },
-  toml: { tool: 'taplo', name: 'Taplo', version: '0.10.0', capabilities: ['实时诊断', '文档格式化'], source: 'GitHub · tamasfe/taplo', size: '4.9 MiB' },
+  toml: { tool: 'taplo', name: 'Taplo', version: '0.10.0', capabilities: ['键名与值补全', '实时诊断', '文档格式化'], source: 'GitHub · tamasfe/taplo', size: '4.9 MiB' },
   json: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['文档格式化'], source: 'npm · prettier', size: '3.2 MiB' },
   markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
 } as const
 export type SupportGroup = keyof typeof supportCatalog
-export type Provider = 'xml-tools' | 'vscode-json' | 'vue-sfc' | 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
+export type Provider = 'yaml-language-server' | 'xml-tools' | 'vscode-json' | 'vue-sfc' | 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
 
 type LanguageService = {
   provider: Provider
@@ -89,6 +92,7 @@ const navigation = [
   'definition', 'references', 'hover', 'completion', 'signatureHelp', 'prepareRename', 'renameSymbol',
 ]
 export function analysisLimit(language: string) {
+  if (language === 'yaml') return 256 * 1024
   return (language === 'xml' ? 4 : 2) * 1024 * 1024
 }
 export function limitMessage(language: string) {
@@ -99,15 +103,16 @@ export function servicePackage(group: string) {
   return group === 'json' ? 'jsonService' : group
 }
 
-export function isDataDocument(language: string): language is 'xml' | 'json' {
-  return language === 'xml' || language === 'json'
+export function isDataDocument(language: string): language is 'xml' | 'json' | 'yaml' {
+  return language === 'xml' || language === 'json' || language === 'yaml'
 }
 
-export function isMarkup(language: string): language is 'html' | 'css' | 'vue' | 'xml' | 'json' {
+export function isMarkup(language: string): language is 'html' | 'css' | 'vue' | 'xml' | 'json' | 'yaml' {
   return language === 'html' || language === 'css' || language === 'vue' || isDataDocument(language)
 }
 
 const services: Record<string, LanguageService> = {
+  yaml: { provider: 'yaml-language-server', formatter: 'lsp', methods: ['completion'] },
   xml: { provider: 'xml-tools', formatter: 'lsp', methods: ['completion'] },
   json: { provider: 'vscode-json', methods: ['completion'] },
   vue: { provider: 'vue-sfc', formatter: 'lsp', methods: ['completion', 'definition'] },
@@ -124,7 +129,7 @@ const services: Record<string, LanguageService> = {
     provider: 'pyright', formatter: 'ruff', methods: navigation,
   },
   toml: {
-    provider: 'taplo', formatter: 'lsp', methods: [], arguments: ['lsp', 'stdio'],
+    provider: 'taplo', formatter: 'lsp', methods: ['completion'], arguments: ['lsp', 'stdio'],
     settings: { evenBetterToml: { schema: { enabled: false, catalogs: [] } } },
   },
   cpp: {
@@ -137,9 +142,9 @@ const services: Record<string, LanguageService> = {
   },
 }
 
-export function rustGeneration(generation = 0, cargoCheck = false) {
-  // A new check policy restarts the server. Reject diagnostics from the previous session.
-  return generation * 2 + Number(cargoCheck)
+export function policyGeneration(generation = 0, enabled = false) {
+  // A policy change restarts the server. Reject diagnostics from the previous session.
+  return generation * 2 + Number(enabled)
 }
 
 export function serviceForGroup(group: string) {
@@ -179,8 +184,6 @@ export const modeCatalog: Record<string, { file: string; parser: string }> = {
   java: { file: 'clike', parser: 'java' },
   csharp: { file: 'clike', parser: 'csharp' },
   sql: { file: 'sql', parser: 'standardSQL' },
-  yaml: { file: 'yaml', parser: 'yaml' },
-  toml: { file: 'toml', parser: 'toml' },
 }
 export const latestModeVersion = '6.5.5'
 export type LanguageState = { disabled: string[]; packages: Record<string, string> }

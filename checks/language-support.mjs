@@ -66,7 +66,7 @@ async function offline(file, failure = false) {
   await action('离线安装…', failure)
 }
 async function toggle() {
-  await box().getByRole('switch').click()
+  await box().getByRole('switch', { name: / 服务$/ }).click()
   await box().and(page.locator('[aria-busy="false"]')).waitFor()
 }
 async function remove(label = '卸载') {
@@ -114,10 +114,6 @@ try {
     await shown().waitFor()
     await screenshot('toml-installed')
     if (process.argv.includes('--syntax')) {
-      await app.evaluate(({ dialog }, path) => {
-        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-      }, resolve('artifacts/r12-sources/codemirror-legacy-modes-6.5.5.tgz'))
-      await panel().locator('.package-box').getByRole('button', { name: '离线安装…' }).click()
       await panel().getByRole('switch', { name: 'TOML 语法着色' }).waitFor()
       await shown().waitFor()
       await closePrefs()

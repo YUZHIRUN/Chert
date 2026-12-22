@@ -29,7 +29,7 @@ function completionOption(item, doc, headerDelimiter, markup) {
   if (typeof item.label !== 'string') return null
   const rawLabel = item.label.trim()
   const display = headerDelimiter && rawLabel.endsWith(headerDelimiter) ? rawLabel.slice(0, -1) : rawLabel
-  const label = item.filterText || display
+  const label = item.filterText || (markup === 'toml' ? display.replace(/^"|"$/g, '') : display)
   const primary = item.textEdit && editIn(doc, item.textEdit)
   const additional = item.additionalTextEdits?.map(edit => editIn(doc, edit)) ?? []
   if (!display || (item.textEdit && !primary) || additional.some(edit => !edit)) return null
@@ -46,7 +46,7 @@ function completionOption(item, doc, headerDelimiter, markup) {
     apply(view, completion, from, to) {
       const state = view.state
       if (state.doc !== doc) return
-      const change = primary ? { ...primary } : { from, to, insert: item.insertText ?? label }
+      const change = primary ? { ...primary } : { from, to, insert: item.insertText ?? (markup === 'toml' ? display : label) }
       if (headerDelimiter && change.insert.endsWith(headerDelimiter) &&
           state.sliceDoc(change.to, change.to + 1) === headerDelimiter) change.to++
       if (markup && item.insertTextFormat === 2 && !additional.length) {
@@ -204,7 +204,8 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
     const from = header ? pos - headerPath.split('/').at(-1).length : word?.from ?? pos
     const before = state.sliceDoc(Math.max(line.from, from - 2), from)
     const member = before.endsWith('.') || (cpp() && before.endsWith('->')) || ((cpp() || rust()) && before.endsWith('::'))
-    if (web && !context.explicit && !word && !(web === 'json' && /["{,]\s*$/.test(prefix)) && !(web === 'vue' && (prefix.endsWith('@') || member)) && !/(?:<\/?|[:=]["']?|:\s+|<[\w-]+\s+)$/.test(prefix)) return null
+    const tomlTrigger = web === 'toml' && /[=,{\["']\s*$/.test(prefix)
+    if (web && !context.explicit && !word && !tomlTrigger && !(web === 'json' && /["{,]\s*$/.test(prefix)) && !(web === 'vue' && (prefix.endsWith('@') || member)) && !/(?:<\/?|[:=]["']?|:\s+|<[\w-]+\s+)$/.test(prefix)) return null
     if (!web && !header && !context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
       return null
     const syntaxPosition = header ? line.from + prefix.indexOf('#') + 1 : pos

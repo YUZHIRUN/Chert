@@ -7,6 +7,10 @@ const cssRules = {
   emptyRules: { label: '空规则集', level: 3, warningsOnly: true },
 }
 export const languageRules = {
+  yaml: {
+    'yaml-syntax': { label: 'YAML 语法与重复键', level: 1 },
+    'yaml-schema': { label: 'Schema 不匹配', level: 2 },
+  },
   xml: {
     'xml-syntax': { label: 'XML 语法', level: 1 },
     'xml-schema': { label: 'XSD 不匹配', level: 2 },

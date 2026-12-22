@@ -1,4 +1,4 @@
-import { HighlightStyle, LanguageSupport } from '@codemirror/language'
+import { HighlightStyle, LanguageSupport, LRLanguage, foldInside, foldNodeProp } from '@codemirror/language'
 import { styleTags, tagHighlighter, tags } from '@lezer/highlight'
 import { loadMode, syntaxVersion } from './languagePackages.js'
 import { languages } from '../desktop/languages.ts'
@@ -17,6 +17,26 @@ async function javascriptLanguage(tab) {
     'MethodDeclaration/PropertyDefinition': tags.function(tags.propertyName),
   })
 }
+function foldTomlTable(node, state) {
+  const header = node.firstChild
+  if (!header) return null
+  const from = state.doc.lineAt(header.to).to
+  const to = node.lastChild?.to
+  return to > from ? { from, to } : null
+}
+
+async function tomlLanguage() {
+  const { parser } = await import('lezer-toml')
+  return new LanguageSupport(LRLanguage.define({
+    name: 'toml',
+    parser: parser.configure({ props: [
+      styleTags({ 'TableHeader! ArrayTableHeader!': tags.namespace }),
+      foldNodeProp.add({ Table: foldTomlTable, ArrayTable: foldTomlTable, InlineTable: foldInside, Array: foldInside }),
+    ] }),
+    languageData: { commentTokens: { line: '#' }, closeBrackets: { brackets: ['[', '{', "'", '"'] } },
+  }))
+}
+
 const loadCpp = () => import('@codemirror/lang-cpp').then(({ cpp }) => cpp())
 const langs = {
   cpp: loadCpp,
@@ -28,6 +48,10 @@ const langs = {
   css: () => import('@codemirror/lang-css').then(module => module.css()),
   xml: () => import('@codemirror/lang-xml').then(module => module.xml()),
   json: () => import('@codemirror/lang-json').then((m) => m.json()),
+  toml: tomlLanguage,
+  yaml: () => import('@codemirror/lang-yaml').then(({ yaml }) => withRoles(yaml(), {
+    BoolLiteral: tags.keyword, Literal: tags.string, 'Key!': tags.propertyName,
+  })),
   javascript: javascriptLanguage,
   markdown: () => import('@codemirror/lang-markdown').then((m) => m.markdown()),
 }

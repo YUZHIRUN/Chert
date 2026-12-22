@@ -24,6 +24,8 @@ type Binding = {
   generation: number
 }
 const releases: Record<Tool, Release[]> = {
+  'yaml-language-server': [{ version: supportCatalog.yaml.version, url: '', archive: '',
+    files: '445613fa16fa1dbc8f66c98982a028e9c1ac9e21cb75a09ac64809e324864090' }],
   'xml-tools': [{ version: supportCatalog.xml.version, url: '', archive: '',
     files: 'f86b1ce4dc0d84437ca4c3d748ded6629062141ffd1b24849c2b12e4b65f409c' }],
   'vscode-json': [{ version: supportCatalog.jsonService.version, url: '', archive: '',
@@ -82,12 +84,12 @@ function supported(tool: Tool) {
 function location(binding: Binding) {
   return binding.source === 'local' ? binding.folder : join(directory(), binding.folder)
 }
-const managedName = /^(xml-tools|vscode-json|tailwindcss|vue-language-tools|web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
+const managedName = /^(yaml-language-server|xml-tools|vscode-json|tailwindcss|vue-language-tools|web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
 function managedOnly(tool: Tool | 'typescript') {
   return workerTool(tool) || tool === 'tailwindcss'
 }
 function workerTool(tool: Tool | 'typescript') {
-  return tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'xml-tools' || tool === 'vscode-json'
+  return tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'xml-tools' || tool === 'vscode-json' || tool === 'yaml-language-server'
 }
 function validBinding(binding: Binding, tool: Tool) {
   if (managedOnly(tool) && binding?.source === 'local') return false
@@ -370,6 +372,7 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
       throw Error('无法保存安装记录。原有工具和设置已保留。')
     }
     installed = next
+    if (group === 'yaml') dataChannels.yaml.stop()
     if (group === 'xml') dataChannels.xml.stop()
     if (group === 'jsonService') dataChannels.json.stop()
     if (group === 'tailwind') {
@@ -407,7 +410,7 @@ export async function tailwindCompletion(root: string, path: string, prefix: str
   return installed.tailwind === item ? result : null
 }
 
-export function markupBinding(language: 'html' | 'css' | 'vue' | 'xml' | 'json') {
+export function markupBinding(language: 'html' | 'css' | 'vue' | 'xml' | 'json' | 'yaml') {
   const group = servicePackage(language) as SupportGroup
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + supportCatalog[group].name + '。')

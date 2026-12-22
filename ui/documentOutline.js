@@ -15,6 +15,8 @@ const parsers = {
   rust: () => import('@codemirror/lang-rust').then(({ rustLanguage }) => rustLanguage.parser),
   markdown: () =>
     import('@codemirror/lang-markdown').then(({ markdownLanguage }) => markdownLanguage.parser),
+  yaml: () => import('@codemirror/lang-yaml').then(({ yamlLanguage }) => yamlLanguage.parser),
+  toml: () => import('lezer-toml').then(({ parser }) => parser),
   xml: () => import('@codemirror/lang-xml').then(({ xmlLanguage }) => xmlLanguage.parser),
   json: () => import('@codemirror/lang-json').then(({ jsonLanguage }) => jsonLanguage.parser),
 }
@@ -114,6 +116,17 @@ function symbolFor(node, family, doc) {
       from: name.from,
       end: node.to,
     }
+  }
+  if (family === 'toml') {
+    if (node.name === 'Table' || node.name === 'ArrayTable') {
+      return named(node.name === 'Table' ? '表' : '表数组', node.firstChild?.firstChild ?? null)
+    }
+    if (node.name === 'Pair') return named('键', node.firstChild)
+  }
+  if (family === 'yaml' && node.name === 'Pair') {
+    const value = node.lastChild?.name
+    const kind = value === 'BlockMapping' ? '分组' : value === 'BlockSequence' ? '列表' : '键'
+    return named(kind, node.getChild('Key'))
   }
   const declaration = declarations[family]?.[node.name]
   if (declaration) {

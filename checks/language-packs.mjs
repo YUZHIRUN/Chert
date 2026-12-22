@@ -216,11 +216,11 @@ try {
   await button('SQL').click()
   await button('安装').click()
   await panel().getByText('已是最新版本').waitFor()
-  for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp', 'yaml', 'toml']) {
+  for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp']) {
     await page.evaluate(id => window.chert.changeLanguage(id, 'install'), id)
   }
   await checkRoles()
-  for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp', 'yaml', 'toml', 'sql']) {
+  for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp', 'sql']) {
     const exports = await page.evaluate(async id => Object.keys(await import('chert-mode://' + id + '/6.5.5.js')), id)
     const parser = { powershell: 'powerShell', sql: 'standardSQL' }[id] ?? id
     assert(exports.includes(parser), 'Missing parser ' + parser)

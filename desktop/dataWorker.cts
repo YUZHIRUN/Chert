@@ -4,10 +4,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readFile, realpath, readdir, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 type Request = {
   id: number
-  language: 'xml' | 'json'
+  language: 'xml' | 'json' | 'yaml'
   method: 'syncDocument' | 'completion' | 'formatDocument'
   text: string
   path: string
@@ -47,16 +48,29 @@ async function localText(root: string | undefined, file: string, limit: number) 
   if (local) return (await readFile(local.path, 'utf8')).replace(/^\uFEFF/, '')
 }
 
-type JsonIssue = {
-  range: { start: Position; end: Position }; message: string; severity: number; code?: number
+type Issue = {
+  range: { start: Position; end: Position }; message: string; severity: number; code?: number; source?: string
 }
 
-async function jsonDocument(request: Request) {
-  const { TextDocument, getLanguageService, ErrorCode } = tools('vscode-json-languageservice')
-  const doc = TextDocument.create(pathToFileURL(request.path).href, 'json', request.id, request.text)
+function yamlValues(text: string) {
+  const { parseAllDocuments } = tools('yaml')
+  return parseAllDocuments(text, { intAsBigInt: true }).map((doc: { errors: unknown[]; toJS: (options: object) => unknown }) => {
+    if (doc.errors.length) throw Error('请先修复 YAML 语法。')
+    return doc.toJS({ mapAsMap: true, maxAliasCount: 50 })
+  })
+}
+
+async function structuredDocument(request: Request) {
+  const yaml = request.language === 'yaml'
+  const base = 'yaml-language-server/out/src/languageservice/'
+  const { TextDocument } = tools('vscode-languageserver-textdocument')
+  const { getLanguageService, ErrorCode } = tools(yaml ? base + 'yamlLanguageService.js' : 'vscode-json-languageservice')
+  const doc = TextDocument.create(pathToFileURL(request.path).href, request.language, request.id, request.text)
+  const language = request.language.toUpperCase()
   let schema: Status | undefined
   let files = 0
   const service = getLanguageService({
+    clientCapabilities: { textDocument: { completion: { completionItem: { snippetSupport: true } } } },
     workspaceContext: {
       resolveRelativePath(reference: string, resource: string) {
         return new URL(reference, resource).href
@@ -69,36 +83,54 @@ async function jsonDocument(request: Request) {
         if (/\.json$/i.test(file)) {
           const contents = await localText(request.root, file, 512 * 1024)
           if (contents !== undefined) {
-            schema ??= { label: 'JSON · Schema', detail: file }
+            schema ??= { label: language + ' · Schema', detail: file }
             return contents
           }
         }
       }
-      schema = { label: 'JSON · 仅语法', detail: '未加载工程内的本地 Schema', warning: true }
+      schema = { label: language + ' · 仅语法', detail: '未加载工程内的本地 Schema', warning: true }
       throw Error(schema.detail)
     },
   })
-  const tree = service.parseJSONDocument(doc)
+  // The upstream cache otherwise keeps every visited YAML document for the lifetime of a busy worker.
+  if (yaml) tools(base + 'parser/yaml-documents.js').yamlDocumentsCache.clear()
+  if (yaml) service.configure({ validate: true, completion: true, format: true, yamlVersion: '1.2' })
+  if (yaml && request.method === 'formatDocument') {
+    const before = yamlValues(request.text)
+    const edits = await service.doFormat(doc, { tabSize: request.options?.tabSize ?? 2 })
+    if (edits.length && (edits.length !== 1 || !isDeepStrictEqual(before, yamlValues(edits[0].newText))))
+      throw Error('格式化会改变 YAML 内容，已保留原文。')
+    return edits
+  }
+  const tree = yaml ? undefined : service.parseJSONDocument(doc)
   if (request.method === 'completion') {
     const result = await service.doComplete(doc, { line: request.line, character: request.column }, tree)
     return result.items.slice(0, 300).map((item: { label: string; command?: { command: string } }) => ({
       ...item, filterText: item.label.replace(/^"|"$/g, ''), suggest: item.command?.command === 'editor.action.triggerSuggest',
     }))
   }
-  const diagnostics: JsonIssue[] = await service.doValidation(doc, tree, {
+  const diagnostics: Issue[] = yaml ? await service.doValidation(doc) : await service.doValidation(doc, tree, {
     comments: 'error', trailingCommas: 'error', schemaValidation: 'warning', schemaRequest: 'warning',
   })
+  const schemaError = yaml ? tools(base + 'jsonLanguageTypes.js').ErrorCode.SchemaResolveError : ErrorCode.SchemaResolveError
   const items: Finding[] = []
-  for (const { code, message, severity, range: { start, end } } of diagnostics) {
-    if (code === ErrorCode.SchemaResolveError) {
-      schema = { label: 'JSON · 仅语法', detail: message, warning: true }
+  for (const { code, source, message, severity, range: { start, end } } of diagnostics) {
+    let rule = String(code ?? 0)
+    if (code === schemaError) {
+      schema = { label: language + ' · 仅语法', detail: message, warning: true }
       continue
     }
+    if (yaml) {
+      if (source?.startsWith('yaml-schema')) {
+        if (schema?.warning) continue
+        rule = 'yaml-schema'
+      } else if (severity === 1) rule = 'yaml-syntax'
+    } else if (code === ErrorCode.DuplicateKey) rule = 'json-duplicate'
+    else if (code === ErrorCode.EnumValueMismatch || (schema && (!code || code === ErrorCode.Deprecated)))
+      rule = 'json-schema'
     items.push({
       line: start.line, column: start.character, endLine: end.line, endColumn: end.character,
-      severity, message, code: code === ErrorCode.DuplicateKey ? 'json-duplicate' :
-        code === ErrorCode.EnumValueMismatch || (schema && (!code || code === ErrorCode.Deprecated))
-          ? 'json-schema' : String(code ?? ErrorCode.Undefined),
+      severity, message, code: rule,
     })
     if (items.length >= 200) break
   }
@@ -322,7 +354,7 @@ async function xmlDocument(request: Request) {
 
 parentPort?.on('message', async (request: Request) => {
   try {
-    const result = await (request.language === 'xml' ? xmlDocument(request) : jsonDocument(request))
+    const result = await (request.language === 'xml' ? xmlDocument(request) : structuredDocument(request))
     parentPort?.postMessage({ id: request.id, result })
   } catch (error) {
     parentPort?.postMessage({ id: request.id, error: String(error) })

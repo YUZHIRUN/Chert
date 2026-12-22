@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 首批 XML / ARXML 与 JSON 已通过 Windows 功能验证，接下来继续 TOML 和 YAML。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -98,7 +98,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | PHP、Ruby、SQL | 基础编辑 | 按配套工具能力验证导航、补全或格式化。SQL 验证适用方言的语法及格式 | R12 |
 | XML、ARXML | R12.5C 已验证对象大纲、折叠、标签补全、语法与本地 XSD 校验、格式化 | 多语言资源与兼容性回归 | R12.6 |
 | JSON | R12.5C 已验证键大纲、属性与枚举补全、本地 Schema 校验，沿用 Prettier 格式化 | 多语言资源与兼容性回归 | R12.6 |
-| TOML、YAML | TOML 已有 Taplo 诊断和格式化，YAML 有可选语法包 | 结构导航、补全、校验及格式化，匹配工程配置或 Schema | R12.5C |
+| TOML、YAML | R12.5C 已验证大纲、折叠、键与值补全、诊断、Schema 校验和格式化 | 多语言资源与兼容性回归 | R12.6 |
 | Docker、Makefile | 基础编辑 | 验证 Dockerfile 指令和 Makefile 缩进等格式特性 | R12 |
 | Markdown | 源码着色、实时预览、并排与标题定位已验收 | 继续覆盖工作区图文链接和两套主题 | R07 |
 
@@ -326,11 +326,11 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 #### R12.1A 统一入口
 
 - 「语言工具」随当前文件选择语言，按已安装和可安装分组。可搜索语言、扩展名或工具名称，使用方向键与回车选择。两个分组共用一个滚动列表，左右拖动列表与详情之间的分隔条调整宽度，自动记住比例，双击复位。C/C++ 语法着色、行内提示、保存时格式化、工程数据库、IAR 配置与工具链归在同一详情页，状态栏仍可直接进入。
-- 内置 C/C++、JavaScript / TypeScript、Rust、Vue、HTML、CSS、JSON、Markdown、XML 共 9 组。语法着色按需加载，C/C++ 服务可单独停用。
+- 内置 C/C++、JavaScript / TypeScript、Rust、Vue、HTML、CSS、JSON、Markdown、XML、TOML、YAML 共 11 组。语法着色按需加载，C/C++ 服务可单独停用。
 
 #### R12.1B 按需安装语法包
 
-- 支持 Python、TOML、YAML、Java、C#、PowerShell、Ruby、Shell 和 SQL。首次打开时可以安装、稍后处理或对该语言不再提示。未安装时可作为文本编辑。设置中可在线安装、离线安装、更新、停用和卸载。
+- 支持 Python、Java、C#、PowerShell、Ruby、Shell 和 SQL。首次打开时可以安装、稍后处理或对该语言不再提示。未安装时可作为文本编辑。设置中可在线安装、离线安装、更新、停用和卸载。
 - 按用户共享 CodeMirror 官方 @codemirror/legacy-modes 压缩包，同版本复用一份缓存，卸载最后一个使用该版本的语言后清理。只接受内置 SHA-512 校验通过的 6.5.4 和 6.5.5 原包。按语言读取对应语法模块，不运行安装脚本。此处仅提供语法着色，未接入通用插件平台和外部语言服务下载。
 - 回归时先在 artifacts/r12-sources 放置两个官方包（npm pack @codemirror/legacy-modes@6.5.4 @codemirror/legacy-modes@6.5.5 --ignore-scripts），再执行 node checks/language-packs.mjs artifacts/r12-sources artifacts/r12-packages。追加 --online 可验证联网升级。
 
@@ -436,11 +436,20 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 执行 `node checks/data-languages.mjs --online --idle`，验证在线安装、空闲释放和按需恢复。离线将 `desktop/webTools.cts` 中的 XML、JSON 及协议依赖原包和 W3C 的 `xml.xsd` 放入 `artifacts/r125c/sources`，执行 `node checks/data-languages.mjs --project=E:\Project\e_AutosarStudio`。截图位于 `artifacts/r125c/screens`。
 - S32K324 实测。用工程内的 `AUTOSAR_00048.xsd` 校验 `Com.arxml` 通过，291 个大纲项，`ASC_CurrentLevel_ASC2` 跳到第 292 行。`Ecu_Extract.arxml` 有 7 个空 SYMBOL 和 1 个包含斜杠的 SHORT-NAME，问题列表可定位。工程缺少 `AUTOSAR_00050.xsd`，`MCAL/demo.arxml` 保留语法分析。验证前后逐字节核对原文件。
 
+#### R12.5C TOML 和 YAML（Windows x64）
+
+- TOML 使用 lezer-toml，YAML 使用 CodeMirror YAML。语法按文件加载，未安装增强工具时也能着色、折叠和通过 `Ctrl+F12` 导航。大纲区分 TOML 表、表数组和键，以及 YAML 分组、列表和键。
+- 在「语言工具」按需安装 Taplo 0.10.0 或 Red Hat YAML Language Server 2.0.0。两者支持键名、枚举值补全和 `Ctrl+Space`，`Ctrl+Alt+L` 格式化可撤销，保存时格式化单独开启。
+- TOML 的 Schema 补全与校验默认关闭。可信工程可按根目录开启，Taplo 识别 `#:schema ./vehicle.json`，也可能访问工程指定的远程 Schema。默认不加载公共 Schema 目录。
+- YAML 仅加载工程内的本地 JSON Schema，例如 `# yaml-language-server: $schema=./vehicle.json`。引用不可用时保留语法检查。独立增强包下载约 4.13 MiB，首次使用才启动工作线程，空闲约 30 秒释放。超过 262,144 个字符时暂停智能分析，保留基础编辑和大纲。格式化前后核对各文档的解析值。
+- 执行 `node checks/data-languages.mjs --config --online --idle` 验证安装、按需启动、空闲释放及重新激活。离线测试用 `artifacts/r12-support/sources` 下的 Taplo 原包和 `artifacts/r125c/settings-sources` 下的 20 个 npm 原包。执行 `node checks/data-languages.mjs --config --workflow=E:/Project/f_Chert/.github/workflows/autofix_pr.yml` 验证真实文件，截图在 `artifacts/r125c/screens`。
+- Chert 的 `Cargo.toml` 有 63 个大纲项，从 dependencies 跳至第 26 行 tree-sitter-cpp。工作流 `autofix_pr.yml` 有 127 项，从 jobs 跳至第 19 行 run_autofix。两份原文件验证前后逐字节一致。回归覆盖 24,000 行 YAML 粘贴与撤销、32,768 行数据的大文件打开、停用释放，以及改好 TOML 重复键后立即切到 YAML 时旧诊断清除。
+
 #### 逐语言优化默认诊断策略（LG-05）
 
 - R12.4 已验证共用分级机制和 Python 的首版默认策略。C、C++、JavaScript、TypeScript、TOML 当前沿用服务原始级别，后续逐一复核。语言矩阵中的其他语言在接入诊断时同步调优。仅支持着色或格式化的语言标记为暂不适用。
 - 每种语言先在真实工程和可重复的小样例中核对语言服务返回的规则编号、原始级别及实际影响。优先保留语法错误和明确阻止构建的问题为错误，按语言区分类型风险、运行风险与未使用项。证据不足时保留服务原级别。工程关闭的规则不额外启用，更新默认值时保留用户单独配置。
-- C 和 C++ 分别核对缺少头文件、未声明符号及编译配置差异。JavaScript 和 TypeScript 分别核对工程检查选项、类型错误与未使用项。Python 继续对照解释器和 Pyright 工程配置。TOML 核对重复键和语法错误。
+- C 和 C++ 分别核对缺少头文件、未声明符号及编译配置差异。JavaScript 和 TypeScript 分别核对工程检查选项、类型错误与未使用项。Python 继续对照解释器和 Pyright 工程配置。TOML 的重复键和语法错误保留 Taplo 原始级别。YAML 的语法错误与重复键标红，Schema 不匹配标黄。
 - Rust 已验证类型不匹配 `E0308` 保持错误，同位置同编号的 rust-analyzer 和 rustc 主错误合并为一条。`unused_mut` 和 `unused_variables` 的普通警告只涉及清理建议，默认显示为提示。`deny` 升为错误时保留错误级别，用户设置优先。同位置的修复建议收在快速修复菜单。
 - HTML 用解析树核对标签配对，忽略合法省略的结束标签。缺失必要的结束标签和重复属性显示错误，重复 ID 显示警告。CSS 缺少属性值保留错误，未知属性保留警告，空规则集的普通警告降为提示，便于逐步编写样式。内嵌 CSS 归入 HTML 文档的诊断设置。
 - Vue 组件结构、模板和脚本的语法错误按区块定位，不叠加 HTMLHint 检查。内嵌 CSS 沿用 CSS 默认级别，单独归入 Vue 设置。

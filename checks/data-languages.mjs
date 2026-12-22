@@ -10,7 +10,8 @@ const scratch = await mkdtemp(join(tmpdir(), 'chert-data-'))
 const root = join(scratch, '车身控制')
 const profile = join(scratch, 'profile')
 const output = resolve('artifacts/r125c/screens')
-const sources = resolve('artifacts/r125c/sources')
+const config = process.argv.includes('--config')
+const sources = resolve(config ? 'artifacts/r125c/settings-sources' : 'artifacts/r125c/sources')
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 const errors = []
@@ -61,10 +62,15 @@ async function install(language, name) {
   else {
     await app.evaluate(({ dialog }, sources) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [sources] })
-    }, sources)
+    }, language === 'TOML' ? resolve('artifacts/r12-support/sources/taplo-0.10.0-windows-x86_64.gz') : sources)
     await box.getByRole('button', { name: /离线安装/ }).click()
   }
   await box.getByRole('switch', { name: name + ' 服务' }).waitFor({ timeout: 45000 })
+  if (language === 'TOML') {
+    const schema = box.getByRole('switch', { name: /TOML Schema/ })
+    assert.equal(await schema.getAttribute('aria-checked'), 'false')
+    await schema.click()
+  }
   await button('完成').click()
   console.log(language, '安装成功')
 }
@@ -77,6 +83,158 @@ async function edit(value) {
 }
 const workers = () => app.evaluate(() => globalThis.dataThreads)
 const suggestion = label => page.locator('.cm-completionLabel').filter({ hasText: label }).first()
+async function checkStructure(label) {
+  await button('当前文件大纲').click()
+  await choice(label).first().waitFor()
+  await press('Escape')
+  await page.locator('.cm-foldGutter .fold-marker.is-expanded').first().click({ force: true })
+  await page.locator('.cm-foldPlaceholder').first().click()
+}
+
+async function accept(label, expected, screenshot) {
+  await press('Control+Space')
+  await suggestion(label).waitFor()
+  await page.waitForTimeout(110)
+  if (screenshot) await shot(screenshot)
+  await suggestion(label).click()
+  await waitText(expected)
+}
+
+async function configFixtures() {
+  const toml = join(root, 'vehicle.toml')
+  const directive = '#:schema ./vehicle.json\n'
+  const settings = directive + 'network = "CAN"\nbitrate = 500000\n\n[controller]\nname = "车身"\n\n[[frames]]\nid = 18\n'
+  const header = '# yaml-language-server: $schema=./vehicle.json\n'
+  const mapping = header + 'network: CAN\nbitrate: 500000\ncontroller:\n  name: 车身\n  frames:\n    - id: 18\n'
+  await writeFile(join(root, 'vehicle.json'), JSON.stringify({
+    type: 'object', properties: {
+      network: { type: 'string', enum: ['CAN', 'LIN'] },
+      bitrate: { type: 'integer', description: '总线速率' },
+    },
+  }))
+  await writeFile(toml, settings)
+  await writeFile(join(root, 'bus.yaml'), mapping)
+  await writeFile(join(root, 'large.yml'), '# metadata\n' + 'a: true\n'.repeat(32768))
+  await launch(root, toml, 'network')
+  await checkStructure('controller')
+  assert.equal((await workers()).created, 0)
+  await install('TOML', 'Taplo')
+  await status('Taplo 已连接')
+  await edit(directive + 'bit')
+  await accept('bitrate', 'bitrate =')
+  await edit(directive + 'network = ')
+  await accept('LIN', 'network = "LIN"', 'toml-values')
+  await edit(settings)
+  await press('Control+Home')
+  await press('ArrowDown')
+  await press('End')
+  await press('ArrowLeft')
+  await press('Shift+ArrowLeft')
+  await press('Shift+ArrowLeft')
+  await press('Shift+ArrowLeft')
+  await page.keyboard.type('L')
+  await finding('error').waitFor()
+  await accept('LIN', 'network = "LIN"', 'toml-completion')
+  await finding('error').waitFor({ state: 'hidden' })
+  await edit('speed = 2\nspeed = 5')
+  await finding('error').waitFor()
+  await edit('[controller]\nname="车身"')
+  await finding('error').waitFor({ state: 'hidden' })
+  await press('Control+Alt+l')
+  await waitText('name = "车身"')
+  await press('Control+z')
+  await waitText('name="车身"')
+  await edit('conflict = 1\nconflict = 2')
+  await finding('error').waitFor()
+  await edit(settings)
+  await press('Control+s')
+  console.log('TOML 表大纲、折叠、键和值补全、重复键、格式化及撤销通过')
+  await tree('bus.yaml').dblclick()
+  await waitText('network: CAN')
+  await checkStructure('frames')
+  assert.equal((await workers()).created, 0)
+  await install('YAML', 'YAML Language Server')
+  await status('YAML · Schema')
+  await button('问题').click()
+  await page.locator('#chert-problems').getByText('vehicle.toml').waitFor({ state: 'hidden' })
+  await button('问题').click()
+  await edit(mapping.replace('CAN', 'unknown'))
+  await finding('warning').waitFor()
+  await shot('yaml-schema')
+  await edit('speed: 2\nspeed: 5')
+  await finding('error').waitFor()
+  await edit(mapping.replace('./vehicle.json', 'https://example.invalid/vehicle.json'))
+  await status('YAML · 仅语法')
+  await page.locator('.cm-chert-diagnostic').first().waitFor({ state: 'hidden' })
+  await edit(header + 'bit')
+  await accept('bitrate', 'bitrate:')
+  await edit(mapping.replace('CAN', ''))
+  await press('Control+Home')
+  await press('ArrowDown')
+  await press('End')
+  await accept('LIN', 'network: LIN', 'yaml-values')
+  // Send large edits through CodeMirror's paste handler. Input.insertText creates a DOM node per line.
+  await press('Control+a')
+  await editor.evaluate(element => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', Array.from({ length: 8000 },
+      (_, index) => 'frame_' + index + ':\n  id: ' + index + '\n  enabled: true\n').join(''))
+    const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })
+    if (element.dispatchEvent(event)) throw Error('编辑器未处理粘贴')
+  })
+  await status('YAML Language Server · 已暂停')
+  await waitText('frame_7999:')
+  await press('Control+z')
+  await waitText('network: LIN')
+  console.log('YAML 大文件暂停分析、撤销及恢复通过')
+  await edit('frames: [1,2,3]\n# 保留注释')
+  await press('Control+Alt+l')
+  await waitText('[1, 2, 3]')
+  await waitText('# 保留注释')
+  await press('Control+z')
+  await waitText('[1,2,3]')
+  await edit(mapping)
+  await press('Control+s')
+  await status('YAML · Schema')
+  assert.equal((await workers()).created, 1)
+  if (process.argv.includes('--idle')) {
+    const until = Date.now() + 36000
+    while ((await workers()).running && Date.now() < until) await page.waitForTimeout(500)
+    assert.equal((await workers()).running, 0)
+    await edit(mapping.replace('CAN', 'unknown'))
+    await finding('warning').waitFor()
+    assert.equal((await workers()).running, 1)
+    await edit(mapping)
+    await press('Control+s')
+    await finding('warning').waitFor({ state: 'hidden' })
+    console.log('YAML 空闲释放及重新激活通过')
+  }
+  await button('工作台设置').click()
+  await page.getByRole('tab', { name: '语言工具', exact: true }).click()
+  const select = language => page.locator('#language-directory').getByRole('button', { name: language, exact: true }).click()
+  await select('YAML')
+  const service = page.getByRole('switch', { name: 'YAML Language Server 服务' })
+  await service.click()
+  await page.locator('[aria-label="YAML Language Server 服务"][aria-checked="false"]').waitFor()
+  await button('完成').click()
+  await tree('large.yml').dblclick()
+  await waitText('# metadata')
+  assert.equal((await workers()).running, 0)
+  const created = (await workers()).created
+  await button('工作台设置').click()
+  await page.getByRole('tab', { name: '语言工具', exact: true }).click()
+  await select('YAML')
+  await service.click()
+  await page.locator('[aria-label="YAML Language Server 服务"][aria-checked="true"]').waitFor()
+  await button('完成').click()
+  await status('YAML Language Server · 已暂停')
+  assert.equal((await workers()).created, created)
+  await tree('bus.yaml').dblclick()
+  await status('YAML · Schema')
+  assert.equal((await workers()).running, 1)
+  console.log('YAML 键大纲、折叠、补全、诊断、远程 Schema 降级、格式化与撤销、停用释放及大文件跳过通过')
+}
+
 async function fixtures() {
   const xml = join(root, 'Vehicle.xml')
   await writeFile(xml, sample)
@@ -209,6 +367,33 @@ async function fixtures() {
     console.log('空闲释放两个工作线程，重新编辑仅启动 JSON')
   }
 }
+async function realConfig(path, language, key, scope) {
+  const original = await readFile(path)
+  const rows = await documentOutline(null, original.toString('utf8'), language)
+  const target = rows.find(row => row.name === key && row.scope === scope)
+  assert.ok(target)
+  await app.close()
+  await launch(dirname(path), path, rows[0].name)
+  await status(language === 'toml' ? 'Taplo 已连接' : 'YAML Language Server 就绪')
+  if (language === 'yaml') {
+    await button('切换主题').click()
+    await page.getByRole('menuitemradio', { name: '深色', exact: true }).click()
+    if (await button('暂不使用').isVisible()) await button('暂不使用').click()
+  }
+  await button('当前文件大纲').click()
+  if (language === 'toml') {
+    await page.getByPlaceholder('筛选文件符号').fill('tree-sitter')
+    await choice('git').filter({ hasText: 'tree-sitter-cpp' }).waitFor()
+  }
+  await choice(key).first().waitFor()
+  await shot(language + '-outline')
+  await choice(key).first().click()
+  await page.locator('.cm-activeLine').filter({ hasText: key }).waitFor()
+  await shot(language + '-code')
+  assert.ok((await readFile(path)).equals(original))
+  console.log(basename(path), rows.length, '项，定位', scope, key, '第', target.line + 1, '行，原文件未改动')
+}
+
 async function realProject(project) {
   const path = join(project, 'SampleProject_S32K324/BSW/BSW_Builder/S32K324/Com.arxml')
   const bytes = await readFile(path)
@@ -270,7 +455,13 @@ async function realProject(project) {
 try {
   await mkdir(root)
   await mkdir(output, { recursive: true })
-  await fixtures()
+  if (config) await configFixtures()
+  else await fixtures()
+  const workflow = process.argv.find(value => value.startsWith('--workflow='))
+  if (config && workflow) {
+    await realConfig(resolve('Cargo.toml'), 'toml', 'tree-sitter-cpp', 'dependencies')
+    await realConfig(resolve(workflow.slice('--workflow='.length)), 'yaml', 'run_autofix', 'jobs')
+  }
   const project = process.argv.find(value => value.startsWith('--project='))
   if (project) {
     await app.close()
@@ -279,8 +470,12 @@ try {
   assert.deepEqual(errors, [])
 } catch (error) {
   if (page && !page.isClosed()) {
-    await shot('data-failure')
-    console.log((await page.locator('body').innerText()).slice(-550), errors)
+    try {
+      await shot(config ? 'config-failure' : 'data-failure')
+      console.log((await page.locator('body').innerText()).slice(-550), errors)
+    } catch (reason) {
+      console.warn(reason.message)
+    }
   }
   throw error
 } finally {
