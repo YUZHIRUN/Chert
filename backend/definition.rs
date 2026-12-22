@@ -432,16 +432,13 @@ impl Service {
         result
     }
 
-    pub fn release_idle(&mut self) {
+    pub fn next_release(&self) -> Option<Instant> {
+        self.clients.values().filter_map(Client::release_at).min()
+    }
+
+    pub fn release_idle(&mut self, now: Instant) {
         self.clients.retain(|_, client| {
-            let idle_seconds = if client.server.id() == "rust-analyzer" {
-                15
-            } else {
-                300
-            };
-            (!client.documents.is_empty()
-                || client.last_use.elapsed() < Duration::from_secs(idle_seconds))
-                && client.connection.check().is_ok()
+            client.release_at().is_none_or(|at| at > now) && client.connection.check().is_ok()
         });
     }
 
@@ -515,6 +512,13 @@ fn workspace_edits(edit: &Value) -> Result<Value> {
 }
 
 impl Client {
+    fn release_at(&self) -> Option<Instant> {
+        // Keep a short grace period for tab replacement. Index progress renews the lease.
+        self.documents
+            .is_empty()
+            .then(|| self.last_use + Duration::from_secs(5))
+    }
+
     fn start(root: PathBuf, server: Server, compilation: CompilationOptions) -> Result<Self> {
         let (command, options, settings) = server.launch(&root, &compilation)?;
         let events: Observer = Arc::default();

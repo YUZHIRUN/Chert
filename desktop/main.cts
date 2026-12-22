@@ -15,6 +15,7 @@ import { writeFile, rename, mkdir, realpath, stat, open as openHandle } from 'no
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gitRequest } from './git.cjs'
+import { retireUnusedWorkers } from './webTools.cjs'
 import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from './iar.cjs'
 import { WindowTerminals } from './terminal.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
@@ -446,7 +447,26 @@ handle('findFile', (state, text: string, details = false, filters: SearchFilters
 })
 handle('list', (state, path: string) => state.workspace.list(path))
 handle('open', (state, path: string) => state.workspace.open(path))
-handle('closeFile', (state, path: string) => state.workspace.closeFile(path))
+let checkingWorkers = false
+function checkWorkerUsage() {
+  if (checkingWorkers) return
+  checkingWorkers = true
+  // A close-all can remove many tabs in one turn. Workers are shared across windows.
+  setImmediate(() => {
+    checkingWorkers = false
+    const open = new Set<string>()
+    for (const state of windows.values()) {
+      for (const path of state.workspace.opened) open.add(languageOf(path))
+    }
+    retireUnusedWorkers(open)
+  })
+}
+
+handle('closeFile', (state, path: string) => {
+  const result = state.workspace.closeFile(path)
+  checkWorkerUsage()
+  return result
+})
 
 // Two windows can edit the same file. Serialize the backend's version check and replacement across workers.
 const saves = new Map<string, Promise<unknown>>()
@@ -965,6 +985,7 @@ function makeWindow(record: SavedWindow, paths: string[]) {
     finishConfirmation(state, false)
     state.flush?.reject(Error('窗口已关闭。'))
     windows.delete(id)
+    if (windows.size) checkWorkerUsage()
     void state.terminals.shutdown()
     state.workspace.shutdown()
   })

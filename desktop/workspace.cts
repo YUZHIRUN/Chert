@@ -23,7 +23,9 @@ export class WindowWorkspace {
   private structure = false
   private fileListRevision = 0
   private lastFileListRevision?: number
-  private readonly fileChanges = new Set<string>()
+  private readonly fileChanges = new Map<string, Set<string>>()
+  private changeCost = 0
+  private readonly invalidatedRoots = new Set<string>()
   private deferRebuild?: NodeJS.Timeout
   private activeFileSearches = 0
   private fastFileScan = false
@@ -91,7 +93,30 @@ export class WindowWorkspace {
     this.fileListRevision++
     this.fastFileScan = false
     this.lastFileListRevision = undefined
+    this.clearFileChanges()
+  }
+
+  private clearFileChanges() {
     this.fileChanges.clear()
+    this.invalidatedRoots.clear()
+    this.changeCost = 0
+  }
+
+  private recordFileChange(path: string, folder: string) {
+    if (this.invalidatedRoots.has(folder)) return true
+    if (path === folder) return false
+    const parent = dirname(path)
+    const name = basename(path)
+    const siblings = this.fileChanges.get(parent)
+    if (siblings?.has(name)) return true
+    // Count the output folder once for a burst of object files. Bound both the
+    // number of directories to read and the pending strings between searches.
+    const cost = name.length + 32 + (siblings ? 0 : parent.length + 64)
+    if ((!siblings && this.fileChanges.size >= 1024) || this.changeCost + cost > 256 * 1024) return false
+    if (siblings) siblings.add(name)
+    else this.fileChanges.set(parent, new Set([name]))
+    this.changeCost += cost
+    return true
   }
 
   cancelSearch() {
@@ -110,8 +135,8 @@ export class WindowWorkspace {
         update.fileIndexCache = join(this.cacheDirectory, key + '.json')
       }
       const result = await search(update)
-      // A cancelled first pass may return in milliseconds even for a very large project.
-      if (serial === this.searchSerial && update.fileListGeneration !== undefined && update.fileListBase === undefined &&
+      // A bounded warm-up or cancelled pass says nothing about full scan time.
+      if (result !== false && serial === this.searchSerial && update.fileListGeneration !== undefined && update.fileListBase === undefined &&
           update.fileListGeneration === this.lastFileListRevision && !this.deferRebuild)
         this.fastFileScan = performance.now() - started < 500
       if (this.deferRebuild && result && typeof result === 'object' && !Array.isArray(result))
@@ -125,27 +150,34 @@ export class WindowWorkspace {
   private fileListUpdate(refresh: boolean): FileListUpdate {
     if (refresh) this.resetFileList()
     if (!this.roots.every(root => [...this.folderWatches.keys()].some(folder => within(folder, root)))) return {}
-    if (this.deferRebuild && this.lastFileListRevision !== undefined)
-      return { fileListGeneration: this.lastFileListRevision }
+    const roots = [...this.invalidatedRoots]
+    const changes = [...roots]
+    for (const [parent, names] of this.fileChanges) {
+      if (roots.some(root => within(root, parent))) continue
+      for (const name of names) changes.push(join(parent, name))
+    }
     const update = {
       fileListGeneration: this.fileListRevision,
       fileListBase: this.lastFileListRevision,
-      fileChanges: [...this.fileChanges],
+      fileChanges: changes,
     }
     this.lastFileListRevision = this.fileListRevision
-    this.fileChanges.clear()
+    this.clearFileChanges()
     return update
   }
 
-  private change(path: string, structure: boolean, git = false) {
+  private change(path: string, structure: boolean, git = false, folder = path) {
     if (structure && this.lastFileListRevision === undefined) this.fileListRevision++
     else if (structure) {
-      const overflow = this.fileChanges.size >= 1024 || this.roots.includes(path)
-      if (this.deferRebuild) this.deferRebuild.refresh()
-      else if (overflow && this.fastFileScan) this.resetFileList()
-      else if (overflow) {
-        // Windows may omit paths during builds. Restarting every time would starve searches.
-        this.fileChanges.clear()
+      this.deferRebuild?.refresh()
+      if (this.recordFileChange(path, folder)) this.fileListRevision++
+      else if (this.invalidatedRoots.size + 1 < this.folderWatches.size) {
+        // A lost notification on one recursive watch does not invalidate other roots.
+        this.invalidatedRoots.add(folder)
+        this.fileListRevision++
+      } else if (this.fastFileScan) this.resetFileList()
+      else if (!this.deferRebuild) {
+        // Keep applying known changes until a quiet period allows a complete rescan.
         this.deferRebuild = setTimeout(() => {
           if (this.activeFileSearches) {
             this.deferRebuild?.refresh()
@@ -154,9 +186,6 @@ export class WindowWorkspace {
           this.resetFileList()
           if (!this.win.isDestroyed()) this.win.webContents.send('chert:filesChanged', { refreshFileIndex: true, paths: [] })
         }, 8000)
-      } else {
-        this.fileChanges.add(path)
-        this.fileListRevision++
       }
     }
     if (git) this.gitChanged.add(path)
@@ -209,7 +238,7 @@ export class WindowWorkspace {
               this.change(join(folder, ...components.slice(0, metadata)), false, true)
             return
           }
-          this.change(name ? join(folder, name) : folder, event === 'rename' || !name)
+          this.change(name ? join(folder, name) : folder, event === 'rename' || !name, false, folder)
         })
         this.folderWatches.set(folder, watcher)
         watcher.on('error', (error) => {
@@ -227,8 +256,7 @@ export class WindowWorkspace {
     for (const path of this.opened) this.updateFileWatch(path)
     if (this.roots.length && this.cacheDirectory) {
       void this.searchFiles(false, async update => {
-        if (update.fileListGeneration !== undefined)
-          await this.backend.request('warmFiles', update)
+        return update.fileListGeneration !== undefined && await this.backend.request('warmFiles', update) === true
       }).catch(error => {
         if (!this.win.isDestroyed()) console.warn('文件名预索引失败', error)
       })

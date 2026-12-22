@@ -167,11 +167,15 @@ async function idleCheck() {
       throw error
     }
   }
+  await request('close', { path })
+  await delay(1000)
+  await request('open', { path })
+  assert.equal(await pid(), original)
+  await delay(5200)
+  assert.ok(running(), '重新打开的文档不能被先前的关闭计时器回收')
   const start = Date.now()
   await request('close', { path })
-  await delay(295000)
-  assert.ok(running())
-  while (running() && Date.now() - start < 345000) await delay(1000)
+  while (running() && Date.now() - start < 9500) await delay(200)
   assert.ok(!running())
   const elapsed = Math.round((Date.now() - start) / 1000)
   await request('open', { path })

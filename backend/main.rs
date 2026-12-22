@@ -410,11 +410,13 @@ impl LanguageWorker {
             let mut sweep = std::time::Instant::now() + interval;
             loop {
                 let now = std::time::Instant::now();
-                if now >= sweep {
-                    service.release_idle();
+                let deadline = service.next_release().map_or(sweep, |at| at.min(sweep));
+                if now >= deadline {
+                    service.release_idle(now);
                     sweep = now + interval;
+                    continue;
                 }
-                match receive.recv_timeout(sweep.saturating_duration_since(now)) {
+                match receive.recv_timeout(deadline.duration_since(now)) {
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Ok(LanguageTask::Request(root, request)) => {

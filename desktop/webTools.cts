@@ -4,6 +4,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { Worker } from 'node:worker_threads'
+import { isLocalLanguage } from './languages.js'
 import { gunzip } from 'node:zlib'
 import { downloadBytes, npmMembers, readPackage } from './languagePacks.cjs'
 
@@ -165,6 +166,20 @@ function channel(script = 'webWorker.cjs') {
   let session: Session | undefined
   let starting: { folder: string; ready: Promise<void> } | undefined
   let serial = 0
+  let retiring = false
+
+  function scheduleRelease(current: Session) {
+    clearTimeout(current.idle)
+    current.idle = setTimeout(() => {
+      if (session === current && !current.jobs.size) stop()
+    }, retiring ? 5000 : 30000)
+  }
+
+  function retire() {
+    if (retiring || (!session && !starting)) return
+    retiring = true
+    if (session && !session.jobs.size) scheduleRelease(session)
+  }
 
   function stop(error = Error('语言服务已停止。')) {
     starting = undefined
@@ -189,7 +204,7 @@ function channel(script = 'webWorker.cjs') {
       clearTimeout(job.timeout)
       if (error) job.reject(Error(error))
       else job.resolve(result)
-      if (!current.jobs.size) current.idle = setTimeout(() => stop(), 30000)
+      if (!current.jobs.size) scheduleRelease(current)
     }
     function exited() {
       if (session === current) stop(Error('语言服务异常退出。'))
@@ -216,6 +231,7 @@ function channel(script = 'webWorker.cjs') {
   }
 
   async function run(binding: Binding, request: object) {
+    retiring = false
     const folder = JSON.stringify([binding.folder, binding.vue?.folder])
     if ((session && session.folder !== folder) || (starting && starting.folder !== folder)) stop()
     if (!session) {
@@ -238,7 +254,7 @@ function channel(script = 'webWorker.cjs') {
       catch (error) { stop(error instanceof Error ? error : Error(String(error))) }
     })
   }
-  return { run, stop }
+  return { run, stop, retire }
 }
 
 export const localChannel = channel('localWorker.cjs')
@@ -254,6 +270,18 @@ app.once('will-quit', () => tailwindChannel.stop())
 
 const markup = channel()
 const vue = channel()
+
+export function retireUnusedWorkers(open: Set<string>) {
+  if (!open.has('vue')) vue.retire()
+  if (![...open].some(isLocalLanguage)) localChannel.retire()
+  for (const [language, worker] of Object.entries(dataChannels)) {
+    if (!open.has(language)) worker.retire()
+  }
+  if (!open.has('html') && !open.has('css') && !open.has('vue')) {
+    markup.retire()
+    if (!open.has('javascript') && !open.has('typescript')) tailwindChannel.retire()
+  }
+}
 
 export function runMarkup(binding: Binding, request: object) {
   return (binding.vue ? vue : markup).run(binding, request)

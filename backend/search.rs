@@ -55,6 +55,7 @@ pub(crate) struct ContentResults {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum Results {
+    Warmed(bool),
     Files(Vec<PathBuf>),
     FileDetails {
         paths: Vec<PathBuf>,
@@ -186,6 +187,7 @@ impl FileMatcher {
     }
 }
 
+#[derive(Default)]
 struct Collector {
     recent: HashMap<PathBuf, usize>,
     content: ContentResults,
@@ -203,6 +205,16 @@ impl Collector {
             && self.names.last().is_some_and(|last| score > last.score)
         {
             return !std::mem::replace(&mut self.names_truncated, true);
+        }
+        // A better exact match may be the last change for a long time on a large tree.
+        // Only two upgrades can bypass the batch interval: exact stem, then exact name.
+        if score.quality <= NameMatchQuality::ExactStem
+            && self
+                .names
+                .first()
+                .is_some_and(|best| score.quality < best.score.quality)
+        {
+            self.last_batch = None;
         }
         let path = path();
         let candidate = RankedFileName {
@@ -714,12 +726,7 @@ pub(crate) fn find_with_index(
             limit: MATCH_LIMIT,
             ..ContentResults::default()
         },
-        names: BTreeSet::new(),
-        preview: BTreeSet::new(),
-        names_truncated: false,
-        last_sent: 0,
-        last_batch: None,
-        output_error: None,
+        ..Collector::default()
     };
     let Some(first) = roots.first() else {
         return Err("请先打开工程。".into());
@@ -741,6 +748,9 @@ pub(crate) fn find_with_index(
             &mut collector,
             current,
         )?;
+        if request.method == "warmFiles" {
+            return Ok(Results::Warmed(file_index.complete()));
+        }
         return Ok(collector.finish_names(request.details));
     }
     let mut builder = WalkBuilder::new(first);
@@ -923,6 +933,25 @@ pub(crate) fn find_with_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_matches_are_published_without_waiting_for_another_hit() -> Result<()> {
+        let mut names = FileMatcher::new("m13");
+        let mut collector = Collector::default();
+        for (name, immediate) in [
+            ("m13-d01.c", false),
+            ("M13.md", true),
+            ("m13.js", false),
+            ("m13", true),
+            ("m13.h", false),
+        ] {
+            collector.last_batch = Some(Instant::now());
+            let score = names.score(name).ok_or("缺少匹配")?;
+            collector.add_file(score, || PathBuf::from(name));
+            assert_eq!(collector.last_batch.is_none(), immediate, "{name}");
+        }
+        Ok(())
+    }
 
     struct ShortReads<'a>(&'a [u8], usize);
 

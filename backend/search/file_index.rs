@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 const INDEX_BUDGET: usize = 128 * 1024 * 1024;
+const WARM_DIRECTORIES: usize = 512;
+const WARM_DURATION: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Default)]
 pub(crate) struct DirectoryCache(Arc<Mutex<DirectoryEntries>>);
@@ -71,6 +73,7 @@ impl DirectoryCache {
 pub(crate) struct FileIndex {
     directories: DirectoryCache,
     previous: HashMap<Box<str>, Group>,
+    restore_pending: bool,
     cache: PathBuf,
     saved_at: Option<Instant>,
     writer: CacheWriter,
@@ -177,27 +180,39 @@ struct Query<'a> {
     request: &'a Request,
     preview: bool,
     matcher: FileMatcher,
+    unmatched: HashSet<Box<str>>,
     roots: &'a [PathBuf],
     collector: &'a mut Collector,
 }
 
 impl Query<'_> {
+    fn collect_directory(&mut self, files: &str, directory: &Path, current: &impl Fn() -> bool) {
+        let cacheable = files.len() <= 256;
+        if files.is_empty() || (cacheable && self.unmatched.contains(files)) {
+            return;
+        }
+        // Only a name miss can be reused. The same name may match in another directory.
+        let matched = self.collect(files, &[directory], current);
+        if !matched && cacheable && self.unmatched.len() < 2048 {
+            self.unmatched.insert(files.into());
+        }
+    }
+
     fn collect(
         &mut self,
         files: &str,
         directories: &[impl AsRef<Path>],
         current: &impl Fn() -> bool,
-    ) {
-        if self.request.method == "warmFiles" {
-            return;
-        }
+    ) -> bool {
+        let mut matched = false;
         for name in files.split_terminator('\0') {
             if !current() {
-                return;
+                return true;
             }
             let Some(score) = self.matcher.score(name) else {
                 continue;
             };
+            matched = true;
             for directory in directories {
                 let Some(score) = self
                     .matcher
@@ -206,7 +221,7 @@ impl Query<'_> {
                     continue;
                 };
                 if !current() {
-                    return;
+                    return true;
                 }
                 if self
                     .collector
@@ -218,6 +233,7 @@ impl Query<'_> {
                 }
             }
         }
+        matched
     }
 }
 
@@ -255,6 +271,10 @@ impl FileIndex {
         }
     }
 
+    pub(super) fn complete(&self) -> bool {
+        self.generation.is_some() && self.pending.is_empty() && self.incomplete.is_empty()
+    }
+
     pub(crate) fn save(&mut self) {
         if self.pending.is_empty() && !self.incomplete.is_empty() && self.retry_after.is_none() {
             self.retry_after = Some(Instant::now() + Duration::from_secs(60));
@@ -262,6 +282,7 @@ impl FileIndex {
         if !self.dirty || !self.pending.is_empty() || self.generation.is_none() {
             return;
         }
+        self.restore_pending = false;
         self.previous = HashMap::new();
         if self.cache.as_os_str().is_empty()
             || self
@@ -327,35 +348,48 @@ impl FileIndex {
 
     fn update(&mut self, changes: &[PathBuf]) {
         self.dirty = true;
-        let changed: HashSet<&Path> = changes.iter().map(PathBuf::as_path).collect();
-        let parents: HashSet<&Path> = changed.iter().filter_map(|path| path.parent()).collect();
-        let prefixes: HashSet<&OsStr> = changed.iter().map(|path| path.as_os_str()).collect();
-        let removed = |path: &Path| {
-            if changes.len() <= 8 {
-                changes.iter().any(|change| {
-                    path.as_os_str()
-                        .as_encoded_bytes()
-                        .starts_with(change.as_os_str().as_encoded_bytes())
-                        && path.starts_with(change)
-                })
-            } else {
-                path.ancestors()
-                    .any(|ancestor| prefixes.contains(ancestor.as_os_str()))
+        let changed: HashSet<&OsStr> = changes.iter().map(|path| path.as_os_str()).collect();
+        let parents: HashSet<&OsStr> = changes
+            .iter()
+            .filter(|path| !self.roots.contains(path))
+            .filter_map(|path| path.parent().map(Path::as_os_str))
+            .collect();
+        // Most compiler events share a handful of output directories. Reject unrelated
+        // branches before walking their ancestors. Byte prefixes are only a prefilter.
+        let mut prefixes: Vec<_> = parents.iter().map(|path| path.as_encoded_bytes()).collect();
+        for root in &self.roots {
+            if changed.contains(root.as_os_str()) {
+                prefixes.push(root.as_os_str().as_encoded_bytes());
             }
+        }
+        prefixes.sort_unstable();
+        prefixes.dedup_by(|next, previous| next.starts_with(previous));
+        let removed = |path: &Path| {
+            path.ancestors()
+                .any(|ancestor| changed.contains(ancestor.as_os_str()))
         };
-        let parent_names: HashSet<&OsStr> = parents.iter().map(|path| path.as_os_str()).collect();
+        let affected = |path: &Path| {
+            let bytes = path.as_os_str().as_encoded_bytes();
+            let end = prefixes.partition_point(|prefix| *prefix <= bytes);
+            prefixes
+                .get(..end)
+                .and_then(|range| range.last())
+                .is_some_and(|prefix| bytes.starts_with(prefix))
+                && (parents.contains(path.as_os_str()) || removed(path))
+        };
         self.pending.retain(|path| !removed(path));
-        self.incomplete
-            .retain(|path| !removed(path) && !parent_names.contains(path.as_os_str()));
+        self.incomplete.retain(|path| !affected(path));
         self.groups.retain(|files, group| {
-            Arc::make_mut(&mut group.directories).retain(|path| {
-                if parent_names.contains(path.as_os_str()) || removed(path) {
+            // Saving a snapshot shares these arrays. Do not copy an unaffected group.
+            if group.directories.iter().any(|path| affected(path)) {
+                Arc::make_mut(&mut group.directories).retain(|path| {
+                    if !affected(path) {
+                        return true;
+                    }
                     self.bytes -= path.as_os_str().len() + 48;
                     false
-                } else {
-                    true
-                }
-            });
+                });
+            }
             if group.directories.is_empty() {
                 self.bytes -= files.len() + 128;
                 return false;
@@ -363,23 +397,28 @@ impl FileIndex {
             true
         });
         for parent in parents {
-            if !removed(parent)
-                && !self.pending.iter().any(|path| parent.starts_with(path))
-                && (self.roots.iter().any(|root| root == parent)
-                    || overlay_in_scope(parent, &self.roots, false))
-                && parent.is_dir()
+            let parent = Path::new(parent);
+            if removed(parent)
+                || self.pending.iter().any(|path| parent.starts_with(path))
+                || (!self.roots.iter().any(|root| root == parent)
+                    && !overlay_in_scope(parent, &self.roots, false))
+                || !parent.is_dir()
             {
-                self.remember(parent.to_owned(), list(parent));
+                continue;
             }
+            // Listing the parent already distinguishes new directories from object files
+            // and excludes links. Rechecking every changed file would repeat the same I/O.
+            let mut listing = list(parent);
+            for child in listing.children.drain(..) {
+                if changed.contains(child.as_os_str()) && !self.roots.contains(&child) {
+                    self.pending.push_front(child);
+                }
+            }
+            self.remember(parent.to_owned(), listing);
         }
-        for path in changed.iter().copied() {
-            if !path.parent().is_some_and(removed)
-                && !self.pending.iter().any(|pending| path.starts_with(pending))
-                && (self.roots.iter().any(|root| root == path)
-                    || overlay_in_scope(path, &self.roots, false))
-                && path.is_dir()
-            {
-                self.pending.push_front(path.to_owned());
+        for root in &self.roots {
+            if removed(root) && !self.pending.contains(root) {
+                self.pending.push_front(root.clone());
             }
         }
     }
@@ -391,7 +430,7 @@ impl FileIndex {
         request: &Request,
         text: &str,
         collector: &mut Collector,
-        current: impl Fn() -> bool,
+        current: impl Fn() -> bool + Sync,
     ) -> Result<()> {
         if self.roots == roots
             && self.generation.is_some()
@@ -418,8 +457,8 @@ impl FileIndex {
             }
         }
         if self.roots != roots || self.generation != Some(version) {
-            let restore = self.roots != roots;
             *self = Self {
+                restore_pending: self.roots != roots || self.restore_pending,
                 cache: request.file_index_cache.clone(),
                 directories: self.directories.clone(),
                 dirty: true,
@@ -436,7 +475,12 @@ impl FileIndex {
                     .collect(),
                 ..Self::default()
             };
-            if restore {
+        }
+        // Disk snapshots provide provisional matches only. A partial warm-up must not
+        // pin a second copy of a large project's index until the user searches.
+        if self.restore_pending && request.progress && request.method != "warmFiles" {
+            self.restore_pending = false;
+            if !self.pending.is_empty() {
                 self.restore(&request.file_index_cache);
             }
         }
@@ -444,6 +488,7 @@ impl FileIndex {
             request,
             preview: false,
             matcher: FileMatcher::new(text),
+            unmatched: HashSet::new(),
             roots,
             collector,
         };
@@ -491,7 +536,7 @@ impl FileIndex {
         Ok(())
     }
 
-    pub(crate) fn resume(&mut self, current: impl Fn() -> bool) -> Result<()> {
+    pub(crate) fn resume(&mut self, current: impl Fn() -> bool + Sync) -> Result<()> {
         if self.generation.is_some() && !self.pending.is_empty() && current() {
             self.scan(None, &current)?;
         }
@@ -501,11 +546,22 @@ impl FileIndex {
     fn scan(
         &mut self,
         mut query: Option<&mut Query<'_>>,
-        current: &impl Fn() -> bool,
+        current: &(impl Fn() -> bool + Sync),
     ) -> Result<()> {
-        let workers =
-            std::thread::available_parallelism().map_or(4, |count| count.get().clamp(2, 12));
-        let (send, jobs) = mpsc::channel::<PathBuf>();
+        // Keep startup speculative. A real query resumes the queue without a cap.
+        let warming = query
+            .as_ref()
+            .is_some_and(|query| query.request.method == "warmFiles");
+        if warming {
+            query = None;
+        }
+        let workers = if warming {
+            2
+        } else {
+            std::thread::available_parallelism().map_or(4, |count| count.get().clamp(2, 8))
+        };
+        let start = Instant::now();
+        let (send, jobs) = mpsc::channel::<Vec<PathBuf>>();
         let jobs = Mutex::new(jobs);
         let (completed, receive) = mpsc::channel();
         let directories = self.directories.clone();
@@ -517,13 +573,20 @@ impl FileIndex {
                 let completed = completed.clone();
                 scope.spawn(move || {
                     loop {
-                        let Some(directory) =
+                        let Some(batch) =
                             jobs.lock().ok().and_then(|receiver| receiver.recv().ok())
                         else {
                             return;
                         };
-                        let listing = directories.read(&directory, version);
-                        if completed.send((directory, listing)).is_err() {
+                        let listings: Vec<_> = batch
+                            .into_iter()
+                            .map(|directory| {
+                                let listing =
+                                    current().then(|| directories.read(&directory, version));
+                                (directory, listing)
+                            })
+                            .collect();
+                        if completed.send(listings).is_err() {
                             return;
                         }
                     }
@@ -531,37 +594,62 @@ impl FileIndex {
             }
             drop(completed);
             let mut outstanding = 0;
+            let mut dispatched = 0;
             // Drain dispatched jobs on cancellation so a new query resumes at a directory boundary.
             loop {
                 while current()
+                    && (!warming
+                        || dispatched == 0
+                        || (dispatched < WARM_DIRECTORIES && start.elapsed() < WARM_DURATION))
                     && query
                         .as_ref()
                         .is_none_or(|query| query.collector.output_error.is_none())
                     && outstanding < workers * 2
                 {
-                    let Some(path) = self.pending.pop_front() else {
+                    if self.pending.is_empty() {
                         break;
+                    }
+                    // Keep shallow matches responsive. Batch only when the frontier is wide.
+                    let size = if warming {
+                        1
+                    } else {
+                        (self.pending.len() / (workers * 2)).clamp(1, 16)
                     };
-                    send.send(path).map_err(|_| "目录索引线程已停止。")?;
+                    let batch = self.pending.drain(..size).collect();
+                    send.send(batch).map_err(|_| "目录索引线程已停止。")?;
                     outstanding += 1;
+                    dispatched += size;
                 }
                 if outstanding == 0 {
                     break;
                 }
-                let (directory, mut listing) = receive.recv().map_err(|_| "无法读取目录索引。")?;
+                let batch = receive.recv().map_err(|_| "无法读取目录索引。")?;
                 outstanding -= 1;
-                self.pending.extend(
-                    listing
+                for (directory, listing) in batch {
+                    let Some(mut listing) = listing else {
+                        self.pending.push_front(directory);
+                        continue;
+                    };
+                    let children = listing
                         .children
                         .drain(..)
-                        .filter(|child| !self.roots.contains(child)),
-                );
-                if current()
-                    && let Some(query) = query.as_mut()
-                {
-                    query.collect(&listing.files, std::slice::from_ref(&directory), current);
+                        .filter(|child| !self.roots.contains(child));
+                    // Prefer breadth first for early results, then visit siblings while their
+                    // parent is hot instead of queueing entire levels of a generated tree.
+                    if self.pending.len() < 4096 {
+                        self.pending.extend(children);
+                    } else {
+                        for child in children.rev() {
+                            self.pending.push_front(child);
+                        }
+                    }
+                    if let Some(query) = query.as_mut()
+                        && current()
+                    {
+                        query.collect_directory(&listing.files, &directory, current);
+                    }
+                    self.remember(directory, listing);
                 }
-                self.remember(directory, listing);
             }
             drop(send);
             Ok(())
@@ -622,6 +710,52 @@ mod tests {
     }
 
     #[test]
+    fn startup_leaves_large_trees_for_the_first_query()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let project = tempfile::tempdir()?;
+        let root = project.path().to_owned();
+        let mut folder = root.clone();
+        for _ in 0..3 {
+            for index in 0..WARM_DIRECTORIES / 2 {
+                std::fs::create_dir(folder.join(index.to_string()))?;
+            }
+            folder = folder.join("0");
+        }
+        let file = folder.join("deferred.c");
+        std::fs::write(&file, "")?;
+        let cache = project.path().join("index.json");
+        let snapshot = serde_json::to_vec(&serde_json::json!([
+            [root], {"previous.c\0": {"directories": [root]}}
+        ]))?;
+        std::fs::write(&cache, &snapshot)?;
+        let warm: Request = serde_json::from_value(serde_json::json!({
+            "method":"warmFiles", "id":1, "fileListGeneration":1, "fileIndexCache":cache,
+        }))?;
+        let mut index = FileIndex::default();
+        assert!(matches!(
+            find_with_index(vec![root.clone()], &warm, &AtomicU64::new(1), &mut index)?,
+            Results::Warmed(false)
+        ));
+        assert!(!index.pending.is_empty());
+        assert!(index.previous.is_empty() && index.restore_pending);
+        index.save();
+        assert_eq!(std::fs::read(&cache)?, snapshot);
+        let search: Request = serde_json::from_value(serde_json::json!({
+            "method":"findFile","id":2,"text":"deferred","fileListGeneration":1,"progress":true,"fileIndexCache":cache,
+        }))?;
+        let Results::Files(paths) =
+            find_with_index(vec![root], &search, &AtomicU64::new(2), &mut index)?
+        else {
+            return Err("缺少文件名结果".into());
+        };
+        assert_eq!(paths, [file]);
+        assert!(!index.restore_pending);
+        assert_eq!(index.previous.len(), 1);
+        assert!(index.pending.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn startup_snapshot_does_not_replace_live_results()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let project = tempfile::tempdir()?;
@@ -634,7 +768,10 @@ mod tests {
         let warm: Request = serde_json::from_value(serde_json::json!({
             "method": "warmFiles", "id":1, "fileListGeneration":1, "fileIndexCache":cache,
         }))?;
-        find_with_index(vec![root.clone()], &warm, &AtomicU64::new(1), &mut index)?;
+        assert!(matches!(
+            find_with_index(vec![root.clone()], &warm, &AtomicU64::new(1), &mut index)?,
+            Results::Warmed(true)
+        ));
         index.save();
         drop(index);
         assert!(cache.is_file());
@@ -683,6 +820,109 @@ mod tests {
             lookup(&mut index, root, "two", 2, None, &[])?,
             [root.join("two.c")]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_batches_resume_and_match_paths_with_identical_listings()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let mut index = FileIndex {
+            roots: vec![root.to_owned()],
+            generation: Some(1),
+            ..FileIndex::default()
+        };
+        for number in 0..160 {
+            let path = root.join(format!("board-{number}"));
+            std::fs::create_dir(&path)?;
+            std::fs::write(path.join("sensor.c"), "")?;
+            index.pending.push_back(path);
+        }
+        let calls = AtomicUsize::new(0);
+        index.resume(|| calls.fetch_add(1, Ordering::Relaxed) < 32)?;
+        assert!(!index.pending.is_empty());
+        let target = root.join("board-159/sensor.c");
+        let matches = lookup(&mut index, root, "board-159/sensor.c", 1, None, &[])?;
+        assert_eq!(matches, [target]);
+        assert!(index.complete());
+        let group = index.groups.get("sensor.c\0").ok_or("缺少重复目录")?;
+        assert_eq!(group.directories.len(), 160);
+        assert_eq!(group.directories.iter().collect::<HashSet<_>>().len(), 160);
+        assert_eq!(lookup(&mut index, root, "sensor", 1, None, &[])?.len(), 100);
+        Ok(())
+    }
+
+    #[test]
+    fn sibling_changes_keep_shared_groups_and_replace_only_changed_subtrees()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let build = root.join("obj");
+        let other = root.join("obj-old");
+        let nested = build.join("unit");
+        std::fs::create_dir_all(&nested)?;
+        std::fs::create_dir(&other)?;
+        let stable = other.join("stable.h");
+        let previous = nested.join("old.h");
+        std::fs::write(&stable, "")?;
+        std::fs::write(&previous, "")?;
+        let mut index = FileIndex::default();
+        assert_eq!(lookup(&mut index, root, "stable", 1, None, &[])?, [stable]);
+        let snapshot = index.groups.clone();
+        let mut changes = Vec::new();
+        for number in 0..32 {
+            let path = build.join(format!("result{number}.o"));
+            std::fs::write(&path, "")?;
+            changes.push(path);
+        }
+        let moved = build.join("moved");
+        std::fs::rename(&nested, &moved)?;
+        let renamed = moved.join("old.h");
+        changes.extend([nested, moved, previous, renamed.clone()]);
+        let paths: Vec<_> = changes.iter().map(PathBuf::as_path).collect();
+        assert_eq!(
+            lookup(&mut index, root, "old.h", 2, Some(1), &paths)?,
+            [renamed]
+        );
+        assert_eq!(lookup(&mut index, root, "result", 2, None, &[])?.len(), 32);
+        let saved = snapshot.get("stable.h\0").ok_or("缺少原始目录")?;
+        let current = index.groups.get("stable.h\0").ok_or("缺少原有目录")?;
+        assert!(Arc::ptr_eq(&saved.directories, &current.directories));
+        Ok(())
+    }
+
+    #[test]
+    fn lost_events_rescan_only_the_notifying_root()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let project = tempfile::tempdir()?;
+        let source = project.path().join("source");
+        let build = project.path().join("build");
+        std::fs::create_dir(&source)?;
+        std::fs::create_dir(&build)?;
+        std::fs::write(source.join("stable.c"), "")?;
+        std::fs::write(build.join("old.o"), "")?;
+        let mut index = FileIndex {
+            roots: vec![source.clone(), build.clone()],
+            generation: Some(1),
+            ..FileIndex::default()
+        };
+        index.pending.extend(index.roots.iter().cloned());
+        index.resume(|| true)?;
+        let snapshot = index.groups.clone();
+        std::fs::remove_file(build.join("old.o"))?;
+        std::fs::write(build.join("new.o"), "")?;
+        index.generation = Some(2);
+        index.update(std::slice::from_ref(&build));
+        assert_eq!(index.pending.len(), 1);
+        assert_eq!(index.pending.front(), Some(&build));
+        index.resume(|| true)?;
+        assert!(index.groups.contains_key("new.o\0"));
+        assert!(!index.groups.contains_key("old.o\0"));
+        let saved = snapshot.get("stable.c\0").ok_or("缺少原始目录")?;
+        let current = index.groups.get("stable.c\0").ok_or("缺少原有目录")?;
+        assert!(Arc::ptr_eq(&saved.directories, &current.directories));
         Ok(())
     }
 

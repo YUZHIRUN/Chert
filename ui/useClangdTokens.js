@@ -37,9 +37,14 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
   const unavailableUntil = new Map()
   let tokenModule
 
-  function schedule(delay = 180) {
+  function schedule(delay) {
     clearTimeout(timer)
-    if (!closed && !pending) timer = setTimeout(update, delay)
+    if (closed || pending) return
+    // Debounce edits and allow IAR configuration to settle before starting clangd.
+    const firstOpen = delay == null && visibleTabs().some(tab =>
+      tab?.state?.doc && !tab.dirty && !results.value.has(tab.id) &&
+      providerFor(tab) && providerFor(tab) !== 'clangd')
+    timer = setTimeout(update, delay ?? (firstOpen ? 40 : 180))
   }
 
   async function update() {
