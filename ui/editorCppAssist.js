@@ -1,3 +1,4 @@
+import { grammarModule } from './grammarModules.js'
 import { serviceEnabled } from './languagePackages.js'
 import { Prec, StateEffect, StateField } from '@codemirror/state'
 import { EditorView, ViewPlugin, keymap, showTooltip } from '@codemirror/view'
@@ -181,7 +182,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
       const elements = xmlElements()
       if (!elements) return null
       if (vocabulary !== elements) {
-        const { completeFromSchema } = await import('@codemirror/lang-xml')
+        const { completeFromSchema } = await grammarModule('xml')
         if (context.aborted) return null
         vocabulary = elements
         xmlSource = completeFromSchema(elements, [])
@@ -191,7 +192,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
     if (web === 'vue' && !serviceEnabled('vueTypes')) {
       for (let node = syntaxTree(state).resolveInner(pos, -1); node; node = node.parent) {
         if (node.name === 'Script') {
-          const { localCompletionSource } = await import('@codemirror/lang-javascript')
+          const { localCompletionSource } = await grammarModule('vue', '@codemirror/lang-javascript')
           return localCompletionSource(context)
         }
       }

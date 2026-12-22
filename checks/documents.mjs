@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { enableScriptSyntax } from './bundle-fixtures.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -358,6 +359,7 @@ try {
     await page.locator('html').evaluate((node) => getComputedStyle(node).fontFamily),
     /Microsoft YaHei UI/,
   )
+  await enableScriptSyntax(app, page)
   await file('长文件.js').click()
   await controls.waitFor({ state: 'hidden' })
   assert.match(

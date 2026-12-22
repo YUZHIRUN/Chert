@@ -12,14 +12,14 @@ type Language = {
   label: string
   extensions: string[]
   toolchain?: Toolchain
-  syntax?: 'cpp' | 'javascript' | 'rust' | 'json' | 'xml' | 'toml' | 'yaml' | 'markdown' | 'html' | 'css' | 'vue'
+  syntax?: 'cpp' | 'javascript' | 'rust' | 'json' | 'xml' | 'toml' | 'yaml' | 'python' | 'markdown' | 'html' | 'css' | 'vue'
 }
 export const languages: Record<string, Language> = {
   c: { label: 'C', extensions: ['c'], toolchain: 'cpp', syntax: 'cpp' },
   cpp: { label: 'C++', extensions: ['h', 'cc', 'cpp', 'cxx', 'hpp', 'hh'], toolchain: 'cpp', syntax: 'cpp' },
   javascript: { label: 'JavaScript', extensions: ['js', 'jsx', 'mjs', 'cjs'], toolchain: 'web', syntax: 'javascript' },
   typescript: { label: 'TypeScript', extensions: ['ts', 'tsx', 'mts', 'cts'], toolchain: 'web', syntax: 'javascript' },
-  python: { label: 'Python', extensions: ['py', 'pyi', 'pyw'], toolchain: 'python' },
+  python: { label: 'Python', extensions: ['py', 'pyi', 'pyw'], toolchain: 'python', syntax: 'python' },
   rust: { label: 'Rust', extensions: ['rs'], toolchain: 'rust', syntax: 'rust' },
   vue: { label: 'Vue', extensions: ['vue'], syntax: 'vue' },
   html: { label: 'HTML', extensions: ['html', 'htm'], syntax: 'html' },
@@ -78,6 +78,29 @@ export const supportCatalog = {
   markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
 } as const
 export type SupportGroup = keyof typeof supportCatalog
+
+export const coreLanguages = ['cpp', 'json', 'markdown']
+
+// A language owns its services. Embedded syntax dependencies can be shared without installing another language.
+const javascriptModules = ['@lezer/javascript', '@codemirror/lang-javascript']
+const cssModules = ['@lezer/css', '@codemirror/lang-css']
+const htmlModules = [...javascriptModules, ...cssModules, '@lezer/html', '@codemirror/lang-html']
+export const languageBundles: Record<string, { modules: string[]; tools: SupportGroup[] }> = {
+  web: { modules: javascriptModules, tools: ['web'] },
+  python: { modules: ['@lezer/python', '@codemirror/lang-python'], tools: ['python', 'pythonFormat'] },
+  rust: { modules: ['@lezer/rust', '@codemirror/lang-rust'], tools: ['rust'] },
+  css: { modules: cssModules, tools: ['css'] },
+  html: { modules: htmlModules, tools: ['html'] },
+  vue: { modules: [...htmlModules, '@codemirror/lang-vue'], tools: ['vue', 'vueTypes'] },
+  xml: { modules: ['@lezer/xml', '@codemirror/lang-xml'], tools: ['xml'] },
+  yaml: { modules: ['@lezer/yaml', '@codemirror/lang-yaml'], tools: ['yaml'] },
+  toml: { modules: ['lezer-toml'], tools: ['toml'] },
+}
+
+export function bundleFor(id: string) {
+  return Object.hasOwn(languageBundles, id) ? languageBundles[id] : undefined
+}
+
 export type Provider = 'yaml-language-server' | 'xml-tools' | 'vscode-json' | 'vue-sfc' | 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
 
 type LanguageService = {

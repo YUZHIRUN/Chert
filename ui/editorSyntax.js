@@ -1,3 +1,4 @@
+import { grammarModule } from './grammarModules.js'
 import { HighlightStyle, LanguageSupport, LRLanguage, foldInside, foldNodeProp } from '@codemirror/language'
 import { styleTags, tagHighlighter, tags } from '@lezer/highlight'
 import { loadMode, syntaxVersion } from './languagePackages.js'
@@ -11,7 +12,7 @@ function withRoles(support, roles) {
 }
 
 async function javascriptLanguage(tab) {
-  const { javascript } = await import('@codemirror/lang-javascript')
+  const { javascript } = await grammarModule('web')
   return withRoles(javascript(javascriptDialect(tab.language, tab.path)), {
     'ParamList/VariableDefinition ArrowFunction/VariableDefinition': tags.special(tags.variableName),
     'MethodDeclaration/PropertyDefinition': tags.function(tags.propertyName),
@@ -26,7 +27,7 @@ function foldTomlTable(node, state) {
 }
 
 async function tomlLanguage() {
-  const { parser } = await import('lezer-toml')
+  const { parser } = await grammarModule('toml')
   return new LanguageSupport(LRLanguage.define({
     name: 'toml',
     parser: parser.configure({ props: [
@@ -40,20 +41,28 @@ async function tomlLanguage() {
 const loadCpp = () => import('@codemirror/lang-cpp').then(({ cpp }) => cpp())
 const langs = {
   cpp: loadCpp,
-  rust: () => import('@codemirror/lang-rust').then(({ rust }) => withRoles(rust(), {
+  python: () => grammarModule('python').then(({ python }) => withRoles(python(), {
+    'Decorator/At Decorator/VariableName': tags.annotation,
+    'ParamList/VariableName ArgList/VariableName': tags.special(tags.variableName),
+    'TypeDef/... ClassDefinition/ArgList/VariableName': tags.typeName,
+    'ImportStatement/VariableName': tags.namespace,
+    'FormatConversion FormatSpec': tags.escape,
+    'FormatReplacement/VariableName': tags.special(tags.variableName),
+  })),
+  rust: () => grammarModule('rust').then(({ rust }) => withRoles(rust(), {
     'Parameter/BoundIdentifier': tags.special(tags.variableName),
   })),
-  vue: () => import('@codemirror/lang-vue').then(module => module.vue()),
-  html: () => import('@codemirror/lang-html').then(module => module.html()),
-  css: () => import('@codemirror/lang-css').then(module => module.css()),
-  xml: () => import('@codemirror/lang-xml').then(module => module.xml()),
+  vue: () => grammarModule('vue').then(module => module.vue()),
+  html: () => grammarModule('html').then(module => module.html()),
+  css: () => grammarModule('css').then(module => module.css()),
+  xml: () => grammarModule('xml').then(module => module.xml()),
   json: () => import('@codemirror/lang-json').then((m) => m.json()),
   toml: tomlLanguage,
-  yaml: () => import('@codemirror/lang-yaml').then(({ yaml }) => withRoles(yaml(), {
+  yaml: () => grammarModule('yaml').then(({ yaml }) => withRoles(yaml(), {
     BoolLiteral: tags.keyword, Literal: tags.string, 'Key!': tags.propertyName,
   })),
   javascript: javascriptLanguage,
-  markdown: () => import('@codemirror/lang-markdown').then((m) => m.markdown()),
+  markdown: () => import('@codemirror/lang-markdown').then((m) => m.markdown({ completeHTMLTags: false })),
 }
 const syntaxRules = [
   {

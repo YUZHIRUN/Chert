@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { enableScriptSyntax } from './bundle-fixtures.mjs'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -434,6 +435,7 @@ try {
   await checkSelectionFill()
   await checkCommandsAndEditing()
   await checkSplitAndSettings()
+  await enableScriptSyntax(app, page)
   await checkNavigation()
   await checkCompositionAndProtection()
   assert.deepEqual(errors, [])

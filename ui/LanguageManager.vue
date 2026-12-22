@@ -1,8 +1,8 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { Search, Download, FolderOpen, Trash2, X, Check, ArrowUpCircle, ChevronDown } from '@lucide/vue'
-import { languages, languageGroup, toolchains, modeCatalog, latestModeVersion, supportCatalog, serviceForGroup } from '../desktop/languages.ts'
-import { languageState, enabled } from './languagePackages.js'
+import { bundleFor, coreLanguages, languages, languageGroup, toolchains, latestModeVersion, supportCatalog, serviceForGroup } from '../desktop/languages.ts'
+import { languageState, languageInstalled, hasGrammar, enabled } from './languagePackages.js'
 import FileGlyph from './FileGlyph.vue'
 import PaneDivider from './PaneDivider.vue'
 import LanguageSupport from './LanguageSupport.vue'
@@ -15,7 +15,7 @@ for (const [language, spec] of Object.entries(languages)) {
   if (language === 'text') continue
   const id = languageGroup(language)
   if (!entries.has(id)) entries.set(id, {
-    id, label: toolchains[id]?.label ?? spec.label, extensions: [], optional: !!modeCatalog[id],
+    id, label: toolchains[id]?.label ?? spec.label, extensions: [], optional: !coreLanguages.includes(id),
   })
   entries.get(id).extensions.push(...spec.extensions)
 }
@@ -53,20 +53,24 @@ const busy = ref('')
 const failure = ref('')
 const confirming = ref(false)
 const current = computed(() => entries.get(choice.value))
-const hasSyntax = item => !item.optional || !!languageState.value.packages[item.id]
+const hasSyntax = item => !item.optional || hasGrammar(item.id)
 function toolsFor(id) {
   if (id === 'json') return ['jsonService', 'json']
-  if (id === 'css') return ['css', 'tailwind']
-  if (id === 'python') return ['python', 'pythonFormat']
-  const support = languageState.value.support
-  if (id === 'vue' && (support?.vue?.enabled || support?.vueTypes)) return ['vue', 'vueTypes']
+  if (id === 'css') return [...bundleFor(id).tools, 'tailwind']
+  if (bundleFor(id)) return bundleFor(id).tools
   return supportCatalog[id] ? [id] : []
 }
 const hasTools = (id, active = false) => toolsFor(id).some(key => {
   const tool = languageState.value.support?.[key]
   return active ? tool?.enabled : !!tool
 })
-const installed = item => hasSyntax(item) || hasTools(item.id)
+const installed = item => languageInstalled(item.id)
+const bundle = computed(() => bundleFor(choice.value))
+const partial = item => !installed(item) && (hasGrammar(item.id) ||
+  bundleFor(item.id)?.tools.some(key => languageState.value.support?.[key]))
+const shownTools = computed(() => toolsFor(choice.value).filter(key =>
+  !bundle.value?.tools.includes(key) || languageState.value.support?.[key]))
+const capabilities = computed(() => [...new Set(bundle.value?.tools.flatMap(key => supportCatalog[key].capabilities))])
 const version = computed(() => languageState.value.packages[choice.value])
 const groups = computed(() => {
   const query = filter.value.trim().toLowerCase().replace(/^\./, '')
@@ -74,7 +78,8 @@ const groups = computed(() => {
     [item.label, item.id, ...item.extensions, ...toolsFor(item.id).map(id => supportCatalog[id].name), ...(toolchains[item.id]?.tools ?? [])]
       .some(value => value.toLowerCase().includes(query)))
   return [
-    { id: 'installed', label: '已安装', items: results.filter(installed) },
+    { id: 'core', label: '内置', items: results.filter(item => !item.optional) },
+    { id: 'installed', label: '已安装', items: results.filter(item => item.optional && installed(item)) },
     { id: 'available', label: '可安装', items: results.filter(item => !installed(item)) },
   ].filter(group => group.items.length)
 })
@@ -145,8 +150,9 @@ watch(filter, query => {
             :aria-pressed="choice === item.id" :aria-label="item.label" :disabled="!!busy"
             :title="item.label + ' · ' + item.extensions.join(', ')" @click="choice = item.id">
             <FileGlyph :name="'sample.' + item.extensions[0]" :size="16" />
-            <span>{{ item.label }}</span>
-            <Download v-if="!installed(item)" :size="13" />
+            <span>{{ item.id === 'web' ? 'JavaScript / TS' : item.label }}</span>
+            <small v-if="partial(item)">待补齐</small>
+            <Download v-else-if="!installed(item)" :size="13" />
             <small v-else-if="!(hasSyntax(item) && enabled(item.id)) && !hasTools(item.id, true)">停用</small>
           </button>
         </section>
@@ -160,6 +166,7 @@ watch(filter, query => {
       <header>
         <h3>{{ current.label }}</h3>
         <span v-if="!current.optional" class="language-builtin">内置</span>
+        <span v-else-if="!bundle" class="language-builtin">仅语法</span>
         <span class="language-ext">{{ current.extensions.map(ext => '.' + ext).join('  ') }}</span>
         <label v-if="hasSyntax(current)" class="language-toggle">
           {{ choice === 'cpp' ? '语言服务' : '语法着色' }}
@@ -168,10 +175,38 @@ watch(filter, query => {
             @click="change(enabled(choice) ? 'disable' : 'enable')"><i /></button>
         </label>
       </header>
-      <LanguageDiagnostics v-if="serviceForGroup(choice)" :key="choice" :group="choice"
-        :active-language="activeLanguage" :diagnostics="diagnostics" />
-      <LanguageTools v-if="choice === 'python'" group="python" />
-      <div v-if="current.optional" class="prefs-group package-box">
+      <div v-if="bundle" class="prefs-group package-box">
+        <h4>语言包<span v-if="busy === choice" role="status">正在处理…</span><span v-else>{{ installed(current) ? '已安装' : partial(current) ? '待补齐' : '未安装' }}</span></h4>
+        <p class="package-summary">{{ ['语法着色', ...bundle.tools.map(id => supportCatalog[id].tool === 'web-markup' ? '网页编辑服务' : supportCatalog[id].name)].join(' · ') }}</p>
+        <div class="compile-actions">
+          <template v-if="confirming">
+            <span>卸载 {{ current.label }} 语言包和关联工具？</span>
+            <button class="compile-action" @click="confirming = false">取消</button>
+            <button class="compile-action" @click="change('uninstall')">确认卸载</button>
+          </template>
+          <template v-else>
+            <button v-if="!installed(current)" class="compile-action" aria-pressed="true" :disabled="!!busy" @click="change('install')">
+              <Download :size="14" />{{ partial(current) ? '补齐语言包' : '安装语言包' }}
+            </button>
+            <button v-if="!installed(current)" class="compile-action" :disabled="!!busy" @click="change('offline')">
+              <FolderOpen :size="14" />离线安装…
+            </button>
+            <button v-if="installed(current) || partial(current)" class="compile-action" :disabled="!!busy" @click="confirming = true">
+              <Trash2 :size="14" />卸载
+            </button>
+            <button type="button" class="tool-details-toggle" aria-controls="bundle-details" :aria-expanded="packageExpanded"
+              @click="packageExpanded = !packageExpanded">详情<ChevronDown :size="14" /></button>
+          </template>
+        </div>
+        <div v-if="packageExpanded && !confirming" id="bundle-details" class="tool-details">
+          <p class="support-features"><span v-for="feature of capabilities" :key="feature">{{ feature }}</span></p>
+          <p v-for="key in bundle.tools" :key="key">{{ supportCatalog[key].source }} · {{ supportCatalog[key].size }}</p>
+          <p>离线安装请选择包含语法和工具原包的目录。</p>
+          <button v-if="installed(current)" class="compile-action" :disabled="!!busy" @click="change('install')">修复语言包</button>
+          <button v-if="installed(current)" class="compile-action" :disabled="!!busy" @click="change('offline')">离线修复…</button>
+        </div>
+      </div>
+      <div v-else-if="current.optional" class="prefs-group package-box">
         <h4>语法包<span>{{ version ? 'v' + version : '486 KiB' }}</span></h4>
         <div class="compile-actions">
           <template v-if="confirming">
@@ -192,16 +227,18 @@ watch(filter, query => {
           </template>
         </div>
         <div v-show="packageExpanded && !confirming" id="syntax-details" class="tool-details">
-          <p><strong>来源</strong><template v-if="choice === 'python'">Lezer Python · </template>@codemirror/legacy-modes · {{ latestModeVersion }} · MIT</p>
+          <p><strong>来源</strong>@codemirror/legacy-modes · {{ latestModeVersion }} · MIT</p>
           <p><strong>离线安装</strong>选择官方 .tgz 文件，各语言共用。</p>
         </div>
       </div>
-      <p v-if="busy === choice" role="status">正在处理…</p>
+      <p v-if="!bundle && busy === choice" role="status">正在处理…</p>
       <p v-if="failure" role="alert" class="compile-error">{{ failure }}</p>
-      <LanguageSupport v-for="id in toolsFor(choice)" :key="id" :group="id" :projects="projects" :locked="!!busy"
+      <LanguageDiagnostics v-if="serviceForGroup(choice) && (!bundle || hasTools(choice))" :key="choice" :group="choice"
+        :active-language="activeLanguage" :diagnostics="diagnostics" />
+      <LanguageSupport v-for="id in shownTools" :bundled="bundle?.tools.includes(id)" :key="id" :group="id" :projects="projects" :locked="!!busy"
         @pending="pending => busy = pending ? 'support' : ''" />
       <slot v-if="choice === 'cpp'" />
-      <LanguageTools v-if="toolchains[choice] && choice !== 'python'" :group="choice" />
+      <LanguageTools v-if="toolchains[choice]" :group="choice" />
     </div>
   </div>
 </template>
@@ -257,6 +294,8 @@ watch(filter, query => {
 .language-toggle { margin-left: auto; }
 .package-current { color: var(--accent-text); padding-right: 5px; }
 .language-ext { white-space: pre-wrap; color: var(--muted); font-size: 12px; }
+.support-features { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--accent-text); }
+.package-summary { margin: 7px 0 0; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
 .package-box h4 { display: flex; align-items: center; justify-content: space-between; margin: 0; color: var(--title); font-size: 14px; }
 .package-box h4 span { font-weight: 400; color: var(--muted); font-size: 12px; }
 .package-box .compile-actions { margin-top: 12px; }

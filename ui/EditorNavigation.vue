@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import FileGlyph from './FileGlyph.vue'
+import { grammarAvailable } from './grammarModules.js'
 import { errorText } from './noticeMessage.js'
 import {
   Braces,
@@ -166,7 +167,7 @@ function refreshOutline(delay = 0) {
       const { documentOutline, supportsOutline } = await import('./documentOutline.js')
       if (!current()) return
       if (!supportsOutline(language)) {
-        message.value = '当前文件类型尚未提供大纲。'
+        message.value = grammarAvailable(language) ? '当前文件类型尚未提供大纲。' : '请先在语言工具中安装对应语言包。'
         return
       }
       const rows = await documentOutline(state, text, language, current, path)

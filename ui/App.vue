@@ -1,6 +1,6 @@
 <script setup>
-import { enabled, languageState, serviceEnabled, rustHints, rustChecks, useTomlSchema } from './languagePackages.js'
-import { isMarkup, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, languages, toolchains, modeCatalog, serviceFor, supportCatalog, policyGeneration } from '../desktop/languages.ts'
+import { enabled, hasGrammar, languageInstalled, languageState, serviceEnabled, rustHints, rustChecks, useTomlSchema } from './languagePackages.js'
+import { isMarkup, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, languages, toolchains, bundleFor, modeCatalog, serviceFor, supportCatalog, policyGeneration } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -479,7 +479,8 @@ function editorOptions(group, tab, comparing = false) {
   return {
     group, tab, dark: dark.value, focused: focusedId.value === group.id,
     definitionEnabled: !comparing && canNavigate(tab),
-    tailwindEnabled: !comparing && serviceEnabled('tailwind') && /\.(?:html?|vue|css|[jt]sx)$/i.test(tab?.path ?? ''),
+    tailwindEnabled: !comparing && serviceEnabled('tailwind') && /\.(?:html?|vue|css|[jt]sx)$/i.test(tab?.path ?? '') &&
+      hasGrammar(languageGroup(tab.language)) && enabled(languageGroup(tab.language)),
     cppAssistEnabled: !comparing && canUseLanguageService(tab) && !!serviceFor(tab.language, 'completion'),
     lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
     showMinimap: !comparing && showMinimap.value, cppHighlighting: tab.language === 'rust' ? enabled('rust') : cppHighlighting.value,
@@ -720,22 +721,25 @@ watch([gitParents, roots, iarPrompt, sidebar, gitDirectory], ([candidates, folde
 
 const offeredLanguages = new Set()
 watch(() => activeDocument.value?.language, language => {
-  if (!language || !Object.hasOwn(modeCatalog, language) || offeredLanguages.has(language)) return
-  const preference = 'chert.ignoreSyntaxOffer.' + language
-  offeredLanguages.add(language)
-  if (languageState.value.packages[language] || localStorage.getItem(preference)) return
-  const label = languages[language].label
+  if (!language) return
+  const group = languageGroup(language)
+  const bundle = bundleFor(group)
+  if ((!bundle && !Object.hasOwn(modeCatalog, group)) || offeredLanguages.has(group)) return
+  const preference = 'chert.ignoreSyntaxOffer.' + group
+  offeredLanguages.add(group)
+  if (languageInstalled(group) || localStorage.getItem(preference)) return
+  const label = (toolchains[group]?.label ?? languages[language].label) + (bundle ? ' 语言包' : ' 语法包')
   const dismiss = () => removeNotification(id)
   const install = async () => {
     dismiss()
-    if (languageState.value.packages[language]) return
+    if (languageInstalled(group)) return
     try {
-      await api.changeLanguage(language, 'install')
-      notify({ tone: 'info', title: label + ' 语法包已安装' })
-    } catch (error) { notify(operationFailure(error, label + ' 语法包安装失败')) }
+      await api.changeLanguage(group, 'install')
+      notify({ tone: 'info', title: label + '已安装' })
+    } catch (error) { notify(operationFailure(error, label + '安装失败')) }
   }
   const id = notify({
-    offeredLanguage: language, tone: 'info', title: '为 ' + label + ' 开启语法着色？',
+    offeredLanguage: group, tone: 'info', title: '安装 ' + label + '？',
     actions: [
       { label: '安装', run: install },
       { label: '稍后', run: dismiss },
@@ -743,9 +747,9 @@ watch(() => activeDocument.value?.language, language => {
     ],
   })
 })
-watch(languageState, state => {
+watch(languageState, () => {
   for (const item of notifications.value) {
-    if (item.offeredLanguage && state.packages[item.offeredLanguage]) removeNotification(item.id)
+    if (item.offeredLanguage && languageInstalled(item.offeredLanguage)) removeNotification(item.id)
   }
 })
 

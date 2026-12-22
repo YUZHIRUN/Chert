@@ -1,7 +1,7 @@
 import { type BrowserWindow, dialog } from 'electron'
 import { execFile } from 'node:child_process'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { downloadBytes, readPackage } from './languagePacks.cjs'
 import { runtime } from './languageTools.cjs'
@@ -88,21 +88,23 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 `
 
-export async function installService(win: BrowserWindow, tool: Package, target: string, offline: boolean) {
+export async function installService(win: BrowserWindow, tool: Package, target: string, offline: boolean, sourceDirectory?: string) {
   const release = tool === 'ruff' ? ruffRelease : nodeReleases[tool]
   const web = tool === 'typescript-language-server'
   const required = web ? [release, sdk] : [release]
   const limit = 12 * 1024 * 1024
   let packages: Buffer[]
   if (offline) {
-    const result = await dialog.showOpenDialog(win, {
+    const result = sourceDirectory ? { canceled: false, filePaths: required.map(item =>
+      join(sourceDirectory, basename(new URL(item.url).pathname))) } : await dialog.showOpenDialog(win, {
       title: web ? '同时选择语言服务和 TypeScript 5.9.3 两个原包' : '选择 ' + tool + ' 官方原包',
       properties: web ? ['openFile', 'multiSelections'] : ['openFile'],
       filters: [{ name: tool, extensions: [tool === 'ruff' ? 'whl' : 'tgz'] }],
     })
     if (result.canceled) return false
     if (result.filePaths.length !== required.length) throw Error(web ? '请同时选择两个 .tgz 原包。' : '请选择一个官方原包。')
-    packages = await Promise.all(result.filePaths.map(file => readPackage(file, limit)))
+    packages = await Promise.all(result.filePaths.map(file => readPackage(file, limit)
+      .catch(() => { throw Error('无法读取 ' + basename(file)) })))
   } else {
     packages = await Promise.all(required.map(item => downloadBytes(item.url, limit))).catch(() => {
       throw Error('下载失败，请检查网络或选择离线安装。')

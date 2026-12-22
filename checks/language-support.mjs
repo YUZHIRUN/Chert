@@ -5,6 +5,7 @@ import { delimiter, join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
 
+import { installLanguage, uninstallLanguage } from './bundle-fixtures.mjs'
 const packages = resolve(process.argv[2])
 const shots = process.argv[3] && resolve(process.argv[3])
 const online = process.argv.includes('--online')
@@ -63,7 +64,11 @@ async function offline(file, failure = false) {
   await app.evaluate(({ dialog }, file) => {
     dialog.showOpenDialog = async () => ({ canceled: !file, filePaths: file ? [file] : [] })
   }, file)
-  await action('离线安装…', failure)
+  if (await panel().locator('.package-box').count()) {
+    const result = page.evaluate(() => window.chert.changeSupport('toml', 'offline'))
+    if (failure) await assert.rejects(result, /校验失败/)
+    else await result
+  } else await action('离线安装…', failure)
 }
 async function toggle() {
   await box().getByRole('switch', { name: / 服务$/ }).click()
@@ -93,7 +98,7 @@ try {
   if (process.platform === 'win32' && process.arch === 'x64') {
     await launch(toml)
     await select('TOML')
-    await button('安装并启用').waitFor()
+    await panel().getByRole('button', { name: '安装语言包', exact: true }).waitFor()
     await assert.rejects(page.evaluate(() => window.chert.changeSupport('../toml', 'install')), /未知/)
     await assert.rejects(page.evaluate(() => window.chert.changeSupport('toml', 'run')), /无效/)
     await offline(null)
@@ -103,12 +108,12 @@ try {
     await shown().waitFor()
     const before = await state()
     await offline(json, true)
-    await alert().filter({ hasText: '校验失败' }).waitFor()
     assert.deepEqual(await state(), before)
     await shown().waitFor()
     console.log('Taplo 离线安装、错误包与取消操作通过，原服务可用。')
     if (online) await action('更新至 0.10.0')
     else await offline(join(packages, 'taplo-0.10.0-windows-x86_64.gz'))
+    await installLanguage(app, page)
     assert.equal((await state()).toml.version, '0.10.0')
     assert(!(await readdir(cache)).includes(before.toml.folder))
     await shown().waitFor()
@@ -142,7 +147,7 @@ try {
     await launch(toml)
     await select('TOML')
     await shown().waitFor()
-    await remove()
+    await uninstallLanguage(page)
     await shown().waitFor({ state: 'hidden' })
     assert.deepEqual(await readdir(cache), ['services.json'])
     await close()

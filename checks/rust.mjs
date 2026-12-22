@@ -8,6 +8,7 @@ import executablePath from 'electron'
 
 const sources = resolve('artifacts/r125a/sources')
 const shots = resolve('artifacts/r125a/screens')
+import { installLanguage, uninstallLanguage } from './bundle-fixtures.mjs'
 const online = process.argv.includes('--online')
 const work = await mkdtemp(join(tmpdir(), 'chert-r125a-'))
 const profile = join(work, 'profile')
@@ -27,23 +28,13 @@ async function done() {
   await page.getByRole('button', { name: '完成', exact: true }).click()
   await panel().waitFor({ state: 'hidden' })
 }
-async function install(name, files, fail = false) {
-  const box = tool(name)
-  if (online && !fail && files[0] === original) await box.getByRole('button', { name: /安装并启用|使用本机版本/ }).click()
-  else {
-    await app.evaluate(({ dialog }, paths) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: paths })
-    }, files.map(file => resolve(sources, file)))
-    await box.getByRole('button', { name: /离线安装/ }).click()
-  }
-  await box.locator('[role="status"]').waitFor({ state: 'hidden', timeout: 110000 })
-  if (fail) {
-    await box.getByRole('alert').waitFor()
-    return
-  }
-  assert.equal(await box.getByRole('alert').count(), 0, await box.innerText())
-  await box.getByRole('switch', { name: name + ' 服务', exact: true }).waitFor()
-  console.log(name, '已启用')
+async function installAnalyzer(file, fail = false) {
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+  }, resolve(sources, file))
+  const change = page.evaluate(() => window.chert.changeSupport('rust', 'offline'))
+  if (fail) await assert.rejects(change, /校验失败/)
+  else await change
 }
 async function position(line, column) {
   await editor.focus()
@@ -156,18 +147,19 @@ async function setup() {
   await settings()
   await panel().getByRole('button', { name: 'Rust', exact: true }).click()
   if (process.argv.includes('--packages')) {
-    await install(service, ['previous.zip'])
+    await installAnalyzer('previous.zip')
     await tool(service).getByText('v0.3.3146-standalone').waitFor()
     const damaged = join(work, 'damaged.zip')
     await writeFile(damaged, 'invalid archive')
-    await install(service, [damaged], true)
+    await installAnalyzer(damaged, true)
     await tool(service).getByText('v0.3.3146-standalone').waitFor()
     if (online) {
       await tool(service).getByRole('button', { name: /^更新至/ }).click()
       await tool(service).getByText('v0.3.3154-standalone').waitFor({ timeout: 110000 })
-    } else await install(service, [original])
+    } else await installAnalyzer(original)
     console.log('原包校验失败保留旧版本、升级通过')
-  } else await install(service, [original])
+  }
+  await installLanguage(app, page)
   await panel().locator('.language-detail').evaluate(pane => { pane.scrollTop = 0 })
   await shot('rust-settings')
   await done()
@@ -410,10 +402,7 @@ async function lifecycle() {
   await editor.locator('.cm-cpp-hint[data-kind=type]').first().waitFor()
   assert.equal(processes().length, 1)
   await settings()
-  const box = tool(service)
-  await box.getByRole('button', { name: /^(卸载|解除关联)$/ }).click()
-  await box.getByRole('button', { name: '确认卸载', exact: true }).click()
-  await box.getByRole('button', { name: /安装并启用|使用本机版本/ }).waitFor()
+  await uninstallLanguage(page)
   assert.equal(processes().length, 0)
   console.log('停用、重启、卸载通过')
   if (!process.argv.includes('--packages')) return
@@ -423,16 +412,15 @@ async function lifecycle() {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
   }, analyzer)
   await panel().locator('[data-tool="rust-analyzer"]').getByText('选择程序…').click()
-  await box.getByRole('button', { name: '使用本机版本' }).click()
+  await installLanguage(app, page, true)
+  const box = tool(service)
   await box.getByRole('button', { name: 'rust-analyzer 详情' }).click()
   await box.getByText('本机已有', { exact: true }).waitFor()
   await done()
   await editor.locator('.cm-cpp-hint[data-label*="Reading"]').first().waitFor()
   assert.equal(processes().length, 1)
   await settings()
-  await box.getByRole('button', { name: '解除关联', exact: true }).click()
-  await box.getByRole('button', { name: '确认卸载', exact: true }).click()
-  await box.getByRole('button', { name: /安装并启用|使用本机版本/ }).waitFor()
+  await uninstallLanguage(page)
   assert.equal(processes().length, 0)
   assert.deepEqual(await readFile(analyzer), originalBytes)
   console.log('使用手选程序、解除关联不删除本机版本通过')

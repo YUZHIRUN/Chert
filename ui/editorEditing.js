@@ -137,6 +137,7 @@ export const editingKeys = [
   ),
 ]
 
+const slashComment = { line: '//', block: { open: '/*', close: '*/' } }
 const hashComment = { line: '#' }
 function fileKind(tab) {
   const file = (tab.path || tab.name).split(/[\\/]/).pop().toLowerCase()
@@ -145,6 +146,11 @@ function fileKind(tab) {
   return file.split('.').pop()
 }
 const fallbackComments = {
+  javascript: slashComment,
+  typescript: slashComment,
+  java: slashComment,
+  csharp: slashComment,
+  rust: slashComment,
   python: hashComment,
   py: hashComment,
   sh: hashComment,

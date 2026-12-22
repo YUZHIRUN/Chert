@@ -21,7 +21,7 @@ import { WindowWorkspace, within } from './workspace.cjs'
 import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
 import { loadSupport, tailwindCompletion, changeSupport, inspectSupport, supportState, invalidateSupport, formatWithTool } from './languageSupport.cjs'
 import { chooseTool, describeTools, formatterPath, loadLanguageTools } from './languageTools.cjs'
-import { isMarkup, languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
+import { bundleFor, isMarkup, languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
 import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
@@ -612,21 +612,32 @@ handle('tailwindCompletion', (state, path: string, prefix: string, stylesheet?: 
   return root ? tailwindCompletion(root, path, prefix, stylesheet) : null
 })
 handle('inspectSupport', (_state, group: string) => inspectSupport(group))
-handle('changeSupport', (state, group: string, action: string) =>
-  changeSupport(state.win, group, action, async () => {
-    const provider = serviceForGroup(group)?.provider
-    await Promise.all([...windows.values()].map(async other => {
-      if (other.win.isDestroyed()) return
-      try {
-        if (provider) await other.workspace.backend.stopLanguages(provider)
-      } finally {
+async function updateSupport(win: BrowserWindow, id: string, action: string, whole = false) {
+  let committed = false
+  try {
+    return await changeSupport(win, id, action, async () => {
+      committed = true
+      const provider = serviceForGroup(id)?.provider
+      if (provider) await Promise.all([...windows.values()].map(other =>
+        other.win.isDestroyed() ? undefined : other.workspace.backend.stopLanguages(provider)))
+      if (whole && id === 'python' && languageState().packages.python)
+        await changePackage(win, id, 'retire')
+    }, whole)
+  } finally {
+    if (committed) {
+      for (const other of windows.values()) {
         if (!other.win.isDestroyed())
           other.win.webContents.send('chert:languagesChanged', { ...languageState(), support: supportState() })
       }
-    }))
-  }),
+    }
+  }
+}
+handle('changeSupport', (state, group: string, action: string) =>
+  updateSupport(state.win, group, action),
 )
 handle('changeLanguage', async (state, id: string, action: string) => {
+  if (bundleFor(id) && ['install', 'offline', 'uninstall'].includes(action))
+    return updateSupport(state.win, id, action, true)
   if (!await changePackage(state.win, id, action)) return
   const tasks = []
   const provider = serviceForGroup(id)?.provider

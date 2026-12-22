@@ -1,3 +1,4 @@
+import { grammarAvailable, grammarModule } from './grammarModules.js'
 import {
   DocInput,
   syntaxTree,
@@ -12,22 +13,22 @@ const parsers = {
   cpp: () => parsers.c(),
   javascript: (path) => javascriptParser('javascript', path),
   typescript: (path) => javascriptParser('typescript', path),
-  rust: () => import('@codemirror/lang-rust').then(({ rustLanguage }) => rustLanguage.parser),
+  rust: () => grammarModule('rust').then(({ rustLanguage }) => rustLanguage.parser),
   markdown: () =>
     import('@codemirror/lang-markdown').then(({ markdownLanguage }) => markdownLanguage.parser),
-  yaml: () => import('@codemirror/lang-yaml').then(({ yamlLanguage }) => yamlLanguage.parser),
-  toml: () => import('lezer-toml').then(({ parser }) => parser),
-  xml: () => import('@codemirror/lang-xml').then(({ xmlLanguage }) => xmlLanguage.parser),
+  yaml: () => grammarModule('yaml').then(({ yamlLanguage }) => yamlLanguage.parser),
+  toml: () => grammarModule('toml').then(({ parser }) => parser),
+  xml: () => grammarModule('xml').then(({ xmlLanguage }) => xmlLanguage.parser),
   json: () => import('@codemirror/lang-json').then(({ jsonLanguage }) => jsonLanguage.parser),
 }
 
 async function javascriptParser(language, path) {
-  const { javascript } = await import('@codemirror/lang-javascript')
+  const { javascript } = await grammarModule('web')
   return javascript(javascriptDialect(language, path)).language.parser
 }
 
 export function supportsOutline(language) {
-  return Object.hasOwn(parsers, language)
+  return Object.hasOwn(parsers, language) && grammarAvailable(language)
 }
 
 const declarations = {

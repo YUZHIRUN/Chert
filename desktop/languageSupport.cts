@@ -1,18 +1,18 @@
-import { dataChannels, installMarkup, markupDigest, stopMarkup, tailwindChannel } from './webTools.cjs'
+import { dataChannels, installMarkup, markupDigest, stopMarkup, stopVue, tailwindChannel } from './webTools.cjs'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { execFile } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
-import { downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
+import { activateGrammars, languageState, prepareGrammar, releaseGrammars, restoreGrammars, downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
 import { extractAnalyzer, formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
 import { localAnalyzer, selectedRustTool, manualSdk, typescriptPath } from './languageTools.cjs'
-import { servicePackage, supportCatalog, type SupportGroup } from './languages.js'
+import { bundleFor, servicePackage, supportCatalog, type SupportGroup } from './languages.js'
 
 type Tool = typeof supportCatalog[SupportGroup]['tool']
 type Release = { version: string; url: string; archive: string; files: string }
@@ -152,12 +152,15 @@ export function supportState() {
 export async function loadSupport() {
   try {
     const saved = JSON.parse(await readFile(preferences(), 'utf8'))
+    const folders = new Set((await readdir(directory(), { withFileTypes: true }))
+      .filter(entry => entry.isDirectory()).map(entry => entry.name))
+    await restoreGrammars(saved?.$syntax)
     const invalid: string[] = []
     for (const group of Object.keys(supportCatalog) as SupportGroup[]) {
       const binding = saved?.[group] as Binding
       if (!binding) continue
       const { tool } = supportCatalog[group]
-      if (!validBinding(binding, tool)) {
+      if (!validBinding(binding, tool) || (binding.source !== 'local' && !folders.has(binding.folder))) {
         invalid.push(group)
         continue
       }
@@ -168,6 +171,7 @@ export async function loadSupport() {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       installed = {}
+      activateGrammars([])
       console.error('读取语言支持包记录失败', error)
       return '语言支持包记录无法读取。已暂停使用可选工具，请检查语言工具设置。'
     }
@@ -235,7 +239,7 @@ function prettierMembers(tar: Buffer) {
   return members
 }
 
-async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) {
+async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean, sourceDirectory?: string) {
   const { tool, name, version } = supportCatalog[group]
   if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
   if (workerTool(tool) || tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
@@ -248,8 +252,8 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
     await mkdir(target)
     try {
       const ready = workerTool(tool)
-        ? await installMarkup(win, target, offline, tool) :
-        await installService(win, tool, target, offline)
+        ? await installMarkup(win, target, offline, tool, sourceDirectory) :
+        await installService(win, tool, target, offline, sourceDirectory)
       if (!ready) {
         await discard(binding, installed)
         return
@@ -272,12 +276,14 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
   const maxArchive = (analyzer ? 24 : 8) * 1024 * 1024
   let bytes: Buffer
   if (offline) {
-    const result = await dialog.showOpenDialog(win, {
+    const result = sourceDirectory ? { canceled: false, filePaths: [
+      join(sourceDirectory, analyzer ? 'rust-analyzer-x86_64-pc-windows-msvc.zip' : 'taplo-0.10.0-windows-x86_64.gz'),
+    ] } : await dialog.showOpenDialog(win, {
       title: '选择 ' + name + ' 官方压缩包', properties: ['openFile'],
       filters: [{ name, extensions: [analyzer ? 'zip' : tool === 'taplo' ? 'gz' : 'tgz'] }],
     })
     if (result.canceled || !result.filePaths[0]) return
-    bytes = await readPackage(result.filePaths[0], maxArchive)
+    bytes = await readPackage(result.filePaths[0], maxArchive).catch(() => { throw Error('无法读取 ' + name + ' 离线包。') })
   } else {
     const reused = await reusable(group)
     if (reused) return { ...reused }
@@ -343,53 +349,88 @@ async function discard(binding: Binding, keep: Installed) {
   await rm(location(binding), { force: true, recursive: true, maxRetries: 4, retryDelay: 150 })
 }
 
-export async function changeSupport(win: BrowserWindow, group: string, action: string, changed: () => Promise<void>) {
+function stopChanged(group: SupportGroup, previous?: Binding) {
+  if (group === 'yaml') dataChannels.yaml.stop()
+  if (group === 'xml') dataChannels.xml.stop()
+  if (group === 'jsonService') dataChannels.json.stop()
+  if (group === 'tailwind') {
+    tailwindChannel.stop()
+    for (const language of ['html', 'css', 'vue']) invalidateSupport(language)
+  }
+  if (group === 'vueTypes') {
+    invalidateSupport('vue')
+    stopVue()
+  } else if (group === 'vue' && previous && installed.vueTypes?.enabled) stopVue()
+  if (supportCatalog[group].tool === 'web-markup' && previous &&
+      ![installed.html, installed.css, installed.vue].some(item => item?.enabled && item.folder === previous.folder))
+    stopMarkup()
+}
+
+export async function changeSupport(win: BrowserWindow, group: string, action: string, changed: () => Promise<void>, whole = false) {
   checkGroup(group)
   if (busy) throw Error('请等待上一次工具操作完成。')
-  busy = true
-  const previous = installed[group]
-  const next = { ...installed }
-  let candidate: Binding | undefined
+  const bundle = whole ? bundleFor(group) : undefined
+  if (whole && (!bundle || !['install', 'offline', 'uninstall'].includes(action))) throw Error('无效的语言包操作。')
+  const groups = bundle?.tools ?? [group]
+  const grammarIds = new Set(languageState().grammars)
+  const before = installed
+  const next = { ...before }
   const temporary = preferences() + '.' + randomUUID()
+  busy = true
   try {
     await mkdir(directory(), { recursive: true })
-    if (action === 'install' || action === 'offline') {
-      candidate = await stage(win, group, action === 'offline')
-      if (!candidate) return false
-      next[group] = { ...candidate, enabled: previous?.enabled ?? true, generation: ++generation }
-    } else if (action === 'uninstall' && previous) delete next[group]
-    else if ((action === 'enable' || action === 'disable') && previous) {
-      if (action === 'enable') await verify(supportCatalog[group].tool, previous)
-      next[group] = { ...previous, enabled: action === 'enable', generation: ++generation }
-    } else throw Error('无效的工具操作。')
+    let sourceDirectory: string | undefined
+    if (bundle) {
+      if (action === 'uninstall') grammarIds.delete(group)
+      else {
+        if (action === 'offline') {
+          const choice = await dialog.showOpenDialog(win, { title: '选择完整语言包目录', properties: ['openDirectory'] })
+          sourceDirectory = choice.filePaths[0]
+          if (choice.canceled || !sourceDirectory) return false
+        }
+        await prepareGrammar(group, sourceDirectory)
+        grammarIds.add(group)
+      }
+    }
+    for (const key of groups) {
+      const previous = before[key]
+      if (action === 'install' || action === 'offline') {
+        if (bundle && previous && await verify(supportCatalog[key].tool, previous).then(() => true, () => false)) continue
+        const candidate = await stage(win, key, action === 'offline', sourceDirectory)
+        if (!candidate) return false
+        next[key] = { ...candidate, enabled: previous?.enabled ?? true, generation: ++generation }
+      } else if (action === 'uninstall' && (previous || bundle)) delete next[key]
+      else if ((action === 'enable' || action === 'disable') && previous) {
+        if (action === 'enable') await verify(supportCatalog[key].tool, previous)
+        next[key] = { ...previous, enabled: action === 'enable', generation: ++generation }
+      } else throw Error('无效的工具操作。')
+    }
     try {
-      await writeFile(temporary, JSON.stringify(next), { flag: 'wx' })
+      const record = grammarIds.size ? { ...next, $syntax: [...grammarIds] } : next
+      await writeFile(temporary, JSON.stringify(record), { flag: 'wx' })
       await rename(temporary, preferences())
     } catch (error) {
       console.error('保存语言工具安装记录失败', error)
-      try { await rm(temporary, { force: true }) }
-      finally { if (candidate) await discard(candidate, installed) }
+      await rm(temporary, { force: true })
       throw Error('无法保存安装记录。原有工具和设置已保留。')
     }
     installed = next
-    if (group === 'yaml') dataChannels.yaml.stop()
-    if (group === 'xml') dataChannels.xml.stop()
-    if (group === 'jsonService') dataChannels.json.stop()
-    if (group === 'tailwind') {
-      tailwindChannel.stop()
-      for (const language of ['html', 'css', 'vue']) invalidateSupport(language)
+    activateGrammars([...grammarIds])
+    for (const key of groups) {
+      if (before[key] !== installed[key]) stopChanged(key, before[key])
     }
-    if (group === 'vueTypes') {
-      invalidateSupport('vue')
-      stopMarkup()
-    } else if (group === 'vue' && previous && installed.vueTypes?.enabled) stopMarkup()
-    if (supportCatalog[group].tool === 'web-markup' && previous &&
-        ![next.html, next.css, next.vue].some(item => item?.enabled && item.folder === previous.folder))
-      stopMarkup()
     await changed()
-    if (previous) await discard(previous, installed)
     return true
-  } finally { busy = false }
+  } finally {
+    try {
+      // Only the manifest switch commits the install. Drop unused stages or superseded versions.
+      for (const key of groups) {
+        const unused = installed === next ? before[key] : next[key]
+        if (unused) await discard(unused, installed)
+      }
+      if (bundle) await releaseGrammars([group])
+    } finally { busy = false }
+  }
 }
 
 type ServerInfo = { executable: string; options?: object }

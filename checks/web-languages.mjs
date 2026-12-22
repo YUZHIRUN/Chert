@@ -10,7 +10,7 @@ const temp = await mkdtemp(join(typedVue ? resolve('artifacts') : tmpdir(), 'che
 const root = join(temp, '仪表')
 const profile = join(temp, 'profile')
 const output = resolve('artifacts/r125b/screens')
-const sources = resolve('artifacts/r125b/sources')
+import { installLanguage, sourceDirectory } from './bundle-fixtures.mjs'
 const entry = resolve(process.env.CHERT_WEB_APP ?? '.')
 const html = join(root, 'index.html')
 const css = join(root, 'panel.css')
@@ -134,16 +134,10 @@ async function launch(project = root, file = html, sample = '传感器读数') {
 async function install() {
   await settings('HTML')
   assert.equal((await workers()).created, 0)
-  if (process.argv.includes('--online')) await button('安装并启用').click()
-  else {
-    await app.evaluate(({ dialog }, sources) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [sources] })
-    }, sources)
-    await button('离线安装…').click()
-  }
+  await installLanguage(app, page)
   await page.getByRole('switch', { name: 'HTML 服务' }).waitFor({ timeout: 60000 })
   await page.locator('#language-directory').getByRole('button', { name: 'CSS', exact: true }).click()
-  await button('复用并启用').click()
+  await installLanguage(app, page)
   await page.getByRole('switch', { name: 'CSS 服务' }).waitFor()
   const installed = (await inspect('html')).path
   assert.ok(installed)
@@ -272,7 +266,9 @@ async function singleFileComponents() {
   await tree('Dashboard.vue').dblclick()
   await waitText('const temperature')
   await settings('Vue')
-  await button('复用并启用').click()
+  await installLanguage(app, page)
+  await page.getByRole('switch', { name: 'Vue Language Tools 服务' }).click()
+  await page.locator('[aria-label="Vue Language Tools 服务"][aria-checked="false"]').waitFor()
   await page.getByRole('switch', { name: 'Vue 服务' }).waitFor()
   assert.equal((await inspect('vue')).path, (await inspect('css')).path)
   await button('完成').click()
@@ -361,7 +357,7 @@ async function singleFileComponents() {
   }
   assert.equal((await workers()).created, 1)
   if (typedVue) await typeAnalysis(typeAt)
-  await page.evaluate(() => window.chert.changeSupport('vue', 'uninstall'))
+  await page.evaluate(() => window.chert.changeLanguage('vue', 'uninstall'))
   await page.getByText('Vue 就绪', { exact: true }).waitFor({ state: 'hidden' })
   await tree('panel.css').dblclick()
   await colors.first().waitFor()
@@ -391,16 +387,8 @@ async function typeAnalysis(typeAt) {
   await tree('Typed.vue').dblclick()
   await waitText('const sensor:Reading')
   await settings('Vue')
-  const pack = page.getByRole('region', { name: 'Vue Language Tools 语言工具' })
-  if (process.argv.includes('--online')) {
-    await pack.getByRole('button', { name: '安装并启用' }).click()
-  } else {
-    await app.evaluate(({ dialog }, folder) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-    }, resolve('artifacts/r125vue/sources'))
-    await pack.getByRole('button', { name: '离线安装…' }).click()
-  }
-  await page.getByRole('switch', { name: 'Vue Language Tools 服务' }).waitFor({ timeout: 120000 })
+  await page.getByRole('switch', { name: 'Vue Language Tools 服务' }).click()
+  await page.locator('[aria-label="Vue Language Tools 服务"][aria-checked="true"]').waitFor()
   await shot('vue-tools')
   await button('完成').click()
   await page.getByText('Vue · TS 就绪', { exact: true }).waitFor({ timeout: 30000 })
@@ -501,12 +489,12 @@ async function lifecycle() {
     assert.deepEqual(await inspect('html'), original)
     console.log('损坏离线包拒绝安装，原包保留')
   }
-  await page.evaluate(() => window.chert.changeSupport('html', 'uninstall'))
+  await page.evaluate(() => window.chert.changeLanguage('html', 'uninstall'))
   const remaining = await inspect('css')
   assert.ok(remaining.path && !remaining.error)
   await page.evaluate(() => window.chert.changeSupport('css', 'enable'))
   await page.locator('.cm-chert-color').first().waitFor()
-  await page.evaluate(() => window.chert.changeSupport('css', 'uninstall'))
+  await page.evaluate(() => window.chert.changeLanguage('css', 'uninstall'))
   await page.locator('.cm-chert-color').first().waitFor({ state: 'hidden' })
   assert.equal((await inspect('css')).path, undefined)
   await assert.rejects(readFile(join(remaining.path, 'node_modules', 'htmlhint', 'package.json')), { code: 'ENOENT' })
@@ -520,12 +508,9 @@ async function micaProject(project) {
   const layout = await readFile(other, 'utf8')
   const text = original.replaceAll('\r', '')
   await launch(project, path, 'autosarImportAnalysis')
-  for (const [id, directory] of [['vue', sources], ['vueTypes', resolve('artifacts/r125vue/sources')]]) {
-    await app.evaluate(({ dialog }, folder) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-    }, directory)
-    await page.evaluate(id => window.chert.changeSupport(id, 'offline'), id)
-  }
+  await settings('Vue')
+  await installLanguage(app, page)
+  await button('完成').click()
   await page.getByText('Vue · TS 就绪', { exact: true }).waitFor({ timeout: 30000 })
   assert.equal(await page.locator('.cm-chert-diagnostic').count(), 0)
   const request = (method, file, source) => page.evaluate(({ method, file, source }) => {
@@ -594,6 +579,20 @@ async function tailwindFixtures() {
   await writeFile(join(root, 'panel.jsx'), 'const panel = <main className="screen"/>')
   await launch()
   await installTailwind()
+  await typeAt('<main class="§"></main>', 'bg-red-')
+  await page.waitForTimeout(350)
+  assert.equal((await tailwindThreads()).created, 0)
+  const installHost = async id => {
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+    }, sourceDirectory)
+    await page.evaluate(async id => {
+      await window.chert.changeLanguage(id, 'offline')
+      await window.chert.changeSupport(id, 'disable')
+    }, id)
+  }
+  await installHost('html')
+  for (const id of ['css', 'vue', 'web']) assert.equal((await inspect(id)).path, undefined)
   await typeAt('<div id="§"></div>', 'bg-red-')
   await page.waitForTimeout(350)
   assert.equal((await tailwindThreads()).created, 0)
@@ -632,6 +631,7 @@ plugins: [require('missing-plugin')] } satisfies Config`)
     await waitText('bg-chert')
     console.log(name, '类名补全与 Tab 接受通过')
   }
+  for (const id of ['css', 'vue', 'web']) await installHost(id)
   await pick('screen.vue', '<template><div :class="[ok ? \'§\' : \'hidden\']"/></template>', 'screen')
   await pick('view.tsx', 'const view = <main className="§"/>', 'const view')
   await pick('panel.jsx', 'const panel = <main className={ok ? "§" : ""}/>', 'const panel')
@@ -661,10 +661,11 @@ async function nuxtDashboard(project) {
   await launch(project, path, 'flex-col flex-1 min-w-0')
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
-  }, sources)
-  await page.evaluate(() => window.chert.changeSupport('vue', 'offline'))
+  }, sourceDirectory)
+  await page.evaluate(() => window.chert.changeLanguage('vue', 'offline'))
+  await page.evaluate(() => window.chert.changeSupport('vueTypes', 'disable'))
   await page.getByText('Vue 就绪', { exact: true }).waitFor()
-  await page.evaluate(() => window.chert.changeSupport('css', 'install'))
+  await page.evaluate(() => window.chert.changeLanguage('css', 'offline'))
   await installTailwind()
   const diagnose = text => page.evaluate(async ({ path, text }) =>
     (await window.chert.syncDocument(path, { [path]: text }, [path], {})).items, { path: cssPath, text })

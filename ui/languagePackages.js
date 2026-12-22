@@ -1,8 +1,22 @@
-import { shallowRef, reactive } from 'vue'
-import { styleTags, tags } from '@lezer/highlight'
-import { languageGroup, modeCatalog, supportCatalog } from '../desktop/languages.ts'
+import { shallowRef, reactive, watch } from 'vue'
+import { StreamLanguage, LanguageSupport } from '@codemirror/language'
+import { retainModules } from './grammarModules.js'
+import { bundleFor, coreLanguages, languageGroup, modeCatalog, supportCatalog } from '../desktop/languages.ts'
 
 export const languageState = shallowRef({ disabled: [], packages: {} })
+watch(languageState, state => retainModules(state.grammars ?? []), { flush: 'sync' })
+
+export function hasGrammar(id) {
+  const state = languageState.value
+  return !!state.grammars?.includes(id) || !!state.packages[id]
+}
+export function languageInstalled(id) {
+  const bundle = bundleFor(id)
+  if (!bundle) return coreLanguages.includes(id) || hasGrammar(id)
+  const state = languageState.value
+  return !!state.grammars?.includes(id) && bundle.tools.every(key => state.support?.[key])
+}
+
 export const rustHints = reactive({
   types: localStorage.getItem('chert.rustHints.types') !== 'false',
   parameters: localStorage.getItem('chert.rustHints.parameters') !== 'false',
@@ -28,7 +42,9 @@ export function serviceEnabled(group) {
 export function syntaxVersion(language) {
   const group = languageGroup(language)
   if (group !== 'cpp' && !enabled(group)) return 'off'
-  return languageState.value.packages[language] ?? 'base'
+  if (bundleFor(group) && !languageState.value.grammars?.includes(group))
+    return languageState.value.packages[group] ?? 'off'
+  return languageState.value.packages[group] ?? 'base'
 }
 
 const retries = new Map()
@@ -37,22 +53,8 @@ export async function loadMode(language, version) {
   const attempt = retries.get(path) ?? 0
   const url = attempt ? path + '?retry=' + attempt : path
   try {
-    const [{ StreamLanguage, LanguageSupport }, mode] = await Promise.all([
-      import('@codemirror/language'), import(/* @vite-ignore */ url),
-    ])
+    const mode = await import(/* @vite-ignore */ url)
     const grammar = mode[modeCatalog[language].parser]
-    if (language === 'python') {
-      const { pythonLanguage } = await import('@codemirror/lang-python')
-      const parser = pythonLanguage.configure({ props: [styleTags({
-        'Decorator/At Decorator/VariableName': tags.annotation,
-        'ParamList/VariableName ArgList/VariableName': tags.special(tags.variableName),
-        'TypeDef/... ClassDefinition/ArgList/VariableName': tags.typeName,
-        'ImportStatement/VariableName': tags.namespace,
-        'FormatConversion FormatSpec': tags.escape,
-        'FormatReplacement/VariableName': tags.special(tags.variableName),
-      })] })
-      return new LanguageSupport(parser, parser.data.of({ autocomplete: grammar.languageData.autocomplete }))
-    }
     return new LanguageSupport(StreamLanguage.define(grammar))
   } catch (error) {
     // Chromium caches failed module imports, even after a damaged archive is repaired.

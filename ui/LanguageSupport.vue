@@ -4,7 +4,7 @@ import { ArrowUpCircle, ChevronDown, Download, FolderOpen, Trash2 } from '@lucid
 import { supportCatalog } from '../desktop/languages.ts'
 import { languageState, rustChecks, rustHints, useTomlSchema, toggleTomlSchema } from './languagePackages.js'
 
-const props = defineProps({ group: String, locked: Boolean, projects: Array })
+const props = defineProps({ group: String, bundled: Boolean, locked: Boolean, projects: Array })
 const emit = defineEmits(['pending'])
 const pack = computed(() => supportCatalog[props.group])
 const installed = computed(() => languageState.value.support?.[props.group])
@@ -22,7 +22,7 @@ const descriptions = {
   yaml: '按文档中的 yaml-language-server 声明加载工程内的 JSON Schema。',
   xml: '按文档声明匹配本地 XSD。支持 XML、ARXML 和 XSD。',
   jsonService: '使用文档的本地 $schema，不联网读取工程引用。',
-  tailwind: '在 HTML、Vue、JSX、TSX 和 CSS 的 @apply 中补全。读取 v4 主题与常见 v3 静态配置，不执行工程脚本。',
+  tailwind: '在已安装的 HTML、Vue、JavaScript / TypeScript 和 CSS 中补全。读取 v4 主题与常见 v3 静态配置，不执行工程脚本。',
   vue: '与 HTML、CSS 共用基础工具包。启用后可选装 Vue Language Tools。',
   vueTypes: '按工程配置解析类型和别名。需启用 Vue，空闲后自动释放。',
   html: '与 CSS、Vue 共用安装包，独立启用。检查标签、属性和内嵌样式。',
@@ -138,6 +138,7 @@ async function change(action) {
         <p id="rust-check-notice">仅本次会话。可能执行构建脚本，请只对可信工程开启。</p>
       </template>
     </template>
+    <p v-if="group === 'tailwind' && !installed" class="support-version">配合 HTML、Vue、JS / TS 或 CSS 语言包使用。</p>
     <p v-if="details && !details.available" role="status">当前平台暂无适用版本。</p>
     <div v-else-if="confirming" class="compile-actions">
       <span>{{ installed.source === 'local' ? '仅解除关联，保留本机工具。' : shared ? '其他语言仍可使用此工具。' : '卸载后将移除这份工具文件。' }}</span>
@@ -149,11 +150,11 @@ async function change(action) {
         :disabled="locked || !details" @click="change('install')">
         <ArrowUpCircle v-if="updating" :size="14" /><Download v-else :size="14" />{{ button }}
       </button>
-      <button class="compile-action" type="button" :disabled="locked" :title="archive"
+      <button v-if="!bundled" class="compile-action" type="button" :disabled="locked" :title="archive"
         :aria-label="group.startsWith('python') || group === 'jsonService' || group === 'tailwind' ? '离线安装 ' + pack.name + '…' : undefined" @click="change('offline')">
         <FolderOpen :size="14" />离线安装…
       </button>
-      <button v-if="installed" class="compile-action" type="button" :disabled="locked" @click="confirming = true">
+      <button v-if="installed && !bundled" class="compile-action" type="button" :disabled="locked" @click="confirming = true">
         <Trash2 :size="14" />{{ installed.source === 'local' ? '解除关联' : '卸载' }}
       </button>
       <button type="button" class="tool-details-toggle" :aria-label="pack.name + ' 详情'" :aria-expanded="expanded"
@@ -169,7 +170,7 @@ async function change(action) {
       <p v-else>{{ descriptions[group] }}</p>
       <p v-if="installed"><strong>安装方式</strong><span :title="details?.path">{{ details?.localVersion ? '本机已有' : source[installed.source] }}</span>{{ shared ? ' · 共享中' : '' }}</p>
       <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'yaml' ? 'MIT / ISC 等' : group === 'xml' ? 'MIT / ISC / W3C' : group === 'vueTypes' ? 'MIT / Apache-2.0 等' : group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
-      <p v-if="details?.available"><strong>离线安装</strong>{{ archive }}</p>
+      <p v-if="!bundled && details?.available"><strong>离线安装</strong>{{ archive }}</p>
     </div>
   </section>
 </template>

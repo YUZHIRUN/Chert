@@ -95,12 +95,12 @@ function yamlMember(name: string, file: string) {
 }
 
 type WorkerPack = 'yaml-language-server' | 'web-markup' | 'vue-language-tools' | 'xml-tools' | 'vscode-json'
-export async function installMarkup(win: BrowserWindow, target: string, offline: boolean, tool: WorkerPack) {
+export async function installMarkup(win: BrowserWindow, target: string, offline: boolean, tool: WorkerPack, sourceDirectory?: string) {
   const types = tool === 'vue-language-tools'
   const data = tool === 'xml-tools' || tool === 'vscode-json'
   const label = { 'yaml-language-server': 'YAML', 'web-markup': 'HTML / CSS / Vue', 'vue-language-tools': 'Vue Language Tools', 'xml-tools': 'XML', 'vscode-json': 'JSON' }[tool]
-  let directory: string | undefined
-  if (offline) {
+  let directory = sourceDirectory
+  if (offline && !directory) {
     const choice = await dialog.showOpenDialog(win, { title: '选择 ' + label + ' 离线包目录', properties: ['openDirectory'] })
     directory = choice.filePaths[0]
     if (choice.canceled || !directory) return false
@@ -255,6 +255,10 @@ const vue = channel()
 
 export function runMarkup(binding: Binding, request: object) {
   return (binding.vue ? vue : markup).run(binding, request)
+}
+
+export function stopVue() {
+  vue.stop()
 }
 
 export function stopMarkup() {

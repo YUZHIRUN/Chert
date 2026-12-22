@@ -1,9 +1,9 @@
 import { app, dialog, net, protocol, type BrowserWindow } from 'electron'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rename, unlink, writeFile, open } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, unlink, writeFile, open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { latestModeVersion, modeCatalog, toolchains, type LanguageState } from './languages.js'
+import { bundleFor, latestModeVersion, modeCatalog, coreLanguages, languageBundles, type LanguageState } from './languages.js'
 
 const approved = new Map([
   ['6.5.5', '9ltT214oMb3Y1w5eAZMSigzrjzZnMI2Wa3Feq73rU/i4C56MkwrpfswfQYOr28C5pXr6dWwspNTMyeHXlzWMxg=='],
@@ -13,11 +13,89 @@ const directory = () => join(app.getPath('userData'), 'language-packs')
 const preferences = () => join(directory(), 'installed.json')
 const archive = (version: string) => join(directory(), 'legacy-modes-' + version + '.tgz')
 const limit = 1024 * 1024
-const groups = new Set([...Object.keys(toolchains), ...Object.keys(modeCatalog), 'json', 'xml', 'yaml', 'toml', 'markdown', 'html', 'css', 'vue'])
+const groups = new Set([...coreLanguages, ...Object.keys(languageBundles), ...Object.keys(modeCatalog)])
 let state: LanguageState = { disabled: [], packages: {} }
 let busy = false
 
-export function languageState() { return state }
+const grammarReleases: Record<string, [string, string]> = {
+  '@codemirror/lang-css': ['6.3.1', 'kr5fwBGiGtmz6l0LSJIbno9QrifNMUusivHbnA1H6Dmqy4HZFte3UAICix1VuKo0lMPKQr2rqB+0BkKi/S3Ejg=='],
+  '@codemirror/lang-html': ['6.4.12', 'pw2ReWKUqSkbvh76RAT4NYxiogRu+PWkR2ukAwO9uOgrm8uipkzjtKKtNpyeAQwHOqxEeSvAXZ6vr3AfyB9y/w=='],
+  '@codemirror/lang-javascript': ['6.2.5', 'zD4e5mS+50htS7F+TYjBPsiIFGanfVqg4HyUz6WNFikgOPf2BgKlx+TQedI1w6n/IqRBVBbBWmGFdLB/7uxO4A=='],
+  '@codemirror/lang-python': ['6.2.1', 'IRjC8RUBhn9mGR9ywecNhB51yePWCGgvHfY1lWN/Mrp3cKuHr0isDKia+9HnvhiWNnMpbGhWrkhuWOc09exRyw=='],
+  '@codemirror/lang-rust': ['6.0.2', 'EZaGjCUegtiU7kSMvOfEZpaCReowEf3yNidYu7+vfuGTm9ow4mthAparY5hisJqOHmJowVH3Upu+eJlUji6qqA=='],
+  '@codemirror/lang-vue': ['0.1.3', 'QSKdtYTDRhEHCfo5zOShzxCmqKJvgGrZwDQSdbvCRJ5pRLWBS7pD/8e/tH44aVQT6FKm0t6RVNoSUWHOI5vNug=='],
+  '@codemirror/lang-xml': ['6.1.0', '3z0blhicHLfwi2UgkZYRPioSgVTo9PV5GP5ducFH6FaHy0IAJRg+ixj5gTR1gnT/glAIC8xv4w2VL1LoZfs+Jg=='],
+  '@codemirror/lang-yaml': ['6.1.4', 'JbApYqMivIa6ZwP8kCqqAU70QVehZqypbf8wpsdFh1GpPjEdJD54plnduHpd4SgsTdrWoTo2xJdCS1BpE6yBxw=='],
+  '@lezer/css': ['1.3.9', 'ZmzgvTOBdJWGIsY/ItAfN7UW8DV802oZG+jeG6E508SwEzz5YhuAajptpWPICvIyqYAD2+VjMdOS40GgGkyEOQ=='],
+  '@lezer/html': ['1.3.13', 'oI7n6NJml729m7pjm9lvLvmXbdoMoi2f+1pwSDJkl9d68zGr7a9Btz8NdHTGQZtW2DA25ybeuv/SyDb9D5tseg=='],
+  '@lezer/javascript': ['1.5.7', 'o3Rn+TzKuN25sdILOZFXi8hz4K/ed4OK0I+QrAi7Zzn3tXRBZmfsQrZpLX47ZYK/rZU8Vu4jLkz4SOSYRzBfjw=='],
+  '@lezer/python': ['1.1.22', 'GWrnkZE2KAHPIcuMXiWlYsqR8yMj/1Nb2zQCeA4KpdmQWoJLPnXAVHRL2sZlJVCsgEfgAuyQF/n2hVmPyn7zEw=='],
+  '@lezer/rust': ['1.0.3', 'XxErOjZzQ7yJt1agUT4fu9qQvESZ3acgoxpPaPTPOiUx+duCjaVAtZGFIgphkHxlN05djdVAIOy/wItShMEjqQ=='],
+  '@lezer/xml': ['1.0.7', 'hsbTCF0KaRBCdr51nZckW0LWyuv5tD9gvW1wHYHfesCsp7OCR7Y48Vs+tAKW8E2fKU+LcCBoI9eziZkLwOH72w=='],
+  '@lezer/yaml': ['1.1.0', 'BQYEPmT/2aOJM5mJ0dwDmGp33CyQb9XBAEh389zSnsvO/4WgPx1HGNqz5ZwP8hYkZaDNf757XyHIjAf2gUu49w=='],
+  'lezer-toml': ['1.0.0', 'WRzDzRWuXUU2L0RLUSkb5o9nRhMntko8Z2PF6QIHZV+y81RNSZ3XsmECyevYHazA5S9Q4iRLM7njyXNngzILyQ=='],
+}
+const grammarFile = (name: string) => name.replace('@', '').replace('/', '-') + '-' + grammarReleases[name][0] + '.tgz'
+const grammarPath = (name: string) => join(directory(), grammarFile(name))
+const dependencies = (ids: string[]) => new Set(ids.flatMap(id => bundleFor(id)?.modules ?? []))
+let grammars: string[] = []
+
+function grammarSource(name: string, bytes: Buffer) {
+  if (createHash('sha512').update(bytes).digest('base64') !== grammarReleases[name][1])
+    throw Error(grammarFile(name) + ' 校验失败。')
+  const tar = gunzipSync(bytes, { maxOutputLength: 4 * limit })
+  for (const [file, data] of npmMembers(tar)) {
+    if (file === 'dist/index.cjs') {
+      // Use the renderer’s CodeMirror instances. A second copy breaks extension identity.
+      return 'export default function(require, exports) {\n' + data.toString('utf8') + '\n}\n'
+    }
+  }
+  throw Error(name + ' 缺少语法模块。')
+}
+
+export async function prepareGrammar(id: string, offline?: string) {
+  await mkdir(directory(), { recursive: true })
+  for (const name of dependencies([id])) {
+    try {
+      grammarSource(name, await readPackage(grammarPath(name)))
+      continue
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('语法模块需修复', error)
+    }
+    const file = grammarFile(name)
+    const url = 'https://registry.npmjs.org/' + name + '/-/' + name.split('/').pop() + '-' + grammarReleases[name][0] + '.tgz'
+    const bytes = await (offline ? readPackage(join(offline, file)) : downloadBytes(url, limit))
+      .catch(() => { throw Error((offline ? '无法读取 ' : '无法下载 ') + file) })
+    grammarSource(name, bytes)
+    await replace(grammarPath(name), bytes)
+  }
+}
+
+export async function restoreGrammars(ids: unknown) {
+  if (!Array.isArray(ids) || !ids.length) return
+  const files = new Set(await readdir(directory()).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return []
+  }))
+  activateGrammars(ids.filter(id => typeof id === 'string' &&
+    bundleFor(id)?.modules.every(name => files.has(grammarFile(name)))))
+}
+
+export function activateGrammars(ids: string[]) {
+  grammars = ids.filter(id => !!bundleFor(id))
+}
+
+export async function releaseGrammars(ids: string[]) {
+  const keep = dependencies(grammars)
+  for (const name of dependencies(ids)) {
+    if (keep.has(name)) continue
+    await unlink(grammarPath(name)).catch(error => {
+      if (error.code !== 'ENOENT') console.warn('清理语法模块失败', error)
+    })
+  }
+}
+
+export function languageState() { return { ...state, grammars } }
 export function cppEnabled() { return !state.disabled.includes('cpp') }
 
 function verifiedVersion(bytes: Buffer) {
@@ -118,6 +196,19 @@ export async function loadPackages() {
   protocol.handle('chert-mode', async request => {
     const url = new URL(request.url)
     const id = url.hostname
+    if (id === 'grammar') {
+      const name = url.pathname.slice(1)
+      if (!dependencies(grammars).has(name)) return new Response(null, { status: 404 })
+      try {
+        const source = grammarSource(name, await readPackage(grammarPath(name)))
+        return new Response(source, { headers: {
+          'Content-Type': 'text/javascript', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store',
+        } })
+      } catch (error) {
+        console.error('语法模块加载失败', error)
+        return new Response(null, { status: 400 })
+      }
+    }
     const version = state.packages[id]
     if (!Object.hasOwn(modeCatalog, id) || !version || url.pathname !== '/' + version + '.js' || state.disabled.includes(id))
       return new Response(null, { status: 404 })
@@ -135,8 +226,16 @@ export async function loadPackages() {
 }
 
 async function replace(path: string, bytes: string | Buffer) {
-  await writeFile(path + '.tmp', bytes)
-  await rename(path + '.tmp', path)
+  const temporary = path + '.tmp'
+  try {
+    await writeFile(temporary, bytes)
+    await rename(temporary, path)
+  } catch (error) {
+    await unlink(temporary).catch(reason => {
+      if (reason.code !== 'ENOENT') console.warn('清理语言包临时文件失败', reason)
+    })
+    throw error
+  }
 }
 
 export async function changePackage(win: BrowserWindow, id: string, action: string) {
@@ -154,9 +253,9 @@ export async function changePackage(win: BrowserWindow, id: string, action: stri
       else disabled.delete(id)
     } else {
       if (!Object.hasOwn(modeCatalog, id)) throw Error('内置语言无法卸载或替换。')
-      if (action === 'uninstall') {
+      if (action === 'uninstall' || (id === 'python' && action === 'retire')) {
         delete packages[id]
-        disabled.delete(id)
+        if (action === 'uninstall') disabled.delete(id)
       } else if (action === 'install' || action === 'offline') {
         let bytes: Buffer
         if (action === 'offline') {

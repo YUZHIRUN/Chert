@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包已完成 Windows 功能验证，R12.5D 暂停。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -80,7 +80,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | LG-03 | 跳转定义、跳转实现、查找引用、跨文件重命名 | 跳转到正确文件和位置。重命名前预览影响，并保护外部修改和只读文件。 | 基线、R11–R12 |
 | LG-04 | 错误与警告、快速修复、格式化、保存时格式化、工具链选择 | 诊断须联动正文波浪线、文件树、右侧位置条和可跳转的「问题」面板。错误和警告的显示可分别控制，修正后所有位置同步清除。修复与格式化保留用户编辑历史，保存时按语言开关执行。缺工具链有中文反馈。 | R11–R12 |
 | LG-05 | 按语言优化默认诊断级别 | 每种接入诊断的语言分别验证默认策略，记录典型规则、服务原始级别、Chert 显示级别和调整理由。保留工程检查范围和用户已有选择。 | R12.4–R12.6 及后续语言接入 |
-| LG-06 | 语言包独立更新、版本回退与锁定 | 已安装的托管包可独立于主程序更新，用户确认后切换，可回退并锁定版本。验证共享依赖、失败恢复和空闲资源开销。 | R12.6 |
+| LG-06 | 语言包随版验证与安装可靠性 | 随 Chert 发布经过验证的版本清单，按需从上游获取并校验。覆盖离线安装、失败恢复、本机工具与共享依赖。 | R12.6 |
 
 语言矩阵按能力逐列验收。着色与基础编辑的交付包括文件识别、注释、缩进、括号或折叠，按格式适用。补全、跳转、诊断和格式化分别验证。工具链选择针对有实际配套工具的语言或格式。
 
@@ -89,10 +89,10 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | C、C++ | 基础编辑、语义着色、导航、补全、行内提示、诊断、重命名、格式化和工具链设置已在 Windows 验证 | 继续覆盖编译数据库、头文件和多文件工程 | R11 |
 | Rust | R12.5A 已验证 Cargo 工作区、导航、补全、诊断、跨包重命名与格式化 | 多语言资源与兼容性回归 | R12.6 |
 | JavaScript、TypeScript | 共用 TypeScript Language Server | 导入跳转、补全、引用、重命名、诊断和格式化已验证 | R12.4 |
-| Python | Pyright 与 Ruff 可分别安装 | 解释器切换、导入跳转、补全、引用、重命名、诊断和格式化已验证 | R12.4 |
+| Python | 语言包一次安装 Pyright 与 Ruff，可分别启停 | 解释器切换、导入跳转、补全、引用、重命名、诊断和格式化已验证 | R12.4 |
 | C#、Java、Swift | 基础编辑 | 逐项验证工程识别、工具链、导航和诊断，记录各平台覆盖 | R12 |
 | HTML、CSS | R12.5B 已验证标签、属性和值补全、自动闭合、结构和样式诊断、颜色预览、格式化 | 多语言资源与兼容性回归 | R12.6 |
-| Vue | R12.5B 已验证基础编辑与可选的跨文件类型检查、组件与成员跳转、别名解析、模板／脚本／样式格式化 | 多语言资源与兼容性回归 | R12.6 |
+| Vue | R12.5B 已验证基础编辑与可独立停用的跨文件类型检查、组件与成员跳转、别名解析、模板／脚本／样式格式化 | 多语言资源与兼容性回归 | R12.6 |
 | Tailwind CSS | R12.5B 已验证工程识别、静态主题、类名与变体补全、色块预览 | 多语言资源与兼容性回归 | R12.6 |
 | Bash、Shell、PowerShell | 区分脚本类型，支持基础编辑 | 验证 Shell 工具识别及适用的补全、诊断或格式化 | R12 |
 | PHP、Ruby、SQL | 基础编辑 | 按配套工具能力验证导航、补全或格式化。SQL 验证适用方言的语法及格式 | R12 |
@@ -325,12 +325,12 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 #### R12.1A 统一入口
 
-- 「语言工具」随当前文件选择语言，按已安装和可安装分组。可搜索语言、扩展名或工具名称，使用方向键与回车选择。两个分组共用一个滚动列表，左右拖动列表与详情之间的分隔条调整宽度，自动记住比例，双击复位。C/C++ 语法着色、行内提示、保存时格式化、工程数据库、IAR 配置与工具链归在同一详情页，状态栏仍可直接进入。
-- 内置 C/C++、JavaScript / TypeScript、Rust、Vue、HTML、CSS、JSON、Markdown、XML、TOML、YAML 共 11 组。语法着色按需加载，C/C++ 服务可单独停用。
+- 「语言工具」随当前文件选择语言，按内置、已安装和可安装分组。可搜索语言、扩展名或工具名称，使用方向键与回车选择。各组共用一个滚动列表，左右拖动列表与详情之间的分隔条调整宽度，自动记住比例，双击复位。C/C++ 语法着色、行内提示、保存时格式化、工程数据库、IAR 配置与工具链归在同一详情页，状态栏仍可直接进入。
+- 主程序保留 C/C++、JSON、Markdown 三组核心语法。其他语言使用独立语言包，交付方式以 R12.5C 后的统一语言包方案为准。
 
 #### R12.1B 按需安装语法包
 
-- 支持 Python、Java、C#、PowerShell、Ruby、Shell 和 SQL。首次打开时可以安装、稍后处理或对该语言不再提示。未安装时可作为文本编辑。设置中可在线安装、离线安装、更新、停用和卸载。
+- 基础语法包覆盖 Java、C#、PowerShell、Ruby、Shell 和 SQL。Python 已转为完整语言包。首次打开时可以安装、稍后处理或对该语言不再提示。未安装时可作为文本编辑。设置中可在线安装、离线安装、更新、停用和卸载。
 - 按用户共享 CodeMirror 官方 @codemirror/legacy-modes 压缩包，同版本复用一份缓存，卸载最后一个使用该版本的语言后清理。只接受内置 SHA-512 校验通过的 6.5.4 和 6.5.5 原包。按语言读取对应语法模块，不运行安装脚本。此处仅提供语法着色，未接入通用插件平台和外部语言服务下载。
 - 回归时先在 artifacts/r12-sources 放置两个官方包（npm pack @codemirror/legacy-modes@6.5.4 @codemirror/legacy-modes@6.5.5 --ignore-scripts），再执行 node checks/language-packs.mjs artifacts/r12-sources artifacts/r12-packages。追加 --online 可验证联网升级。
 
@@ -367,9 +367,9 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 ### R12.4 JavaScript / TypeScript 与 Python
 
-- JavaScript 和 TypeScript 共用 TypeScript Language Server 4.4.1 和 TypeScript 5.9.3。Python 的 Pyright 1.1.414 和 Ruff 0.17.8 独立安装、启停。工具按需下载或从官方原包导入，校验版本和摘要。安装 JS / TS 工具时一并准备 TypeScript，不要求工程预装依赖。
+- JavaScript 和 TypeScript 共用 TypeScript Language Server 4.4.1 和 TypeScript 5.9.3。Python 包含 Pyright 1.1.414 和 Ruff 0.17.8，分别启停。工具按需下载或从官方原包导入，校验版本和摘要。安装 JS / TS 工具时一并准备 TypeScript，不要求工程预装依赖。
 - 在「工作台设置 → 语言工具」查看服务和运行时。自动检测不到合适的 Node.js 时使用 Chert 内置运行时。Python 3 可自动查找或手动选择虚拟环境的解释器，设置适用于本机所有工程。状态栏显示连接情况，点击可进入设置。
-- 启用 Python 语法包时按需加载 CodeMirror 的 Lezer Python 增量解析器，共享包继续提供关键字和内置名称。函数、调用、参数、类、类型标注、装饰器和格式字符串按语法树着色，独立于 Pyright。JS / TS、Rust 和可选语言复用同一套主题标记。语法着色不推断跨文件符号的实际类型。
+- 安装 Python 语言包后，按需加载 CodeMirror 的 Lezer Python 增量解析器与本地补全。函数、调用、参数、类、类型标注、装饰器和格式字符串按语法树着色，独立于 Pyright。JS / TS、Rust 和可选语言复用同一套主题标记。语法着色不推断跨文件符号的实际类型。
 - Windows 下 Python 优先沿 PATH 查找，再尝试 Python 启动器、注册表与用户安装目录。跳过商店快捷入口和无效程序。手选解释器失效时保留选择并提示，由用户点「自动检测」恢复。语言工具页显示命中的版本、路径和来源。
 - 在「工作台设置 → 语言工具 → 对应语言 → 诊断级别」调整错误、警告、提示或隐藏。每种已接入诊断的语言独立保存，C 与 C++、JavaScript 与 TypeScript 也各自独立。语言服务返回的规则编号可单独设置，单项规则优先，剩余问题按服务级别显示，最后套用编辑器全局显示开关。设置即时生效，保存在本机，不写入工程。
 - Python 默认将赋值和参数类型不匹配显示为警告，缺少导入、名称未定义和语法错误显示为错误，未使用的导入和变量显示为提示。工程配置会影响 Pyright 实际上报的规则。Chert 保留服务原始诊断和快速修复所需信息，修改显示级别不重启服务。
@@ -382,7 +382,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 在真实工程只读验证导入跳转。Chert 的 `ui/editorCppAssist.js:21` 跳到 `ui/editorTextEdits.js:1`，`desktop/backend.cts:78` 跳到 `desktop/languages.ts:45`。UdsTool 的 `CommonClass/CommonFuncs.py:14` 跳到 `CommonClass/CommonVarClass.py:81`。复核源文件和目标文件内容未变。
 - 覆盖在线安装、离线安装和缺包拒绝。隐藏系统 Node.js 后三种语言均可使用。切换 Python 虚拟环境后可解析专有依赖，切回后恢复缺少导入诊断。找不到解释器时状态栏提示 Pyright 不可用，Ruff 仍能格式化。
 - `checks/language-packs.mjs` 在深浅主题分别验证 17 种语言和文件格式的实际文字颜色，另用 `checks/cpp-highlighting.mjs` 检查 C/C++。用 UdsTool 的 `CANoeUdsInterface/CANoeUdsControl.py` 对照真实代码。工具检测回归覆盖同名无效程序、失效的手选环境及恢复自动检测。有已注册 Python 3 的 Windows 机器可追加 `--registered-python`，验证只保留 System32 时能恢复 Pyright 连接。
-- 构建后执行 `node checks/web-python.mjs --online --real --uds=E:/Project/c_Python/UdsTool/1_UDS_TOOL`。复测离线安装时，在 `artifacts/r124/sources` 执行 `npm pack typescript-language-server@4.4.1 typescript@5.9.3 pyright@1.1.414 --ignore-scripts` 和 `python -m pip download --no-deps --only-binary=:all: --platform win_amd64 ruff==0.17.8`，再从根目录执行 `node checks/web-python.mjs --builtin-node`。追加 `--syntax` 可用 R12.1B 的 6.5.5 语法包复测独立启停。截图保存在 `artifacts/r124/screens`。
+- 构建后执行 `node checks/web-python.mjs --online --real --uds=E:/Project/c_Python/UdsTool/1_UDS_TOOL`。复测离线安装时，在统一离线目录执行 `npm pack typescript-language-server@4.4.1 typescript@5.9.3 pyright@1.1.414 --ignore-scripts` 和 `python -m pip download --no-deps --only-binary=:all: --platform win_amd64 ruff==0.17.8`，再从根目录执行 `node checks/web-python.mjs --builtin-node`。旧版语法包迁移由 `checks/language-packs.mjs` 覆盖。截图保存在 `artifacts/r124/screens`。
 
 ### R12.5 Rust、Vue、HTML、CSS 及其余语言
 
@@ -390,34 +390,34 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 #### R12.5A Rust（Windows x64）
 
-- 保留内置语法着色。在「语言工具 → Rust」中单独启用 rust-analyzer，优先复用检测到的本机版本，也能在线下载或导入 Windows x64 官方 ZIP。托管包校验压缩包及程序，支持升级、停用、卸载和失败回滚。本机版本仅解除关联，不删除程序。
+- Rust 语言包包含语法和 rust-analyzer，优先复用检测到的本机版本，也能在线下载或导入 Windows x64 官方 ZIP。托管包校验压缩包及程序，支持升级、停用、卸载和失败回滚。本机版本仅解除关联，不删除程序。
 - Cargo 工作区复用同一服务。支持语义着色、补全、签名、行内类型与参数名、定义、引用、工程符号、跨文件重命名预览与撤销、诊断和文本快速修复。格式化通过服务调用本机 rustfmt，支持 Ctrl+Alt+L 和可选保存时格式化。
 - 仅在需要 Rust 分析时启动。默认不预热缓存，分析线程设为 2，Cargo 离线读取依赖，禁用自动构建脚本、过程宏和保存检查。标准库导航需要本机 rust-src，缺少时不自动安装。未缓存的依赖、生成的代码和宏展开可能无法完整解析。信任的工程可以单独开启本次会话的 cargo check，检查时可能运行构建脚本。
 - 两个本地包的工作区验证跨包导航、重命名、格式化及诊断。另用 Chert 自身从 `backend/definition.rs` 跳至 `backend/lsp.rs`，核对源文件和 Cargo.lock 未变。实测跳过依赖元数据会丢失跨包定义，因此保留工作区依赖关系。
 - Windows 开发版单个 rust-analyzer 进程抽样，普通文本文件 0 个，多包小样例 1 个（约 30–33 MiB），Chert 工程加载期间约 470–472 MiB，加载后约 411 MiB。关闭最后一个 Rust 文件后空闲 15 秒起在下一次 30 秒周期检查时回收，三次实测分别约 18、19、24 秒。整组进程性能留在 R12.6 对照。启动时 rust-analyzer 有监听路径不存在的警告，日志未提供具体路径。上述场景均通过，外部文件变更监听留待专项核对。
-- 构建后执行 `node checks/rust.mjs --online --real`。离线时在 `artifacts/r125a/sources` 放入 2026-12-14 版 `rust-analyzer-x86_64-pc-windows-msvc.zip`，去掉 `--online`。追加 `--packages` 时另准备 2026-12-07 版原包并命名为 `previous.zip`，以及解包后的新版 `rust-analyzer.exe`，验证升级、损坏包和本机复用。截图保存到 `artifacts/r125a/screens`。
+- 构建后执行 `node checks/rust.mjs --online --real`。离线时在统一离线目录放入 2026-12-14 版 `rust-analyzer-x86_64-pc-windows-msvc.zip`，去掉 `--online`。追加 `--packages` 时在 `artifacts/r125a/sources` 另备新版原包、 2026-12-07 版原包并命名为 `previous.zip`，以及解包后的新版 `rust-analyzer.exe`，验证升级、损坏包和本机复用。截图保存到 `artifacts/r125a/screens`。
 
 #### R12.5B HTML 和 CSS（Windows x64）
 
-- 内置语法着色和 HTML 标签自动闭合。「语言工具 → HTML / CSS」中按需安装同一份工具包（下载约 0.93 MiB），分别启用、停用和卸载。最后一个使用方卸载后才删除共享文件。支持在线安装及离线导入，校验各原包和解压文件。
+- HTML 与 CSS 分别安装语法，共用网页工具包（约 0.93 MiB）。两种语言可在「语言工具」中独立安装，分别启用、停用和卸载。最后一个使用方卸载后才删除共享文件。支持在线安装及离线导入，校验各原包和解压文件。
 - 复用 VS Code HTML、CSS 语言服务和 HTMLHint。HTML 支持标签、属性、枚举值补全，检查标签配对、重复属性和重复 ID。CSS 支持属性与值补全、颜色预览和诊断，也适用于 HTML 中的 `<style>` 和 `style` 属性。两种文档均支持 Ctrl+Space、Ctrl+Alt+L 和可选保存时格式化。此轮不解析脚本或索引工程。
 - 只分析正在编辑的文档，切换时补完上一份文档尚未更新的诊断。两种服务共用一个按需启动的工作线程，超过 2,097,152 个 UTF-16 码元时暂停智能分析。单份文档最多返回 250 条诊断、1,000 个色块。实测未安装时 0 个工作线程，二者同时使用时共 1 个，空闲约 30 秒后回收，继续编辑可重新启动。
 - 构建后执行 `node checks/web-languages.mjs --online --idle --real`。在临时工程验证编辑、诊断联动、级别覆盖、保存、启停和卸载。另读取 Chert 的 `index.html`、`ui/style.css` 副本核对真实文档。截图保存在 `artifacts/r125b/screens`。
-- 离线验证时去掉 `--online`，在 `artifacts/r125b/sources` 放入 npm 的 7 个原包，文件名为 `vscode-html-languageservice-5.6.2.tgz`、`vscode-css-languageservice-6.3.10.tgz`、`vscode-languageserver-textdocument-1.0.12.tgz`、`vscode-languageserver-types-3.17.5.tgz`、`vscode-uri-3.1.0.tgz`、`l10n-0.0.18.tgz` 和 `htmlhint-1.9.2.tgz`。
+- 离线验证时去掉 `--online`，在统一离线目录放入 npm 的 7 个原包，文件名为 `vscode-html-languageservice-5.6.2.tgz`、`vscode-css-languageservice-6.3.10.tgz`、`vscode-languageserver-textdocument-1.0.12.tgz`、`vscode-languageserver-types-3.17.5.tgz`、`vscode-uri-3.1.0.tgz`、`l10n-0.0.18.tgz` 和 `htmlhint-1.9.2.tgz`。
 
 #### R12.5B Vue 单文件组件（Windows x64）
 
-- 打开 `.vue` 时加载 CodeMirror Vue 语法。「语言工具 → Vue」可复用 HTML / CSS 工具包或单独安装。三个入口独立启停、卸载和设置诊断级别，共用一个工作线程，沿用上面的文档限制和空闲回收。基础模式只在分析组件时加载 Vue 编译器，保留最近一份解析结果。
+- 安装 Vue 后打开 `.vue` 时加载 CodeMirror Vue 语法，复用 HTML / CSS 工具包。三个入口独立启停、卸载和设置诊断级别，共用一个工作线程，沿用上面的文档限制和空闲回收。基础模式只在分析组件时加载 Vue 编译器，保留最近一份解析结果。
 - 模板支持导入组件、指令、事件和表达式补全，可从模板跳到脚本声明、`defineProps` 直接声明的属性和 `v-for` 局部变量。Ctrl+单击或 F12 可打开相对路径或常规 `@/`（工程根目录下的 `src`）引用的组件，支持静态导入和常用的 `defineAsyncComponent(() => import(...))`。
 - 基础模式的脚本使用本地作用域补全和 JS / TS 语法检查，不启动额外的 TypeScript 服务，不做跨文件类型检查。普通 CSS 和 scoped CSS 支持补全、诊断和颜色预览。Ctrl+Alt+L 及可选的保存时格式化处理模板和 CSS，保留脚本、预处理器及自定义区块原文。
 - 构建后执行 `node checks/web-languages.mjs --vue --real --online --idle`。Windows 实测三个入口共用 1 个工作线程，空闲约 30 秒回收，继续编辑时重新启动。临时工程覆盖跨组件跳转与返回、分区补全、错误定位与修复清除、格式化和共享包卸载。Chert 的 `App.vue` 副本可跳转到异步组件 `EditorPane.vue`。截图保存在 `artifacts/r125b/screens`。
 
-**可选增强 · Vue Language Tools**
+**跨文件分析 · Vue Language Tools**
 
-- 在「语言工具 → Vue」启用基础工具后可选装 Vue Language Tools 3.4.4，下载约 5.68 MiB。按需加载官方 Vue TypeScript 插件、语言核心和 Volar 分区格式化插件，使用 TypeScript 5.9.3。基础编辑继续共用网页工具线程。增强分析按需启动一个独立进程，空闲后退出，不额外启动 tsserver。停用或卸载后保留基础服务。
+- Vue 包含 Vue Language Tools 3.4.4，下载约 5.68 MiB。按需加载官方 Vue TypeScript 插件、语言核心和 Volar 分区格式化插件，使用 TypeScript 5.9.3。基础编辑继续共用网页工具线程。增强分析按需启动一个独立进程，空闲后退出，不额外启动 tsserver。单独停用类型分析后保留基础服务。卸载 Vue 会移除两项关联。
 - 脚本和模板支持跨文件成员补全、类型诊断、定义跳转，读取同工程尚未保存的依赖。识别 tsconfig / jsconfig 的 paths、继承与项目引用，也支持 Vite 配置中常见的静态对象别名。仅跳转到已打开工程内的实际文件，不执行 Vite 配置、项目插件和动态别名逻辑。
 - Ctrl+Alt+L 和保存时格式化同时处理模板、JS / TS 脚本和 CSS，保留未支持的预处理器与自定义块。只分析当前组件和依赖，不执行全工程复合构建检查。只保留最近使用的工程服务，空闲约 30 秒回收，首次分析和切换工程需要重新加载类型。
-- 构建后执行 `node checks/web-languages.mjs --vue-types --real --online --idle`。离线安装按 `desktop/webTools.cts` 的清单，将基础 7 个和增强 23 个 npm 原包分别放入 `artifacts/r125b/sources` 和 `artifacts/r125vue/sources`，去掉 `--online`。两种安装方式均核验原包及安装结果。
+- 构建后执行 `node checks/web-languages.mjs --vue-types --real --online --idle`。离线安装按 `desktop/webTools.cts` 的清单，将基础 7 个和增强 23 个 npm 原包一起放入统一离线目录，去掉 `--online`。两种安装方式均核验原包及安装结果。
 - 用 `node checks/web-languages.mjs --mica=E:/Project/e_AutosarStudio --idle` 在隔离的 Windows 用户配置中打开真实工程，使用上述离线包。验证 AutosarImportDialog.vue 的跨文件成员、脚本格式化、Ctrl+单击跳转与返回，以及 ComSignalLayoutView.vue 的 @glass-ui 路径，记录增强进程的工作集并检查空闲退出。两份源文件验证前后内容一致。
 
 #### R12.5B Tailwind CSS（Windows x64）
@@ -430,20 +430,36 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 #### R12.5C XML、ARXML 和 JSON（Windows x64）
 
-- XML 与 JSON 按需加载 CodeMirror 语法，着色、折叠和 `Ctrl+F12` 文件大纲可直接使用。ARXML 取对象的 `SHORT-NAME` 和 `DEFINITION-REF`，按对象名、所属对象或类型筛选。语言工具按需安装，首次分析时创建对应工作线程，空闲约 30 秒或停用后释放。
+- XML 通过语言包安装，JSON 语法内置。两者按需加载 CodeMirror，着色、折叠和 `Ctrl+F12` 文件大纲可直接使用。ARXML 取对象的 `SHORT-NAME` 和 `DEFINITION-REF`，按对象名、所属对象或类型筛选。语言工具按需安装，首次分析时创建对应工作线程，空闲约 30 秒或停用后释放。
 - XML Tools 复用 Saxes、xmllint-wasm 和 xml-formatter。标签和属性候选来自当前文档和小型 XSD 中具名的声明。格式化检查文本和属性，遇到内容变化保留原文。含 DTD 的文件仅着色与导航。VS Code JSON 复用 vscode-json-languageservice，支持属性与枚举补全，和 Prettier 可独立安装与启停。
 - 只读取工程内的本地 XSD 和 JSON Schema，不随文档引用联网。相对路径优先。ARXML 只写文件名时，有限查找上级和工程内的 Schema 目录，找不到唯一匹配时标明“仅语法”。XML 超过 256 Ki 个字符或 XSD 超过 512 KiB，编辑时仅检查语法，打开和保存时做完整校验。XML 超过 4 Mi 个字符、JSON 超过 2 Mi 个字符暂停智能分析。
-- 执行 `node checks/data-languages.mjs --online --idle`，验证在线安装、空闲释放和按需恢复。离线将 `desktop/webTools.cts` 中的 XML、JSON 及协议依赖原包和 W3C 的 `xml.xsd` 放入 `artifacts/r125c/sources`，执行 `node checks/data-languages.mjs --project=E:\Project\e_AutosarStudio`。截图位于 `artifacts/r125c/screens`。
+- 执行 `node checks/data-languages.mjs --online --idle`，验证在线安装、空闲释放和按需恢复。离线将 `desktop/webTools.cts` 中的 XML、JSON 及协议依赖原包和 W3C 的 `xml.xsd` 放入统一离线目录，执行 `node checks/data-languages.mjs --project=E:\Project\e_AutosarStudio`。截图位于 `artifacts/r125c/screens`。
 - S32K324 实测。用工程内的 `AUTOSAR_00048.xsd` 校验 `Com.arxml` 通过，291 个大纲项，`ASC_CurrentLevel_ASC2` 跳到第 292 行。`Ecu_Extract.arxml` 有 7 个空 SYMBOL 和 1 个包含斜杠的 SHORT-NAME，问题列表可定位。工程缺少 `AUTOSAR_00050.xsd`，`MCAL/demo.arxml` 保留语法分析。验证前后逐字节核对原文件。
 
 #### R12.5C TOML 和 YAML（Windows x64）
 
-- TOML 使用 lezer-toml，YAML 使用 CodeMirror YAML。语法按文件加载，未安装增强工具时也能着色、折叠和通过 `Ctrl+F12` 导航。大纲区分 TOML 表、表数组和键，以及 YAML 分组、列表和键。
+- TOML 使用 lezer-toml，YAML 使用 CodeMirror YAML。安装语言包后语法按文件加载，停用服务后仍能着色、折叠和通过 `Ctrl+F12` 导航。大纲区分 TOML 表、表数组和键，以及 YAML 分组、列表和键。
 - 在「语言工具」按需安装 Taplo 0.10.0 或 Red Hat YAML Language Server 2.0.0。两者支持键名、枚举值补全和 `Ctrl+Space`，`Ctrl+Alt+L` 格式化可撤销，保存时格式化单独开启。
 - TOML 的 Schema 补全与校验默认关闭。可信工程可按根目录开启，Taplo 识别 `#:schema ./vehicle.json`，也可能访问工程指定的远程 Schema。默认不加载公共 Schema 目录。
 - YAML 仅加载工程内的本地 JSON Schema，例如 `# yaml-language-server: $schema=./vehicle.json`。引用不可用时保留语法检查。独立增强包下载约 4.13 MiB，首次使用才启动工作线程，空闲约 30 秒释放。超过 262,144 个字符时暂停智能分析，保留基础编辑和大纲。格式化前后核对各文档的解析值。
-- 执行 `node checks/data-languages.mjs --config --online --idle` 验证安装、按需启动、空闲释放及重新激活。离线测试用 `artifacts/r12-support/sources` 下的 Taplo 原包和 `artifacts/r125c/settings-sources` 下的 20 个 npm 原包。执行 `node checks/data-languages.mjs --config --workflow=E:/Project/f_Chert/.github/workflows/autofix_pr.yml` 验证真实文件，截图在 `artifacts/r125c/screens`。
+- 执行 `node checks/data-languages.mjs --config --online --idle` 验证安装、按需启动、空闲释放及重新激活。离线测试将 Taplo 原包 `taplo-0.10.0-windows-x86_64.gz` 与 YAML 的 20 个 npm 原包放入统一离线目录。执行 `node checks/data-languages.mjs --config --workflow=E:/Project/f_Chert/.github/workflows/autofix_pr.yml` 验证真实文件，截图在 `artifacts/r125c/screens`。
 - Chert 的 `Cargo.toml` 有 63 个大纲项，从 dependencies 跳至第 26 行 tree-sitter-cpp。工作流 `autofix_pr.yml` 有 127 项，从 jobs 跳至第 19 行 run_autofix。两份原文件验证前后逐字节一致。回归覆盖 24,000 行 YAML 粘贴与撤销、32,768 行数据的大文件打开、停用释放，以及改好 TOML 重复键后立即切到 YAML 时旧诊断清除。
+
+#### R12.5C 后置调整 · 统一语言包（Windows x64 已验证）
+
+- R12.5D 暂停。先把语言的开发进度与用户安装状态分开。新增语言仅登记到可安装目录。核心语法随 Chert 提供，clangd、Prettier 和 JSON 服务沿用现有独立配置。其余语法不打进主程序。文件仍可直接按文本打开，首次提示和设置页调用同一安装流程。
+- 安装一次获得该语言已交付的整套能力。JavaScript / TypeScript 共用一套，Python 包含 Pyright 和 Ruff，Vue 包含模板和跨文件类型服务。Tailwind CSS 是独立的跨语言选配。仅支持着色的语言明确标为「仅语法」。编译器、解释器、运行时及工程依赖由用户管理。
+- 已安装按完整清单判定。旧版只装过工具的用户可以继续使用并一键补齐，保留原有设置。缓存按依赖共享，停用和卸载不影响其他语言，不删除用户自装工具。禁止启动时批量下载、扫描工作区预装或唤醒闲置服务。
+- 9 组语言包为 JavaScript / TypeScript、Python、Rust、HTML、CSS、Vue、XML / ARXML、TOML、YAML。上游语法原包按固定摘要校验，复用编辑器的 CodeMirror 模块。工具全部校验通过后才替换安装清单。R12.6 复核随版清单与安装可靠性。
+- 离线验证共用 `artifacts/r125packs/offline`，可通过 `CHERT_TEST_PACKS` 指定其他目录。按 `desktop/languages.ts` 的模块清单及 `desktop/languagePacks.cts` 的固定版本执行 `npm pack 包名@版本 --ignore-scripts`，保留语法包的 npm 文件名。工具原包沿用对应章节的文件名，含作用域的工具用短文件名。独立的旧版本、损坏包和迁移测试仍使用各章节的原始样本。
+- 构建后运行 `node checks/language-packs.mjs artifacts/r12-sources artifacts/r125packs/screens --online`。新配置有 3 组内置和 15 组可安装。验证 Python、XML 在线安装，其余语言离线安装，旧版 Python 迁移、缺少 Ruff 时回滚、保留停用设置、语法文件或托管工具目录缺失后的补齐、重启、共享、卸载和重新安装。浅深两套主题验证 18 种扩展名的实际着色。
+- Windows 桌面回归覆盖 JS / TS、Python、Rust、网页语言和配置文件的补全、诊断、格式化与资源释放。MicaStudio 的 Vue 组件跨文件补全与别名跳转通过，S32K324 的 `Com.arxml` 识别 291 个大纲项，`Ecu_Extract.arxml` 的 8 个 XSD 警告可定位。验证前后源文件内容一致。
+- `node checks/web-languages.mjs --vue-types --idle` 验证 HTML 与 CSS 共用 1 个工作线程，空闲约 31 秒后回收。Vue 类型分析进程本次工作集抽样 326,900 KiB，空闲约 36 秒后退出。该抽样不代表整组进程占用。R12.6 继续量测不同工程下的整体内存和启动开销。
+- 与 `c7bfa955b4` 使用相同 Vite 生产构建参数比较，前端 JavaScript 合计从 2,038,912 降至 1,727,298 字节，16 个可选语法模块全部移出。构建时检查可选模块是否被间接引入。这组数据仅衡量前端脚本体积。
+
+#### R12.5D 其余语言（暂停）
+
+- 恢复后再按语言矩阵逐项交付。Java、C#、PowerShell、Ruby、Shell、SQL 目前仅提供可选语法包，后续在原入口补齐对应服务。已安装旧版语法的用户可自行选择补齐。新语言必须通过全新配置、一次安装、能力验证和卸载回归。
 
 #### 逐语言优化默认诊断策略（LG-05）
 
@@ -455,15 +471,14 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - Vue 组件结构、模板和脚本的语法错误按区块定位，不叠加 HTMLHint 检查。内嵌 CSS 沿用 CSS 默认级别，单独归入 Vue 设置。
 - XML 和 JSON 语法错误标红。XSD 与 JSON Schema 不匹配及 JSON 重复键默认显示警告。声明的 Schema 不可用时由状态栏提示。其余语言按同样方法选取有代表性的规则，逐项记录结论。
 
-### R12.6 语言包版本管理与多语言性能、兼容性验收
+### R12.6 语言包可靠性与多语言性能、兼容性验收
 
-#### 语言包独立更新、回退与锁定（LG-06，待开发）
+#### 随版验证与按需安装（LG-06）
 
-- 在「语言工具」按包显示当前版本和可用版本。通过独立发布的可信版本清单筛选与当前 Chert、系统架构及依赖兼容的版本。用户确认后才下载并切换。保留离线安装入口，用户自行指定的本机工具由用户管理。
-- 只检查已安装的托管包。打开语言工具时按缓存有效期检查，也可手动刷新。合并多窗口请求，复用共享依赖。启动和打开工程不等待网络，不常驻更新进程，不唤醒闲置语言服务。
-- 新版在独立目录内完成来源、完整性和兼容性校验后再切换。下载中断、校验失败或新版启动失败时保留或恢复可用版本。默认只额外保留上一个可用版本供一键回退，清理时保护仍在使用、被锁定或被共享引用的文件。
-- 可锁定和解锁单个包。锁定跨重启生效，批量更新或其他包的依赖升级不得替换锁定版。依赖冲突时说明受影响的包并保留现状。回退、更新均保留启停状态与用户设置。
-- 验收时保持 Chert 主程序版本不变，验证发现更新、拒绝更新、确认升级、离线回退、重启保留锁定及解锁后再升级。模拟损坏包、断网、启动失败和共享依赖冲突。记录联网请求数、缓存大小、启动耗时与空闲进程数，对照关闭检查时的基线。
+- 复用代码库中的语言包登记信息，随 Chert 版本发布。发版时复核上游来源、固定版本、校验摘要、许可证和兼容性，有需要时再升级并回归。无需另建服务端或维护远程 `language-packages.json`。
+- 用户主动安装时从官方发布渠道下载已验证版本，保留离线导入与本机工具选择。启动和打开工程时不联网检查更新，不自动追踪上游最新版。
+- 验证一次安装、停用、卸载、重启恢复和旧版迁移。模拟断网、包损坏与启动失败，保留可用版本和设置，保护共享依赖与用户自备工具。
+- 暂缓独立更新通道、历史版本一键回退和用户锁定版本。若出现需要脱离主程序频繁分发修复的情况，再单独评估。
 
 #### 多语言性能与兼容性回归
 

@@ -8,6 +8,28 @@ export default defineConfig({
   plugins: [
     vue(),
     {
+      name: 'chert-optional-grammars',
+      enforce: 'pre',
+      resolveId(source, importer) {
+        // Markdown imports a full web editor even when HTML completion is disabled.
+        if (source === '@codemirror/lang-html' && importer?.includes('/@codemirror/lang-markdown/'))
+          return '\0chert-markdown-no-html'
+      },
+      load(id) {
+        if (id === '\0chert-markdown-no-html')
+          return 'export const html = () => ({support: [], language: {parser: null}}), htmlCompletionSource = () => null'
+      },
+      generateBundle(_, bundle) {
+        for (const chunk of Object.values(bundle)) {
+          if (chunk.type !== 'chunk') continue
+          for (const path of Object.keys(chunk.modules)) {
+            if (/\/node_modules\/(?:(?:@codemirror\/lang-|@lezer\/)(?:rust|html|css|vue|javascript|python|xml|yaml)|lezer-toml)\//.test(path))
+              this.error('Optional language bundled with Chert: ' + path)
+          }
+        }
+      },
+    },
+    {
       name: 'chert-independent-merge-scroll',
       enforce: 'pre',
       transform(code, id) {

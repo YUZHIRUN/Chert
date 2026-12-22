@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
 
-const sources = resolve('artifacts/r124/sources')
+import { installLanguage } from './bundle-fixtures.mjs'
 const shots = resolve('artifacts/r124/screens')
 const online = process.argv.includes('--online')
 const work = await mkdtemp(join(tmpdir(), 'chert-r124-'))
@@ -31,24 +31,6 @@ async function settings() {
 async function done() {
   await page.getByRole('button', { name: '完成', exact: true }).click()
   await panel().waitFor({ state: 'hidden' })
-}
-async function install(name, files, fail = false) {
-  const box = tool(name)
-  if (online && !fail) await box.getByRole('button', { name: /安装并启用|使用本机版本/ }).click()
-  else {
-    await app.evaluate(({ dialog }, paths) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: paths })
-    }, files.map(file => join(sources, file)))
-    await box.getByRole('button', { name: /离线安装/ }).click()
-  }
-  await box.locator('[role="status"]').waitFor({ state: 'hidden', timeout: 110000 })
-  if (fail) {
-    await box.getByRole('alert').waitFor()
-    return
-  }
-  assert.equal(await box.getByRole('alert').count(), 0, await box.innerText())
-  await box.getByRole('switch', { name: name + ' 服务', exact: true }).waitFor()
-  console.log(name, '已启用')
 }
 async function position(line, column) {
   await editor.focus()
@@ -308,23 +290,15 @@ async function project(extension) {
       const runtime = await page.evaluate(async () => (await window.chert.languageTools('web')).find(tool => tool.name === 'node'))
       assert.equal(runtime.path, '')
     }
-    if (python) {
-      if (process.argv.includes('--syntax')) {
-        await app.evaluate(({ dialog }, path) => {
-          dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
-        }, resolve('artifacts/r12-sources/codemirror-legacy-modes-6.5.5.tgz'))
-        await panel().locator('.package-box').getByRole('button', { name: '离线安装…' }).click()
-        await panel().getByRole('switch', { name: 'Python 语法着色' }).waitFor()
-      }
-      await install('Pyright', ['pyright-1.1.414.tgz'])
-      await assert.rejects(page.evaluate(file => window.chert.formatDocument(file, 'a=1', null), main), /Ruff/)
-      await install('Ruff', ['ruff-0.17.8-py3-none-win_amd64.whl'])
-      await tool('Pyright').scrollIntoViewIfNeeded()
-    } else {
-      const packages = ['typescript-5.9.3.tgz', 'typescript-language-server-4.4.1.tgz']
-      await install(service, packages.slice(1), true)
-      await install(service, packages)
+    if (!python && !online) {
+      await app.evaluate(({ dialog }, folder) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+      }, resolve('artifacts/r124/sources/typescript-language-server-4.4.1.tgz'))
+      await assert.rejects(page.evaluate(() => window.chert.changeSupport('web', 'offline')), /请同时选择/)
     }
+    await installLanguage(app, page)
+    await tool(service).getByRole('switch', { name: service + ' 服务', exact: true }).waitFor()
+    if (python) await tool('Ruff').getByRole('switch', { name: 'Ruff 服务' }).waitFor()
     await shot(extension + '-settings')
     await done()
   }

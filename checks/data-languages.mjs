@@ -11,7 +11,7 @@ const root = join(scratch, '车身控制')
 const profile = join(scratch, 'profile')
 const output = resolve('artifacts/r125c/screens')
 const config = process.argv.includes('--config')
-const sources = resolve(config ? 'artifacts/r125c/settings-sources' : 'artifacts/r125c/sources')
+const sources = resolve(process.env.CHERT_TEST_PACKS ?? 'artifacts/r125packs/offline')
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 const errors = []
@@ -58,12 +58,13 @@ async function install(language, name) {
   await page.getByRole('tab', { name: '语言工具', exact: true }).click()
   await page.locator('#language-directory').getByRole('button', { name: language, exact: true }).click()
   const box = page.locator('.support-box[aria-label="' + name + ' 语言工具"]')
-  if (process.argv.includes('--online')) await box.getByRole('button', { name: /安装并启用/ }).click()
+  const installer = language === 'JSON' ? box : page.locator('.package-box')
+  if (process.argv.includes('--online')) await installer.getByRole('button', { name: /安装并启用|安装语言包/ }).click()
   else {
     await app.evaluate(({ dialog }, sources) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [sources] })
-    }, language === 'TOML' ? resolve('artifacts/r12-support/sources/taplo-0.10.0-windows-x86_64.gz') : sources)
-    await box.getByRole('button', { name: /离线安装/ }).click()
+    }, sources)
+    await installer.getByRole('button', { name: /离线安装/ }).click()
   }
   await box.getByRole('switch', { name: name + ' 服务' }).waitFor({ timeout: 45000 })
   if (language === 'TOML') {
@@ -116,9 +117,9 @@ async function configFixtures() {
   await writeFile(join(root, 'bus.yaml'), mapping)
   await writeFile(join(root, 'large.yml'), '# metadata\n' + 'a: true\n'.repeat(32768))
   await launch(root, toml, 'network')
-  await checkStructure('controller')
   assert.equal((await workers()).created, 0)
   await install('TOML', 'Taplo')
+  await checkStructure('controller')
   await status('Taplo 已连接')
   await edit(directive + 'bit')
   await accept('bitrate', 'bitrate =')
@@ -151,9 +152,9 @@ async function configFixtures() {
   console.log('TOML 表大纲、折叠、键和值补全、重复键、格式化及撤销通过')
   await tree('bus.yaml').dblclick()
   await waitText('network: CAN')
-  await checkStructure('frames')
   assert.equal((await workers()).created, 0)
   await install('YAML', 'YAML Language Server')
+  await checkStructure('frames')
   await status('YAML · Schema')
   await button('问题').click()
   await page.locator('#chert-problems').getByText('vehicle.toml').waitFor({ state: 'hidden' })
@@ -251,11 +252,11 @@ async function fixtures() {
   const json = '{\n  "$schema": "./network.schema.json",\n  "network": "CAN"\n}'
   await writeFile(join(root, 'network.json'), json)
   await launch(root, xml, 'Vehicle')
+  assert.equal((await workers()).created, 0)
+  await install('XML', 'XML Tools')
   await button('当前文件大纲').click()
   await choice('Speed').waitFor()
   await press('Escape')
-  assert.equal((await workers()).created, 0)
-  await install('XML', 'XML Tools')
   await status('XML · XSD')
   await edit(sample.replace('12', 'abc'))
   await finding('warning').waitFor()

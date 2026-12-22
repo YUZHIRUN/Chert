@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
 
 const syntaxSamples = {
+  vue: ['<template><p>{{ message }}</p></template>', { template: 'type', p: 'type' }],
   py: [`@cached
 class Sensor:
     def read(self, channel: list[float]) -> str:
@@ -86,6 +87,9 @@ const root = join(work, 'files')
 const profile = join(work, 'profile')
 const source = join(root, 'signal.py')
 const original = 'def sample(value):\n    return value + 42\n'
+const bundles = resolve(process.env.CHERT_TEST_PACKS ?? 'artifacts/r125packs/offline')
+const registry = join(profile, 'language-support', 'services.json')
+const installed = async () => JSON.parse(await readFile(registry, 'utf8'))
 const artifacts = process.argv[3] && resolve(process.argv[3])
 const packageFile = version => resolve(process.argv[2], 'codemirror-legacy-modes-' + version + '.tgz')
 const env = { ...process.env }
@@ -101,24 +105,28 @@ async function launch(checkOffer = false) {
   await page.getByLabel('代码编辑区', { exact: true }).waitFor()
   if (checkOffer) {
     const offer = page.locator('.notification-preview')
-    await offer.getByText('为 Python 开启语法着色？').waitFor()
+    await offer.getByText('安装 Python 语言包？').waitFor()
     await offer.getByRole('button', { name: '稍后' }).click()
     await offer.waitFor({ state: 'detached' })
   }
   await page.keyboard.press('Control+,')
   await page.locator('#tab-languages').click()
-  await page.locator('[data-tool="python"]').waitFor()
+  await button('Python').click()
 }
 const panel = () => page.locator('#prefs-languages')
 const button = name => panel().getByRole('button', { name, exact: true })
 const shot = async name => {
   if (artifacts) await page.locator('dialog.preferences').screenshot({ path: join(artifacts, name + '.png') })
 }
-const install = async path => {
+const picker = async path => {
   await app.evaluate(({ dialog }, path) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
   }, path)
-  await button('离线安装…').click()
+}
+const install = async path => {
+  await picker(path)
+  await panel().locator('.package-box').getByRole('button', { name: '离线安装…' }).click()
+  await panel().getByRole('status').waitFor({ state: 'hidden', timeout: 60000 })
 }
 const highlighted = async (on = true) => {
   await page.waitForFunction(on => {
@@ -134,6 +142,9 @@ try {
   for (const [extension, [text]] of Object.entries(syntaxSamples))
     await writeFile(join(root, 'roles.' + extension), text)
   await launch(true)
+  assert.equal(await panel().locator('section[aria-label="内置"] button').count(), 3)
+  assert.equal(await panel().locator('section[aria-label="可安装"] button').count(), 15)
+  await assert.rejects(readFile(registry), { code: 'ENOENT' })
   const search = panel().getByLabel('搜索语言或扩展名')
   const divider = panel().getByRole('separator', { name: '调整语言列表和详情宽度' })
   assert.equal(await divider.getAttribute('aria-orientation'), 'vertical')
@@ -191,35 +202,96 @@ try {
   assert.ok(await search.evaluate(element => element === document.activeElement))
   await shot('python-available')
   await highlighted(false)
-  await install(source)
-  await panel().getByRole('alert').filter({ hasText: '校验失败' }).waitFor()
-  await install(packageFile('6.5.4'))
-  await button('更新').waitFor()
+  const partial = join(work, 'missing-ruff')
+  await mkdir(partial)
+  for (const file of (await readdir(bundles)).filter(name => /python|pyright/.test(name)))
+    await copyFile(join(bundles, file), join(partial, file))
+  await install(partial)
+  await panel().getByRole('alert').waitFor()
+  await assert.rejects(readFile(registry), { code: 'ENOENT' })
+  assert.deepEqual(await readdir(join(profile, 'language-support')), [])
+  assert.deepEqual(await readdir(join(profile, 'language-packs')), [])
+  await highlighted(false)
+  await app.close()
+  app = undefined
+  const legacyDir = join(profile, 'language-packs')
+  await copyFile(packageFile('6.5.4'), join(legacyDir, 'legacy-modes-6.5.4.tgz'))
+  await writeFile(join(legacyDir, 'installed.json'), JSON.stringify({ disabled: [], packages: { python: '6.5.4' } }))
+  await launch()
+  await button('补齐语言包').waitFor()
+  await picker(join(bundles, 'pyright-1.1.414.tgz'))
+  await page.evaluate(() => window.chert.changeSupport('python', 'offline'))
+  await page.evaluate(() => window.chert.changeSupport('python', 'disable'))
+  await button('补齐语言包').waitFor()
+  const previous = (await installed()).python.folder
+  await shot('python-upgrade')
+  await install(bundles)
   await highlighted()
+  const upgraded = await installed()
+  assert.deepEqual(upgraded.$syntax, ['python'])
+  assert.equal(upgraded.python.folder, previous)
+  assert.equal(upgraded.python.enabled, false)
+  assert.equal(upgraded.pythonFormat.enabled, true)
+  await assert.rejects(readFile(join(legacyDir, 'legacy-modes-6.5.4.tgz')), { code: 'ENOENT' })
+  assert.deepEqual(JSON.parse(await readFile(join(legacyDir, 'installed.json'), 'utf8')).packages, {})
   const toggle = panel().getByRole('switch', { name: 'Python 语法着色' })
   await toggle.click()
   await highlighted(false)
   await toggle.click()
-  await highlighted()
-  if (process.argv.includes('--online')) {
-    await button('更新').click()
-    await panel().getByText('已是最新版本').or(panel().getByRole('alert')).waitFor({ timeout: 30000 })
-    assert.equal(await panel().getByRole('alert').count(), 0, await panel().innerText())
-  } else await install(packageFile('6.5.5'))
-  await panel().getByText('已是最新版本').waitFor()
   await highlighted()
   await shot('python-installed')
   await app.close()
   app = undefined
   await launch()
   await highlighted()
+  await app.close()
+  app = undefined
+  await rm(join(legacyDir, 'lezer-python-1.1.22.tgz'))
+  await launch()
+  await button('补齐语言包').waitFor()
+  await highlighted(false)
+  await install(bundles)
+  await highlighted()
+  await app.close()
+  app = undefined
+  await rm(join(profile, 'language-support', upgraded.pythonFormat.folder), { recursive: true })
+  await launch()
+  await button('补齐语言包').waitFor()
+  await install(bundles)
+  assert.equal((await installed()).pythonFormat.enabled, true)
+  assert.equal((await installed()).python.enabled, false)
   await button('SQL').click()
-  await button('安装').click()
+  await install(source)
+  await panel().getByRole('alert').filter({ hasText: '校验失败' }).waitFor()
+  await install(packageFile('6.5.4'))
+  await button('更新').waitFor()
+  if (process.argv.includes('--online')) await button('更新').click()
+  else await install(packageFile('6.5.5'))
   await panel().getByText('已是最新版本').waitFor()
   for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp']) {
     await page.evaluate(id => window.chert.changeLanguage(id, 'install'), id)
   }
+  await picker(bundles)
+  for (const id of ['vue', 'html', 'css', 'rust', 'web', 'toml', 'xml', 'yaml']) {
+    const action = process.argv.includes('--online') && id === 'xml' ? 'install' : 'offline'
+    await page.evaluate(([id, action]) => window.chert.changeLanguage(id, action), [id, action])
+    console.log(id, action, 'OK')
+  }
+  const full = await installed()
+  assert.equal(full.$syntax.length, 9)
+  assert.equal(full.vueTypes.enabled, true)
+  assert.equal(full.html.folder, full.vue.folder)
+  assert.equal(full.css.folder, full.vue.folder)
+  await button('Vue').click()
+  await shot('installed')
   await checkRoles()
+  for (const id of ['vue', 'html', 'css', 'rust', 'web', 'toml', 'xml', 'yaml']) {
+    await page.evaluate(id => window.chert.changeLanguage(id, 'uninstall'), id)
+    if (id === 'vue') {
+      await readFile(join(profile, 'language-packs', 'codemirror-lang-html-6.4.12.tgz'))
+      assert.equal((await installed()).html.folder, full.html.folder)
+    }
+  }
   for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp', 'sql']) {
     const exports = await page.evaluate(async id => Object.keys(await import('chert-mode://' + id + '/6.5.5.js')), id)
     const parser = { powershell: 'powerShell', sql: 'standardSQL' }[id] ?? id
@@ -228,9 +300,23 @@ try {
   }
   await button('Python').click()
   await highlighted()
-  await button('卸载').click()
+  await panel().locator('.package-box').getByText('卸载', { exact: true }).click()
   await button('确认卸载').click()
-  await button('安装').waitFor()
+  await button('安装语言包').waitFor()
+  await panel().getByRole('status').waitFor({ state: 'hidden' })
+  assert.deepEqual(await installed(), {})
+  await highlighted(false)
+  assert.deepEqual(await readdir(join(profile, 'language-packs')), ['installed.json'])
+  if (process.argv.includes('--online')) {
+    await button('安装语言包').click()
+    await panel().getByRole('status').waitFor({ state: 'hidden', timeout: 120000 })
+    assert.equal(await panel().getByRole('alert').count(), 0, await panel().innerText())
+  } else await install(bundles)
+  await highlighted()
+  assert.equal((await installed()).python.enabled, true)
+  assert.equal((await installed()).pythonFormat.enabled, true)
+  await shot('python-ready')
+  await page.evaluate(() => window.chert.changeLanguage('python', 'uninstall'))
   await highlighted(false)
   assert.deepEqual(await readdir(join(profile, 'language-packs')), ['installed.json'])
   assert.equal(await readFile(source, 'utf8'), original)
