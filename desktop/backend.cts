@@ -2,10 +2,10 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { languageState } from './languagePacks.cjs'
-import { runMarkup } from './webTools.cjs'
+import { dataChannels, runMarkup } from './webTools.cjs'
 import { markupBinding, supportServer } from './languageSupport.cjs'
 import { clangdPath, selectedRustTool } from './languageTools.cjs'
-import { isMarkup, markupLimit, markupLimitMessage, languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, rustGeneration, type Provider } from './languages.js'
+import { isDataDocument, isMarkup, analysisLimit, limitMessage, languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, rustGeneration, type Provider } from './languages.js'
 
 export const coreExecutable = join(
   __dirname,
@@ -74,7 +74,7 @@ export class Backend {
   constructor(private readonly onLanguageEvent: (packet: LanguageEvent) => void) {}
 
   stopLanguages(provider: Provider) {
-    if (provider === 'vscode-html' || provider === 'vscode-css' || provider === 'vue-sfc') return Promise.resolve()
+    if (provider === 'xml-tools' || provider === 'vscode-json' || provider === 'vscode-html' || provider === 'vscode-css' || provider === 'vue-sfc') return Promise.resolve()
     return this.current ? this.request('stopLanguageServices', { provider }) : Promise.resolve()
   }
 
@@ -89,8 +89,10 @@ export class Backend {
       const binding = markupBinding(language)
       const text = (data.documents as Record<string, string>)?.[data.path]
       if (typeof text !== 'string') throw Error('未收到文档内容。')
-      if (text.length > markupLimit) throw Error(markupLimitMessage)
-      const result = await runMarkup(binding, { language, text, method, tailwind: binding.tailwind, line: data.line,
+      if (text.length > analysisLimit(language)) throw Error(limitMessage(language))
+      const run = isDataDocument(language) ? dataChannels[language].run : runMarkup
+      const result = await run(binding, { language, text, method, tailwind: binding.tailwind, line: data.line,
+        dirty: (data.compilation as { dirty?: boolean })?.dirty,
         path: data.path, root: data.root, documents: binding.vue ? data.documents : undefined,
         column: data.column, options: data.language_edit })
       if (binding.generation !== markupBinding(language).generation) throw Error('语言工具已切换。')

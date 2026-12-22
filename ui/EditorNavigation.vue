@@ -74,6 +74,7 @@ const visible = computed(() => {
         (item) =>
           item.name.toLocaleLowerCase().includes(query) ||
           item.scope?.toLocaleLowerCase().includes(query) ||
+          (mode.value === 'outline' && (item.kind?.toLocaleLowerCase().includes(query) || item.detail?.toLocaleLowerCase().includes(query))) ||
           (item.preview && (item.preview.before + item.preview.match + item.preview.after)
             .toLocaleLowerCase().includes(query)),
       )
@@ -109,7 +110,8 @@ function align() {
   if (!dialog.value?.open || !anchor.value) return
   const rect = anchor.value.getBoundingClientRect()
   const referenceMode = symbolLocations.value
-  const width = Math.min(referenceMode ? 620 : 380, Math.max(0, window.innerWidth - 16))
+  const dataOutline = mode.value === 'outline' && ['xml', 'json'].includes(props.tab.language)
+  const width = Math.min(referenceMode ? 620 : dataOutline ? 520 : 380, Math.max(0, window.innerWidth - 16))
   const height = Math.min(referenceMode ? 480 : 398, Math.max(120, window.innerHeight - 16))
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
   const below = window.innerHeight - rect.bottom - 12
@@ -474,7 +476,7 @@ defineExpose({ showOutline, showReferences, showDefinitions, dismissLocations })
               : item.name"
             :aria-selected="page * perPage + index === active"
             :title="mode === 'outline' ? [item.scope, item.name].filter(Boolean).join(' › ') : item.path"
-            :style="{ '--depth': Math.min(item.depth || 0, 4) }"
+            :style="{ '--depth': filter.trim() ? 0 : Math.min(item.depth || 0, 4) }"
             @click="select(item)"
           >
             <template v-if="mode === 'references'">
@@ -497,7 +499,7 @@ defineExpose({ showOutline, showReferences, showDefinitions, dismissLocations })
                 :size="14"
               />
               <span class="navigation-name">{{ item.name }}</span>
-              <small v-if="mode === 'outline'">{{ item.kind }} · {{ item.line + 1 }}</small>
+              <small v-if="mode === 'outline'"><span class="symbol-kind" :title="item.kind">{{ item.detail || item.kind }}</span><span class="symbol-line">{{ item.line + 1 }}</span></small>
               <small v-else-if="symbolLocations">第 {{ item.line + 1 }} 行 · 第 {{ item.column + 1 }} 列</small>
               <ChevronRight v-else-if="item.directory" :size="12" />
             </template>
@@ -684,6 +686,21 @@ button.crumb-file svg:last-child {
 }
 .navigation-name {
   flex: 1;
+}
+.symbol-line {
+  display: inline-block;
+  min-width: 5ch;
+  margin-left: 10px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.symbol-kind {
+  display: inline-block;
+  max-width: 18ch;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
 }
 .navigation-results small {
   font-size: 11px;

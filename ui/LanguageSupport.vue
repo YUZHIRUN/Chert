@@ -19,6 +19,8 @@ const progress = ref('')
 const failure = reason => String(reason.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const source = { online: '在线安装', offline: '离线安装', local: '本机已有' }
 const descriptions = {
+  xml: '按文档声明匹配本地 XSD。支持 XML、ARXML 和 XSD。',
+  jsonService: '使用文档的本地 $schema，不联网读取工程引用。',
   tailwind: '在 HTML、Vue、JSX、TSX 和 CSS 的 @apply 中补全。读取 v4 主题与常见 v3 静态配置，不执行工程脚本。',
   vue: '与 HTML、CSS 共用基础工具包。启用后可选装 Vue Language Tools。',
   vueTypes: '按工程配置解析类型和别名。需启用 Vue，空闲后自动释放。',
@@ -31,6 +33,8 @@ const descriptions = {
   toml: '打开 TOML 文件时启动服务。停用后仍可单独使用语法着色。',
 }
 const archive = computed(() => {
+  if (props.group === 'xml') return '选择包含 5 个 npm 原包和 W3C xml.xsd 的目录。'
+  if (props.group === 'jsonService') return '选择包含 6 个 npm 原包的目录。'
   if (pack.value.tool === 'web-markup') return '选择包含 7 个 npm 原包的目录。'
   if (props.group === 'vueTypes') return '选择包含 23 个 npm 原包的目录。'
   if (props.group === 'web') return '同时选择 npm 官方的 typescript-language-server 4.4.1 和 typescript 5.9.3 两个 .tgz 包。'
@@ -42,7 +46,7 @@ function toggleHints(key) {
   rustHints[key] = !rustHints[key]
   localStorage.setItem('chert.rustHints.' + key, String(rustHints[key]))
 }
-const formatKey = ['web', 'rust', 'html', 'css', 'vue'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
+const formatKey = ['web', 'rust', 'html', 'css', 'vue', 'xml'].includes(props.group) ? props.group : props.group === 'pythonFormat' ? 'python' : null
 const formatOnSave = ref(formatKey && localStorage.getItem('chert.formatOnSave.' + formatKey) === 'true')
 function toggleFormatting() {
   formatOnSave.value = !formatOnSave.value
@@ -135,7 +139,7 @@ async function change(action) {
         <ArrowUpCircle v-if="updating" :size="14" /><Download v-else :size="14" />{{ button }}
       </button>
       <button class="compile-action" type="button" :disabled="locked" :title="archive"
-        :aria-label="group.startsWith('python') || group === 'tailwind' ? '离线安装 ' + pack.name + '…' : undefined" @click="change('offline')">
+        :aria-label="group.startsWith('python') || group === 'jsonService' || group === 'tailwind' ? '离线安装 ' + pack.name + '…' : undefined" @click="change('offline')">
         <FolderOpen :size="14" />离线安装…
       </button>
       <button v-if="installed" class="compile-action" type="button" :disabled="locked" @click="confirming = true">
@@ -153,7 +157,7 @@ async function change(action) {
       <p v-if="pack.tool === 'prettier'">JSON 和 Markdown 共用，按 Ctrl+Alt+L 运行后释放。</p>
       <p v-else>{{ descriptions[group] }}</p>
       <p v-if="installed"><strong>安装方式</strong><span :title="details?.path">{{ details?.localVersion ? '本机已有' : source[installed.source] }}</span>{{ shared ? ' · 共享中' : '' }}</p>
-      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'vueTypes' ? 'MIT / Apache-2.0 等' : group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
+      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'xml' ? 'MIT / ISC / W3C' : group === 'vueTypes' ? 'MIT / Apache-2.0 等' : group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
       <p v-if="details?.available"><strong>离线安装</strong>{{ archive }}</p>
     </div>
   </section>

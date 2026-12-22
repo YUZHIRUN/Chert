@@ -24,7 +24,7 @@ const errors = []
 let app, page
 const panel = () => page.locator('#prefs-languages')
 const editor = () => page.getByLabel('代码编辑区', { exact: true })
-const box = () => panel().locator('.support-box')
+const box = () => panel().locator('.support-box').filter({ hasNot: page.getByText('VS Code JSON', { exact: true }) })
 const button = name => box().getByRole('button', { name, exact: true })
 const select = name => panel().locator('.language-list').getByRole('button', { name, exact: true }).click()
 const shown = () => editor().locator('.cm-chert-diagnostic').first()
@@ -56,7 +56,7 @@ async function launch(source) {
 }
 async function action(name, failure = false) {
   await button(name).click()
-  await page.locator('.support-box[aria-busy="false"]').waitFor({ timeout: 55000 })
+  await box().and(page.locator('[aria-busy="false"]')).waitFor({ timeout: 55000 })
   if (!failure) assert.equal(await alert().count(), 0, await box().innerText())
 }
 async function offline(file, failure = false) {
@@ -67,7 +67,7 @@ async function offline(file, failure = false) {
 }
 async function toggle() {
   await box().getByRole('switch').click()
-  await page.locator('.support-box[aria-busy="false"]').waitFor()
+  await box().and(page.locator('[aria-busy="false"]')).waitFor()
 }
 async function remove(label = '卸载') {
   await action(label)

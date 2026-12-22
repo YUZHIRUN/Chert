@@ -1,4 +1,4 @@
-import { installMarkup, markupDigest, stopMarkup, tailwindChannel } from './webTools.cjs'
+import { dataChannels, installMarkup, markupDigest, stopMarkup, tailwindChannel } from './webTools.cjs'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -12,7 +12,7 @@ import { Worker } from 'node:worker_threads'
 import { downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
 import { extractAnalyzer, formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
 import { localAnalyzer, selectedRustTool, manualSdk, typescriptPath } from './languageTools.cjs'
-import { supportCatalog, type SupportGroup } from './languages.js'
+import { servicePackage, supportCatalog, type SupportGroup } from './languages.js'
 
 type Tool = typeof supportCatalog[SupportGroup]['tool']
 type Release = { version: string; url: string; archive: string; files: string }
@@ -24,6 +24,10 @@ type Binding = {
   generation: number
 }
 const releases: Record<Tool, Release[]> = {
+  'xml-tools': [{ version: supportCatalog.xml.version, url: '', archive: '',
+    files: 'f86b1ce4dc0d84437ca4c3d748ded6629062141ffd1b24849c2b12e4b65f409c' }],
+  'vscode-json': [{ version: supportCatalog.jsonService.version, url: '', archive: '',
+    files: '53bc039c9f4fb89d04743a0fb0884ce5679bc675e435dd66982ce7b3180769d8' }],
   tailwindcss: [{ version: supportCatalog.tailwind.version,
     url: 'https://registry.npmjs.org/tailwindcss/-/tailwindcss-4.3.5.tgz',
     archive: 'FcQk9BuffmEHJP2G0XmB2SplU1aLTI7j07Kunk+U74Ny+XiWOtzXz9aujFZ/avntw1e2cOv/3PkgzflQ7gX2vQ==',
@@ -78,9 +82,12 @@ function supported(tool: Tool) {
 function location(binding: Binding) {
   return binding.source === 'local' ? binding.folder : join(directory(), binding.folder)
 }
-const managedName = /^(tailwindcss|vue-language-tools|web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
+const managedName = /^(xml-tools|vscode-json|tailwindcss|vue-language-tools|web-markup|rust-analyzer|taplo|prettier|typescript-language-server|pyright|ruff)-[a-f0-9-]{36}$/
 function managedOnly(tool: Tool | 'typescript') {
-  return tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'tailwindcss'
+  return workerTool(tool) || tool === 'tailwindcss'
+}
+function workerTool(tool: Tool | 'typescript') {
+  return tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'xml-tools' || tool === 'vscode-json'
 }
 function validBinding(binding: Binding, tool: Tool) {
   if (managedOnly(tool) && binding?.source === 'local') return false
@@ -229,7 +236,7 @@ function prettierMembers(tar: Buffer) {
 async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) {
   const { tool, name, version } = supportCatalog[group]
   if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
-  if (tool === 'web-markup' || tool === 'vue-language-tools' || tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
+  if (workerTool(tool) || tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
     if (!offline) {
       const reused = await reusable(group)
       if (reused) return { ...reused }
@@ -238,8 +245,8 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean) 
     const target = location(binding)
     await mkdir(target)
     try {
-      const ready = tool === 'web-markup' || tool === 'vue-language-tools'
-        ? await installMarkup(win, target, offline, tool === 'vue-language-tools') :
+      const ready = workerTool(tool)
+        ? await installMarkup(win, target, offline, tool) :
         await installService(win, tool, target, offline)
       if (!ready) {
         await discard(binding, installed)
@@ -363,6 +370,8 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
       throw Error('无法保存安装记录。原有工具和设置已保留。')
     }
     installed = next
+    if (group === 'xml') dataChannels.xml.stop()
+    if (group === 'jsonService') dataChannels.json.stop()
     if (group === 'tailwind') {
       tailwindChannel.stop()
       for (const language of ['html', 'css', 'vue']) invalidateSupport(language)
@@ -398,11 +407,12 @@ export async function tailwindCompletion(root: string, path: string, prefix: str
   return installed.tailwind === item ? result : null
 }
 
-export function markupBinding(group: 'html' | 'css' | 'vue') {
+export function markupBinding(language: 'html' | 'css' | 'vue' | 'xml' | 'json') {
+  const group = servicePackage(language) as SupportGroup
   const item = installed[group]
   if (!item?.enabled) throw Error('请在语言工具中启用 ' + supportCatalog[group].name + '。')
   const tools = group === 'vue' && installed.vueTypes
-  return { folder: location(item), generation: item.generation, verify: () => verify('web-markup', item),
+  return { folder: location(item), generation: item.generation, verify: () => verify(supportCatalog[group].tool, item),
     tailwind: !!installed.tailwind?.enabled,
     vue: tools && tools.enabled ? { folder: location(tools), verify: () => verify('vue-language-tools', tools) } : undefined }
 }

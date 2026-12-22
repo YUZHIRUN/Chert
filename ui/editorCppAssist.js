@@ -50,7 +50,8 @@ function completionOption(item, doc, headerDelimiter, markup) {
       if (headerDelimiter && change.insert.endsWith(headerDelimiter) &&
           state.sliceDoc(change.to, change.to + 1) === headerDelimiter) change.to++
       if (markup && item.insertTextFormat === 2 && !additional.length) {
-        const template = change.insert.replace(/\$(\d+)/g, (_, number) => '${' + number + '}')
+        const template = change.insert.replace(/\\([$\\])|\$(\d+)/g,
+          (_, literal, number) => literal ?? '${' + number + '}')
         return snippet(template)(view, completion, change.from, change.to)
       }
       const annotations = pickedCompletion.of(completion)
@@ -147,7 +148,9 @@ function tailwindToken(state, pos) {
   }
 }
 
-export function cppAssist({ enabled, complete, signature, report, cpp, rust, markup, tailwindPath }) {
+export function cppAssist({ enabled, complete, signature, report, cpp, rust, markup, xmlElements, tailwindPath }) {
+  let vocabulary
+  let xmlSource
   async function source(context) {
     const { state, pos } = context
     if (state.readOnly) return null
@@ -174,6 +177,17 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
       }
     }
     if (!enabled()) return null
+    if (web === 'xml') {
+      const elements = xmlElements()
+      if (!elements) return null
+      if (vocabulary !== elements) {
+        const { completeFromSchema } = await import('@codemirror/lang-xml')
+        if (context.aborted) return null
+        vocabulary = elements
+        xmlSource = completeFromSchema(elements, [])
+      }
+      return xmlSource(context)
+    }
     if (web === 'vue' && !serviceEnabled('vueTypes')) {
       for (let node = syntaxTree(state).resolveInner(pos, -1); node; node = node.parent) {
         if (node.name === 'Script') {
@@ -182,7 +196,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
         }
       }
     }
-    const word = context.matchBefore(web ? /[-\w]+/ : /[\p{ID_Continue}]+/u)
+    const word = context.matchBefore(web === 'json' ? /[-$\w]+/ : web ? /[-\w]+/ : /[\p{ID_Continue}]+/u)
     const line = state.doc.lineAt(pos)
     const prefix = state.sliceDoc(line.from, pos)
     const header = cpp() && /^\s*#\s*(?:include|include_next)\s*(?:"([^"]*)|<([^>]*))$/.exec(prefix)
@@ -190,7 +204,7 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
     const from = header ? pos - headerPath.split('/').at(-1).length : word?.from ?? pos
     const before = state.sliceDoc(Math.max(line.from, from - 2), from)
     const member = before.endsWith('.') || (cpp() && before.endsWith('->')) || ((cpp() || rust()) && before.endsWith('::'))
-    if (web && !context.explicit && !word && !(web === 'vue' && (prefix.endsWith('@') || member)) && !/(?:<\/?|[:=]["']?|:\s+|<[\w-]+\s+)$/.test(prefix)) return null
+    if (web && !context.explicit && !word && !(web === 'json' && /["{,]\s*$/.test(prefix)) && !(web === 'vue' && (prefix.endsWith('@') || member)) && !/(?:<\/?|[:=]["']?|:\s+|<[\w-]+\s+)$/.test(prefix)) return null
     if (!web && !header && !context.explicit && !member && (!word || word.text.length < 2 || !/^[_\p{ID_Start}]/u.test(word.text)))
       return null
     const syntaxPosition = header ? line.from + prefix.indexOf('#') + 1 : pos

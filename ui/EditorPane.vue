@@ -27,7 +27,7 @@ import {
   undo,
   redo,
 } from '@codemirror/commands'
-import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
+import { closeBrackets, closeBracketsKeymap, closeCompletion } from '@codemirror/autocomplete'
 import { searchKeymap, openSearchPanel } from '@codemirror/search'
 import {
   syntaxHighlighting,
@@ -171,6 +171,7 @@ const assist = cppAssist({
   cpp: () => isCpp(current?.language),
   rust: () => current?.language === 'rust',
   markup: () => isMarkup(current?.language) && current.language,
+  xmlElements: () => props.semantic?.path === current?.path ? props.semantic?.elements : undefined,
   enabled: () => props.cppAssistEnabled && !!props.completeCpp && !!props.signatureCpp && current === props.tab,
   complete: (position, trigger, header) => props.completeCpp(current, position, trigger, header),
   signature: position => props.signatureCpp(current, position),
@@ -196,8 +197,10 @@ watch([() => props.semantic, () => props.cppAssistEnabled, () => props.typeHints
 function updateCppAssist() {
   if (!view || current !== props.tab) return
   const extension = props.cppAssistEnabled || props.tailwindEnabled ? assist : noAssistance
-  if (cppAssistance.get(view.state) !== extension)
+  if (cppAssistance.get(view.state) !== extension) {
+    if (extension === noAssistance) closeCompletion(view)
     view.dispatch({ effects: cppAssistance.reconfigure(extension) })
+  }
 }
 function updateCommandContext() {
   if (!view || !current) return
@@ -500,6 +503,8 @@ function recordTransactions(transactions, editor) {
 }
 function show(tab) {
   if (!tab) return
+  // A pending completion timer must never run against the next tab's state.
+  if (view && current) closeCompletion(view)
   if (current && current !== tab) rememberScroll()
   if (slot) slot.apply = null
   if (destroyMerge) {
@@ -850,6 +855,7 @@ watch(() => props.conflictDecorations, (decorations) => {
   if (view) view.dispatch({ effects: conflictDisplay.reconfigure(decorations ?? []) })
 })
 onBeforeUnmount(() => {
+  if (view) closeCompletion(view)
   cancelMinimapParse()
   rememberScroll()
   if (slot) slot.apply = null

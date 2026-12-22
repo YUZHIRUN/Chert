@@ -55,6 +55,7 @@ const confirming = ref(false)
 const current = computed(() => entries.get(choice.value))
 const hasSyntax = item => !item.optional || !!languageState.value.packages[item.id]
 function toolsFor(id) {
+  if (id === 'json') return ['jsonService', 'json']
   if (id === 'css') return ['css', 'tailwind']
   if (id === 'python') return ['python', 'pythonFormat']
   const support = languageState.value.support

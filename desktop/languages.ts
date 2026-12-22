@@ -12,7 +12,7 @@ type Language = {
   label: string
   extensions: string[]
   toolchain?: Toolchain
-  syntax?: 'cpp' | 'javascript' | 'rust' | 'json' | 'markdown' | 'html' | 'css' | 'vue'
+  syntax?: 'cpp' | 'javascript' | 'rust' | 'json' | 'xml' | 'markdown' | 'html' | 'css' | 'vue'
 }
 export const languages: Record<string, Language> = {
   c: { label: 'C', extensions: ['c'], toolchain: 'cpp', syntax: 'cpp' },
@@ -27,7 +27,7 @@ export const languages: Record<string, Language> = {
   json: { label: 'JSON', extensions: ['json'], syntax: 'json' },
   markdown: { label: 'Markdown', extensions: ['md', 'markdown', 'mdown'], syntax: 'markdown' },
   toml: { label: 'TOML', extensions: ['toml'] },
-  xml: { label: 'XML', extensions: ['xml'] },
+  xml: { label: 'XML', extensions: ['xml', 'arxml', 'xsd', 'xsl', 'xslt'], syntax: 'xml' },
   yaml: { label: 'YAML', extensions: ['yaml', 'yml'] },
   java: { label: 'Java', extensions: ['java'] },
   csharp: { label: 'C#', extensions: ['cs', 'csx'] },
@@ -51,6 +51,11 @@ const assistance = ['定义跳转', '自动补全', '签名提示', '查找引�
 const markupPack = { tool: 'web-markup', version: '1.0.0', size: '0.93 MiB',
   source: 'npm · VS Code HTML 5.6.2 / CSS 6.3.10 · HTMLHint 1.9.2' } as const
 export const supportCatalog = {
+  xml: { tool: 'xml-tools', name: 'XML Tools', version: '1.0.0', size: '382 KiB',
+    source: 'Saxes 6.0.0 · xmllint-wasm 5.3.0 · xml-formatter 3.7.1',
+    capabilities: ['标签与属性补全', '实时诊断', '本地 XSD 校验', '文档格式化'] },
+  jsonService: { tool: 'vscode-json', name: 'VS Code JSON', version: '5.6.4', size: '249 KiB',
+    source: 'npm · vscode-json-languageservice', capabilities: ['键名与值补全', '实时诊断', '本地 JSON Schema'] },
   tailwind: { tool: 'tailwindcss', name: 'Tailwind CSS', version: '4.3.5', size: '186 KiB',
     source: 'npm · tailwindcss', capabilities: ['类名补全', '响应式与状态变体', '自定义主题'] },
   vueTypes: { tool: 'vue-language-tools', name: 'Vue Language Tools', version: '3.4.4', size: '5.68 MiB',
@@ -70,7 +75,7 @@ export const supportCatalog = {
   markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
 } as const
 export type SupportGroup = keyof typeof supportCatalog
-export type Provider = 'vue-sfc' | 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
+export type Provider = 'xml-tools' | 'vscode-json' | 'vue-sfc' | 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
 
 type LanguageService = {
   provider: Provider
@@ -83,14 +88,28 @@ type LanguageService = {
 const navigation = [
   'definition', 'references', 'hover', 'completion', 'signatureHelp', 'prepareRename', 'renameSymbol',
 ]
-export const markupLimit = 2 * 1024 * 1024
-export const markupLimitMessage = '文档超过 2,097,152 个字符，已暂停智能分析。'
+export function analysisLimit(language: string) {
+  return (language === 'xml' ? 4 : 2) * 1024 * 1024
+}
+export function limitMessage(language: string) {
+  return '文档超过 ' + analysisLimit(language).toLocaleString('en-US') + ' 个字符，已暂停智能分析。'
+}
 
-export function isMarkup(language: string): language is 'html' | 'css' | 'vue' {
-  return language === 'html' || language === 'css' || language === 'vue'
+export function servicePackage(group: string) {
+  return group === 'json' ? 'jsonService' : group
+}
+
+export function isDataDocument(language: string): language is 'xml' | 'json' {
+  return language === 'xml' || language === 'json'
+}
+
+export function isMarkup(language: string): language is 'html' | 'css' | 'vue' | 'xml' | 'json' {
+  return language === 'html' || language === 'css' || language === 'vue' || isDataDocument(language)
 }
 
 const services: Record<string, LanguageService> = {
+  xml: { provider: 'xml-tools', formatter: 'lsp', methods: ['completion'] },
+  json: { provider: 'vscode-json', methods: ['completion'] },
   vue: { provider: 'vue-sfc', formatter: 'lsp', methods: ['completion', 'definition'] },
   html: { provider: 'vscode-html', formatter: 'lsp', methods: ['completion'] },
   css: { provider: 'vscode-css', formatter: 'lsp', methods: ['completion'] },
@@ -161,7 +180,6 @@ export const modeCatalog: Record<string, { file: string; parser: string }> = {
   csharp: { file: 'clike', parser: 'csharp' },
   sql: { file: 'sql', parser: 'standardSQL' },
   yaml: { file: 'yaml', parser: 'yaml' },
-  xml: { file: 'xml', parser: 'xml' },
   toml: { file: 'toml', parser: 'toml' },
 }
 export const latestModeVersion = '6.5.5'

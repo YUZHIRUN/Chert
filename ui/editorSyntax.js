@@ -26,6 +26,7 @@ const langs = {
   vue: () => import('@codemirror/lang-vue').then(module => module.vue()),
   html: () => import('@codemirror/lang-html').then(module => module.html()),
   css: () => import('@codemirror/lang-css').then(module => module.css()),
+  xml: () => import('@codemirror/lang-xml').then(module => module.xml()),
   json: () => import('@codemirror/lang-json').then((m) => m.json()),
   javascript: javascriptLanguage,
   markdown: () => import('@codemirror/lang-markdown').then((m) => m.markdown()),

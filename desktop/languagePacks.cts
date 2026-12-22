@@ -13,7 +13,7 @@ const directory = () => join(app.getPath('userData'), 'language-packs')
 const preferences = () => join(directory(), 'installed.json')
 const archive = (version: string) => join(directory(), 'legacy-modes-' + version + '.tgz')
 const limit = 1024 * 1024
-const groups = new Set([...Object.keys(toolchains), ...Object.keys(modeCatalog), 'json', 'markdown', 'html', 'css'])
+const groups = new Set([...Object.keys(toolchains), ...Object.keys(modeCatalog), 'json', 'xml', 'markdown', 'html', 'css', 'vue'])
 let state: LanguageState = { disabled: [], packages: {} }
 let busy = false
 

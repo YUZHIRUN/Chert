@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。接下来分批验证其余语言。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 首批 XML / ARXML 与 JSON 已通过 Windows 功能验证，接下来继续 TOML 和 YAML。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -96,7 +96,9 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | Tailwind CSS | R12.5B 已验证工程识别、静态主题、类名与变体补全、色块预览 | 多语言资源与兼容性回归 | R12.6 |
 | Bash、Shell、PowerShell | 区分脚本类型，支持基础编辑 | 验证 Shell 工具识别及适用的补全、诊断或格式化 | R12 |
 | PHP、Ruby、SQL | 基础编辑 | 按配套工具能力验证导航、补全或格式化。SQL 验证适用方言的语法及格式 | R12 |
-| JSON、TOML、XML、YAML | 基础编辑，JSON 着色入口已有 | 结构导航、校验或格式化，匹配项目可用的配置或 schema | R12 |
+| XML、ARXML | R12.5C 已验证对象大纲、折叠、标签补全、语法与本地 XSD 校验、格式化 | 多语言资源与兼容性回归 | R12.6 |
+| JSON | R12.5C 已验证键大纲、属性与枚举补全、本地 Schema 校验，沿用 Prettier 格式化 | 多语言资源与兼容性回归 | R12.6 |
+| TOML、YAML | TOML 已有 Taplo 诊断和格式化，YAML 有可选语法包 | 结构导航、补全、校验及格式化，匹配工程配置或 Schema | R12.5C |
 | Docker、Makefile | 基础编辑 | 验证 Dockerfile 指令和 Makefile 缩进等格式特性 | R12 |
 | Markdown | 源码着色、实时预览、并排与标题定位已验收 | 继续覆盖工作区图文链接和两套主题 | R07 |
 
@@ -324,11 +326,11 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 #### R12.1A 统一入口
 
 - 「语言工具」随当前文件选择语言，按已安装和可安装分组。可搜索语言、扩展名或工具名称，使用方向键与回车选择。两个分组共用一个滚动列表，左右拖动列表与详情之间的分隔条调整宽度，自动记住比例，双击复位。C/C++ 语法着色、行内提示、保存时格式化、工程数据库、IAR 配置与工具链归在同一详情页，状态栏仍可直接进入。
-- 内置 C/C++、JavaScript / TypeScript、Rust、HTML、CSS、JSON、Markdown 共 7 组。语法着色按需加载，C/C++ 服务可单独停用。
+- 内置 C/C++、JavaScript / TypeScript、Rust、Vue、HTML、CSS、JSON、Markdown、XML 共 9 组。语法着色按需加载，C/C++ 服务可单独停用。
 
 #### R12.1B 按需安装语法包
 
-- 支持 Python、TOML、XML、YAML、Java、C#、PowerShell、Ruby、Shell 和 SQL。首次打开时可以安装、稍后处理或对该语言不再提示。未安装时可作为文本编辑。设置中可在线安装、离线安装、更新、停用和卸载。
+- 支持 Python、TOML、YAML、Java、C#、PowerShell、Ruby、Shell 和 SQL。首次打开时可以安装、稍后处理或对该语言不再提示。未安装时可作为文本编辑。设置中可在线安装、离线安装、更新、停用和卸载。
 - 按用户共享 CodeMirror 官方 @codemirror/legacy-modes 压缩包，同版本复用一份缓存，卸载最后一个使用该版本的语言后清理。只接受内置 SHA-512 校验通过的 6.5.4 和 6.5.5 原包。按语言读取对应语法模块，不运行安装脚本。此处仅提供语法着色，未接入通用插件平台和外部语言服务下载。
 - 回归时先在 artifacts/r12-sources 放置两个官方包（npm pack @codemirror/legacy-modes@6.5.4 @codemirror/legacy-modes@6.5.5 --ignore-scripts），再执行 node checks/language-packs.mjs artifacts/r12-sources artifacts/r12-packages。追加 --online 可验证联网升级。
 
@@ -426,6 +428,14 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 构建后运行 `node checks/web-languages.mjs --tailwind --online`。离线用例去掉 `--online`，将原包放在 `artifacts/r125tailwind/sources`。覆盖普通项目、前缀、自定义类、主题刷新、各编辑场景、停用和卸载。
 - 真实工程用 [Nuxt Dashboard](https://github.com/nuxt-ui-templates/dashboard/tree/97a4426ccdf0c61c3574871103e4c0dd37953da3)，沿用 HTML / CSS / Vue 的基础离线包。执行 `node checks/web-languages.mjs --nuxt=artifacts/r125tailwind/dashboard --idle`。核对 `app/pages/index.vue` 的 `sm:hover:bg-green-400` 和 `app/assets/css/main.css` 中的 `#00DC82`，验证 CSS 诊断、空闲退出与重新补全。截图保存在 `artifacts/r125b/screens`。
 
+#### R12.5C XML、ARXML 和 JSON（Windows x64）
+
+- XML 与 JSON 按需加载 CodeMirror 语法，着色、折叠和 `Ctrl+F12` 文件大纲可直接使用。ARXML 取对象的 `SHORT-NAME` 和 `DEFINITION-REF`，按对象名、所属对象或类型筛选。语言工具按需安装，首次分析时创建对应工作线程，空闲约 30 秒或停用后释放。
+- XML Tools 复用 Saxes、xmllint-wasm 和 xml-formatter。标签和属性候选来自当前文档和小型 XSD 中具名的声明。格式化检查文本和属性，遇到内容变化保留原文。含 DTD 的文件仅着色与导航。VS Code JSON 复用 vscode-json-languageservice，支持属性与枚举补全，和 Prettier 可独立安装与启停。
+- 只读取工程内的本地 XSD 和 JSON Schema，不随文档引用联网。相对路径优先。ARXML 只写文件名时，有限查找上级和工程内的 Schema 目录，找不到唯一匹配时标明“仅语法”。XML 超过 256 Ki 个字符或 XSD 超过 512 KiB，编辑时仅检查语法，打开和保存时做完整校验。XML 超过 4 Mi 个字符、JSON 超过 2 Mi 个字符暂停智能分析。
+- 执行 `node checks/data-languages.mjs --online --idle`，验证在线安装、空闲释放和按需恢复。离线将 `desktop/webTools.cts` 中的 XML、JSON 及协议依赖原包和 W3C 的 `xml.xsd` 放入 `artifacts/r125c/sources`，执行 `node checks/data-languages.mjs --project=E:\Project\e_AutosarStudio`。截图位于 `artifacts/r125c/screens`。
+- S32K324 实测。用工程内的 `AUTOSAR_00048.xsd` 校验 `Com.arxml` 通过，291 个大纲项，`ASC_CurrentLevel_ASC2` 跳到第 292 行。`Ecu_Extract.arxml` 有 7 个空 SYMBOL 和 1 个包含斜杠的 SHORT-NAME，问题列表可定位。工程缺少 `AUTOSAR_00050.xsd`，`MCAL/demo.arxml` 保留语法分析。验证前后逐字节核对原文件。
+
 #### 逐语言优化默认诊断策略（LG-05）
 
 - R12.4 已验证共用分级机制和 Python 的首版默认策略。C、C++、JavaScript、TypeScript、TOML 当前沿用服务原始级别，后续逐一复核。语言矩阵中的其他语言在接入诊断时同步调优。仅支持着色或格式化的语言标记为暂不适用。
@@ -433,7 +443,8 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - C 和 C++ 分别核对缺少头文件、未声明符号及编译配置差异。JavaScript 和 TypeScript 分别核对工程检查选项、类型错误与未使用项。Python 继续对照解释器和 Pyright 工程配置。TOML 核对重复键和语法错误。
 - Rust 已验证类型不匹配 `E0308` 保持错误，同位置同编号的 rust-analyzer 和 rustc 主错误合并为一条。`unused_mut` 和 `unused_variables` 的普通警告只涉及清理建议，默认显示为提示。`deny` 升为错误时保留错误级别，用户设置优先。同位置的修复建议收在快速修复菜单。
 - HTML 用解析树核对标签配对，忽略合法省略的结束标签。缺失必要的结束标签和重复属性显示错误，重复 ID 显示警告。CSS 缺少属性值保留错误，未知属性保留警告，空规则集的普通警告降为提示，便于逐步编写样式。内嵌 CSS 归入 HTML 文档的诊断设置。
-- Vue 组件结构、模板和脚本的语法错误按区块定位，不叠加 HTMLHint 检查。内嵌 CSS 沿用 CSS 默认级别，单独归入 Vue 设置。其余语言按同样方法选取有代表性的规则，逐项记录结论。
+- Vue 组件结构、模板和脚本的语法错误按区块定位，不叠加 HTMLHint 检查。内嵌 CSS 沿用 CSS 默认级别，单独归入 Vue 设置。
+- XML 和 JSON 语法错误标红。XSD 与 JSON Schema 不匹配及 JSON 重复键默认显示警告。声明的 Schema 不可用时由状态栏提示。其余语言按同样方法选取有代表性的规则，逐项记录结论。
 
 ### R12.6 语言包版本管理与多语言性能、兼容性验收
 

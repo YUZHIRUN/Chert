@@ -15,6 +15,7 @@ const parsers = {
   rust: () => import('@codemirror/lang-rust').then(({ rustLanguage }) => rustLanguage.parser),
   markdown: () =>
     import('@codemirror/lang-markdown').then(({ markdownLanguage }) => markdownLanguage.parser),
+  xml: () => import('@codemirror/lang-xml').then(({ xmlLanguage }) => xmlLanguage.parser),
   json: () => import('@codemirror/lang-json').then(({ jsonLanguage }) => jsonLanguage.parser),
 }
 
@@ -68,6 +69,40 @@ const cppTypes = {
   StructSpecifier: '结构体',
   EnumSpecifier: '枚举',
   UnionSpecifier: '联合体',
+}
+
+function xmlSymbol(node, doc, autosar) {
+  if (node.name !== 'Element') return null
+  const open = node.firstChild
+  const tag = open?.getChild('TagName')
+  if (!tag) return null
+  const value = child => doc.sliceString(child.from, Math.min(child.to, child.from + 240))
+  const element = value(tag)
+  if (autosar) {
+    // ARXML repeats the same container tags thousands of times. SHORT-NAME identifies the object.
+    let symbol
+    for (let child = open.nextSibling; child; child = child.nextSibling) {
+      if (child.name !== 'Element') continue
+      const key = child.firstChild?.getChild('TagName')
+      if (!key) continue
+      const label = value(key).split(':').pop()
+      if (label === 'SHORT-NAME') {
+        const text = child.getChild('Text')
+        if (text) symbol = { kind: element.split(':').pop(), name: value(text).trim(), from: text.from, end: node.to }
+      } else if (symbol && label === 'DEFINITION-REF') {
+        const reference = child.getChild('Text')
+        if (reference) symbol.detail = value(reference).trim().split('/').pop()
+        break
+      }
+    }
+    if (symbol) return symbol
+    if (node.parent?.name !== 'Document') return null
+  }
+  const id = open.getChildren('Attribute').find(attr => {
+    const key = attr.getChild('AttributeName')
+    return key && /^(?:name|id|xml:id)$/.test(value(key))
+  })?.getChild('AttributeValue')
+  return { kind: id ? element : '元素', name: id ? value(id).slice(1, -1) || element : element, from: tag.from, end: node.to }
 }
 
 function symbolFor(node, family, doc) {
@@ -198,13 +233,14 @@ export async function documentOutline(state, text, language, current = () => tru
     }
   }
   const family = language === 'typescript' ? 'javascript' : language === 'c' ? 'cpp' : language
+  const autosar = language === 'xml' && /\.arxml$/i.test(path)
   const rows = []
   const parents = []
   const cursor = tree.cursor()
   let visited = 0
   let until = performance.now() + 10
   do {
-    const symbol = symbolFor(cursor.node, family, doc)
+    const symbol = family === 'xml' ? xmlSymbol(cursor.node, doc, autosar) : symbolFor(cursor.node, family, doc)
     if (symbol) {
       while (
         parents.length &&

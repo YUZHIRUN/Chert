@@ -20,7 +20,7 @@ const fileTypes = [
   ['css', 'lilac', 'hash', 'css scss sass less'],
   ['table', 'mint', 'grid', 'csv tsv'],
   ['database', 'amber', 'database', 'sql db sqlite sqlite3'],
-  ['xml', 'rose', 'markup', 'xml arxml xsd xsl'],
+  ['xml', 'rose', 'markup', 'xml arxml xsd xsl xslt'],
   ['json', 'amber', 'braces', 'json jsonc json5'],
   ['toml', 'copper', 'sliders', 'toml ini conf cfg env'],
   ['yaml', 'lilac', 'Y', 'yaml yml'],

@@ -1,10 +1,10 @@
 import { serviceEnabled as groupEnabled, enabled as syntaxEnabled } from './languagePackages.js'
-import { isMarkup, markupLimit, markupLimitMessage, languageOf, languageGroup, serviceFor } from '../desktop/languages.ts'
+import { isMarkup, isDataDocument, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, serviceFor } from '../desktop/languages.ts'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { owningRoot, pathKey } from './workspacePaths.js'
 
 function providerFor(tab) {
-  if (tab?.path && !tab.missing && groupEnabled(languageGroup(tab.language))) return serviceFor(tab.language)
+  if (tab?.path && !tab.missing && groupEnabled(servicePackage(languageGroup(tab.language)))) return serviceFor(tab.language)
 }
 
 export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilation, diagnosticRevision, request) {
@@ -50,7 +50,7 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
     for (const tab of tabs) {
       if (!isMarkup(tab.language) || !tab.state?.doc || targets.has(tab)) continue
       const previous = results.value.get(tab.id)
-      if (previous && previous.doc !== tab.state.doc) targets.add(tab)
+      if (previous && (previous.doc !== tab.state.doc || (previous.dirty && !tab.dirty))) targets.add(tab)
     }
     const documentsToAnalyze = [...targets].filter(tab => providerFor(tab) && tab.state?.doc)
     if (!documentsToAnalyze.length) return
@@ -75,9 +75,11 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
         const doc = tab.state.doc
         const path = tab.path
         const previous = results.value.get(tab.id)
-        if (((local && !typedVue) || previous?.generation === generation) && previous?.doc === doc && !previous.error) return
-        if (local && doc.length > markupLimit) {
-          results.value = new Map(results.value).set(tab.id, { doc, path, provider, error: markupLimitMessage })
+        const dirty = tab.language === 'xml' && !!tab.dirty
+        if (((local && !typedVue) || previous?.generation === generation) &&
+            previous?.doc === doc && previous.dirty === dirty && !previous.error) return
+        if (local && doc.length > analysisLimit(tab.language)) {
+          results.value = new Map(results.value).set(tab.id, { doc, path, provider, error: limitMessage(tab.language) })
           return
         }
         try {
@@ -99,14 +101,21 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
             })
           }
           const { documents, files, revisions } = snapshots.get(key)
-          const packetPromise = request(path, documents, files, method, revisions)
-          if (coloring || local) tokenModule ??= import('./clangdTokens.js')
-          const [packet, tokens] = await Promise.all([packetPromise, coloring || local ? tokenModule : null])
+          const packetPromise = request(path, documents, files, method, revisions, dirty)
+          const data = isDataDocument(tab.language)
+          const paint = coloring || (local && !data)
+          if (paint) tokenModule ??= import('./clangdTokens.js')
+          const [packet, tokens] = await Promise.all([packetPromise, paint ? tokenModule : null])
           if (closed || generation !== epoch || tab.state?.doc !== doc || tab.path !== path) return
-          const highlighting = local ? { ranges: tokens.colorDecorations(doc, packet.colors) } :
+          const highlighting = data ? {
+            schema: packet.schema,
+            elements: packet.incomplete && previous?.path === path && previous.elements?.length
+              ? previous.elements : packet.elements,
+          } :
+            local ? { ranges: tokens.colorDecorations(doc, packet.colors) } :
             tokens?.clangdDecorations(tokens.decodeClangdTokens(doc, packet), provider, packet.inactiveRegionsProvider)
           results.value = new Map(results.value).set(tab.id, {
-            provider, doc, path, ...highlighting, compilation: packet?.compilation, generation,
+            provider, doc, path, dirty, ...highlighting, compilation: packet?.compilation, generation,
           })
         } catch (error) {
           if (closed || generation !== epoch) return
@@ -246,7 +255,7 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
         (!tab || (!tab.dirty && !tab.missing && tab.version === packet.preview.version))
     }
     return tab?.fileRevision === packet.fileRevision &&
-      (!isMarkup(packet.language) || tab?.state?.doc?.length <= markupLimit)
+      (!isMarkup(packet.language) || tab?.state?.doc?.length <= analysisLimit(packet.language))
   })))
   watch(current, (valid) => {
     if (valid.size < records.value.size) records.value = valid

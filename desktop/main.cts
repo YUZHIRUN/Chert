@@ -716,7 +716,7 @@ for (const method of ['definition', 'implementation', 'hover', 'references', 'co
       headerCompletion?: boolean,
     ) => {
       const result = state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion,
-        root: languageOf(path) === 'vue' ? state.workspace.roots.filter(folder => within(folder, path)).sort((a, b) => b.length - a.length)[0] : undefined })
+        root: isMarkup(languageOf(path)) ? state.workspace.roots.filter(folder => within(folder, path)).sort((a, b) => b.length - a.length)[0] : undefined })
       return method === 'definition' && languageOf(path) === 'vue'
         ? result.then(target => vueLocation(state.workspace.roots, path, target)) : result
     },

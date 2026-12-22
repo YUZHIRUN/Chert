@@ -7,6 +7,14 @@ const cssRules = {
   emptyRules: { label: '空规则集', level: 3, warningsOnly: true },
 }
 export const languageRules = {
+  xml: {
+    'xml-syntax': { label: 'XML 语法', level: 1 },
+    'xml-schema': { label: 'XSD 不匹配', level: 2 },
+  },
+  json: {
+    'json-duplicate': { label: '重复键', level: 2 },
+    'json-schema': { label: 'Schema 不匹配', level: 2 },
+  },
   html: {
     'tag-pair': { label: '标签不匹配', level: 1 },
     'attr-no-duplication': { label: '重复属性', level: 1 },

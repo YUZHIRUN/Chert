@@ -7,13 +7,29 @@ import { Worker } from 'node:worker_threads'
 import { gunzip } from 'node:zlib'
 import { downloadBytes, npmMembers, readPackage } from './languagePacks.cjs'
 
-const packages = [
-  ['vscode-html-languageservice', '5.6.2', 'ulCrSnFnfQ16YzvwnYUgEbUEl/ZG7u2eV27YhvLObSHKkb8fw1Z9cgsnUwjTEeDIdJDoTDTDpxuhQwoenoLNMg=='],
-  ['vscode-css-languageservice', '6.3.10', 'eq5N9Er3fC4vA9zd9EFhyBG90wtCCuXgRSpAndaOgXMh1Wgep5lBgRIeDgjZBW9pa+332yC9+49cZMW8jcL3MA=='],
+const protocolPackages = [
   ['vscode-languageserver-textdocument', '1.0.12', 'cxWNPesCnQCcMPeenjKKsOCKQZ/L6Tv19DTRIGuLWe32lyzWhihGVJ/rcckZXJxfdKCFvRLS3fpBIsV/ZGX4zA=='],
   ['vscode-languageserver-types', '3.17.5', 'Ld1VelNuX9pdF39h2Hgaeb5hEZM2Z3jUrrMgWQAu82jMtZp7p3vJT3BzToKtZI7NgQssZje5o0zryOrhQvzQAg=='],
   ['vscode-uri', '3.1.0', '/BpdSx+yCQGnCvecbyXdxHDkuk55/G3xwnC0GqY4gmQ3j+A+g8kzzgB4Nk/SINjqn6+waqw3EgbVF2QKExkRxQ=='],
   ['@vscode/l10n', '0.0.18', 'KYSIHVmslkaCDyw013pphY+d7x1qV8IZupYfeIfzNA+nsaWHbn5uPuQRvdRFsa9zFzGeudPuoGoZ1Op4jrJXIQ=='],
+]
+const jsonPackages = [
+  ['vscode-json-languageservice', '5.6.4', 'i0MhkFmnQAbYr+PiE6Th067qa3rwvvAErCEUo0ql+ghFXHvxbwG3kLbwMaIUrrbCLUDEeULiLgROJjtuyYoIsA=='],
+  ['jsonc-parser', '3.3.1', 'HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ=='],
+  ...protocolPackages,
+]
+const xmlPackages = [
+  ['saxes', '6.0.0', 'xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA=='],
+  ['xmlchars', '2.2.0', 'JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw=='],
+  ['xmllint-wasm', '5.3.0', 'sEgRXdf2t13eYCFCURmCE6h2hwleEOIS9VL/jOh9JJJnez2YXIooi2Ghm05/JZEPXyPawN8sMASPVZlmh8Sd6A=='],
+  ['xml-formatter', '3.7.1', 'km3zE1tfiz7NE+5+h9jK2VvYsumFa6yBlTUZwnJ62IIK/wmZv2nUgu61yFsodOrRCTpjacLb7DqEabGnWlVfng=='],
+  ['xml-parser-xo', '4.1.7', 'VsSldE7IFuRrPopjIDp4Yunw1zf12iIyD1bPHZOuUeGXbzk4RH9+eOreHqF8NbjVHL/NrS0CdWhFOSAmgEyh/A=='],
+]
+
+const packages = [
+  ['vscode-html-languageservice', '5.6.2', 'ulCrSnFnfQ16YzvwnYUgEbUEl/ZG7u2eV27YhvLObSHKkb8fw1Z9cgsnUwjTEeDIdJDoTDTDpxuhQwoenoLNMg=='],
+  ['vscode-css-languageservice', '6.3.10', 'eq5N9Er3fC4vA9zd9EFhyBG90wtCCuXgRSpAndaOgXMh1Wgep5lBgRIeDgjZBW9pa+332yC9+49cZMW8jcL3MA=='],
+  ...protocolPackages,
   ['htmlhint', '1.9.2', 'PweWSPA1Pb+AVFIOSpIGu5KhLdmtk/uf/0CpjvrDf6XUWmdTyqUljlylwSxQ0AWLvPGcBxK2n8uISsI4lCOkBQ=='],
 ]
 const unpack = promisify(gunzip)
@@ -50,14 +66,19 @@ function vueMember(name: string, member: string) {
     /(?:\.(?:c?js|json)$|^licen[cs]e(?:\.\w+)?$)/i.test(member) && !/^(?:tests?|__tests__|esm|es)\//.test(member)
 }
 
-export async function installMarkup(win: BrowserWindow, target: string, offline: boolean, types: boolean) {
+type WorkerPack = 'web-markup' | 'vue-language-tools' | 'xml-tools' | 'vscode-json'
+export async function installMarkup(win: BrowserWindow, target: string, offline: boolean, tool: WorkerPack) {
+  const types = tool === 'vue-language-tools'
+  const data = tool === 'xml-tools' || tool === 'vscode-json'
+  const label = { 'web-markup': 'HTML / CSS / Vue', 'vue-language-tools': 'Vue Language Tools', 'xml-tools': 'XML', 'vscode-json': 'JSON' }[tool]
   let directory: string | undefined
   if (offline) {
-    const choice = await dialog.showOpenDialog(win, { title: types ? '选择 Vue Language Tools 离线包目录' : '选择 HTML / CSS / Vue 离线包目录', properties: ['openDirectory'] })
+    const choice = await dialog.showOpenDialog(win, { title: '选择 ' + label + ' 离线包目录', properties: ['openDirectory'] })
     directory = choice.filePaths[0]
     if (choice.canceled || !directory) return false
   }
-  for (const [name, version, checksum] of types ? vuePackages : packages) {
+  const dependencies = tool === 'xml-tools' ? xmlPackages : tool === 'vscode-json' ? jsonPackages : types ? vuePackages : packages
+  for (const [name, version, checksum] of dependencies) {
     const limit = (name === 'typescript' ? 8 : 1) * 1024 * 1024
     const file = name.split('/').pop() + '-' + version + '.tgz'
     const archive = await (directory ? readPackage(join(directory, file), limit) :
@@ -67,12 +88,21 @@ export async function installMarkup(win: BrowserWindow, target: string, offline:
       throw Error(file + ' 校验失败，请使用官方原包。')
     const tar = await unpack(archive, { maxOutputLength: 8 * limit })
     for (const [member, bytes] of npmMembers(tar)) {
-      if (types ? !vueMember(name, member) : !/^(?:lib\/umd\/[\w./-]+|dist\/(?:main|htmlhint)\.js|package\.json|LICENSE\.md|License\.txt|thirdpartynotices\.txt)$/.test(member) ||
+      if (data ? (member.split('/').includes('..') || !/^(?:lib\/umd\/[\w./-]+|dist\/cjs\/[\w./-]+\.js|package\.json|license(?:\.\w+)?|COPYING|saxes\.js|xml(?:ns)?\/[\w./-]+\.js|dist\/main\.js|index-node\.js|xmllint-node\.js|xmllint\.wasm)$/i.test(member)) :
+        types ? !vueMember(name, member) : !/^(?:lib\/umd\/[\w./-]+|dist\/(?:main|htmlhint)\.js|package\.json|LICENSE\.md|License\.txt|thirdpartynotices\.txt)$/.test(member) ||
         member.split('/').includes('..')) continue
       const path = join(target, 'node_modules', name, member)
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, bytes, { flag: 'wx' })
     }
+  }
+  if (tool === 'xml-tools') {
+    const standard = directory ? await readPackage(join(directory, 'xml.xsd'), 32768) :
+      await downloadBytes('https://www.w3.org/2001/xml.xsd', 32768)
+    if (createHash('sha512').update(standard).digest('base64') !==
+        'OLBWoHdDQLaj+lIfK6hXi9DTQHPqCgXE3XFO1KEQKNKwenTUOLFlbZ39C7mukXQdWhM8jec9/tfidPdzgWut3w==')
+      throw Error('W3C xml.xsd 校验失败。')
+    await writeFile(join(target, 'node_modules', 'xml.xsd'), standard, { flag: 'wx' })
   }
   return true
 }
@@ -106,7 +136,7 @@ function channel(script = 'webWorker.cjs') {
   let starting: { folder: string; ready: Promise<void> } | undefined
   let serial = 0
 
-  function stop(error = Error('网页语言服务已停止。')) {
+  function stop(error = Error('语言服务已停止。')) {
     starting = undefined
     const current = session
     session = undefined
@@ -132,7 +162,7 @@ function channel(script = 'webWorker.cjs') {
       if (!current.jobs.size) current.idle = setTimeout(() => stop(), 30000)
     }
     function exited() {
-      if (session === current) stop(Error('网页语言服务异常退出。'))
+      if (session === current) stop(Error('语言服务异常退出。'))
     }
     let current: Session
     if (binding.vue) {
@@ -145,7 +175,7 @@ function channel(script = 'webWorker.cjs') {
     } else {
       const worker = new Worker(entry, { workerData: binding.folder })
       current = { folder, jobs: new Map(), send: data => worker.postMessage(data), close: () => {
-        worker.terminate().catch(reason => console.error('无法释放网页语言服务', reason))
+        worker.terminate().catch(reason => console.error('无法释放语言服务', reason))
       } }
       worker.unref()
       worker.on('message', receive)
@@ -172,7 +202,7 @@ function channel(script = 'webWorker.cjs') {
     clearTimeout(current.idle)
     return new Promise<unknown>((resolve, reject) => {
       const id = ++serial
-      const timeout = setTimeout(() => stop(Error('网页语言分析超时。')), binding.vue ? 30000 : 10000)
+      const timeout = setTimeout(() => stop(Error('语言分析超时。')), binding.vue ? 30000 : 10000)
       current.jobs.set(id, { resolve, reject, timeout })
       try { current.send({ id, ...request, vueFolder: binding.vue?.folder }) }
       catch (error) { stop(error instanceof Error ? error : Error(String(error))) }
@@ -181,6 +211,11 @@ function channel(script = 'webWorker.cjs') {
   return { run, stop }
 }
 
+export const dataChannels = { xml: channel('dataWorker.cjs'), json: channel('dataWorker.cjs') }
+app.once('will-quit', () => {
+  dataChannels.xml.stop()
+  dataChannels.json.stop()
+})
 export const tailwindChannel = channel('tailwindWorker.cjs')
 app.once('will-quit', () => tailwindChannel.stop())
 

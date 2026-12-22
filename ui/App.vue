@@ -1,6 +1,6 @@
 <script setup>
 import { enabled, languageState, serviceEnabled, rustHints, rustChecks } from './languagePackages.js'
-import { isMarkup, markupLimit, markupLimitMessage, languageOf, languageGroup, languages, toolchains, modeCatalog, serviceFor, supportCatalog, rustGeneration } from '../desktop/languages.ts'
+import { isMarkup, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, languages, toolchains, modeCatalog, serviceFor, supportCatalog, rustGeneration } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -382,7 +382,7 @@ watch([roots, () => languageState.value.support?.rust?.enabled], ([projects, act
 const compilationChange = computed(() => [
   compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
   ...rustChecks,
-  ...['toml', 'web', 'python', 'rust', 'html', 'css', 'vue'].map(group => languageState.value.support?.[group]?.generation),
+  ...['toml', 'web', 'python', 'rust', 'html', 'css', 'vue', 'xml', 'jsonService'].map(group => languageState.value.support?.[group]?.generation),
 ])
 const choosingDatabase = ref(null)
 const compileDatabaseError = ref(null)
@@ -391,7 +391,7 @@ function compilationOptions(path, provider = serviceFor(languageOf(path))) {
     const cargoCheck = rustChecks.has(owningRoot(path, roots.value))
     return { generation: rustGeneration(languageState.value.support?.rust?.generation, cargoCheck), cargoCheck }
   }
-  if (provider !== 'clangd') return { generation: languageState.value.support?.[languageGroup(languageOf(path))]?.generation ?? 0 }
+  if (provider !== 'clangd') return { generation: languageState.value.support?.[servicePackage(languageGroup(languageOf(path)))]?.generation ?? 0 }
   const project = owningRoot(path, roots.value)
   const manual = project && compileDatabases.value[pathKey(project)]?.selected
   const iar = iarProjects.value.get(project)
@@ -404,7 +404,7 @@ const { records: allDiagnostics, revision: diagnosticRevision, releaseDocument, 
   const compilation = compilationOptions(path)
   const language = languageOf(path)
   const provider = serviceFor(language)
-  if (!provider || !serviceEnabled(languageGroup(language))) return null
+  if (!provider || !serviceEnabled(servicePackage(languageGroup(language)))) return null
   if (provider === 'clangd' && iar?.targets.length && !compilation.database) return null
   return { ...compilation, project, provider }
 })
@@ -465,8 +465,8 @@ const treeProblems = computed(() => {
 const languageAnalysis = useLanguageAnalysis(
   cppHighlighting, roots, tabs, () => editorGroups.map((group) => documentFor(byId(group.activeId))),
   compilationChange, diagnosticRevision,
-  (path, documents, files, method, revisions) =>
-    api[method](path, documents, files, compilationOptions(path), revisions),
+  (path, documents, files, method, revisions, dirty) =>
+    api[method](path, documents, files, dirty ? { ...compilationOptions(path), dirty } : compilationOptions(path), revisions),
 )
 const activeSemantic = computed(() => languageAnalysis.value.get(activeDocument.value?.id))
 function editorOptions(group, tab, comparing = false) {
@@ -549,11 +549,17 @@ function openCompilationStatus(event) {
 }
 const compileStatus = computed(() => {
   const group = languageGroup(activeDocument.value?.language)
-  const pack = supportCatalog[group]
+  const pack = supportCatalog[servicePackage(group)]
   if (pack && documentProvider(activeDocument.value)) {
     const error = activeSemantic.value?.error
     const label = group === 'web' ? 'TypeScript' : pack.name
-    if (error) return { group, label: label + ' 不可用', title: error, warning: true }
+    if (error) {
+      const language = activeDocument.value.language
+      const paused = isMarkup(language) && error === limitMessage(language)
+      return { group, label: label + (paused ? ' · 已暂停' : ' 不可用'), title: error, warning: true }
+    }
+    const schema = activeSemantic.value?.schema
+    if (schema) return { group, label: schema.label, title: schema.detail, warning: schema.warning }
     const ready = isMarkup(group) ? ' 就绪' : ' 已连接'
     if (group === 'vue' && serviceEnabled('vueTypes') && activeSemantic.value)
       return { group, label: 'Vue · TS 就绪', title: 'Vue Language Tools · 查看语言工具' }
@@ -633,7 +639,7 @@ const autoSave = ref(localStorage.getItem('chert.autoSave') === 'true')
 function formatOnSave(tab) {
   const group = languageGroup(tab.language)
   if (group === 'cpp') return cppFormatOnSave.value
-  return ['web', 'python', 'rust', 'html', 'css', 'vue'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
+  return ['web', 'python', 'rust', 'html', 'css', 'vue', 'xml'].includes(group) && localStorage.getItem('chert.formatOnSave.' + group) === 'true'
 }
 const cppFormatOnSave = ref(localStorage.getItem('chert.cppFormatOnSave') === 'true')
 const treeMutation = ref(false)
@@ -1628,7 +1634,7 @@ async function fileOperation(operation, ...args) {
   }
 }
 function documentProvider(tab) {
-  if (tab?.path && !tab.missing && serviceEnabled(languageGroup(tab.language))) return serviceFor(tab.language)
+  if (tab?.path && !tab.missing && serviceEnabled(servicePackage(languageGroup(tab.language)))) return serviceFor(tab.language)
 }
 function canNavigate(tab, method = 'definition') {
   return !!documentProvider(tab) && !!serviceFor(tab.language, method) && !!owningRoot(tab.path, roots.value)
@@ -1647,8 +1653,8 @@ async function requestLanguageFeature(method, tab, position, options, headerComp
   const { line, column } = position
   const path = tab.path
   const document = tab.state?.doc
-  if (isMarkup(tab.language) && (document ?? tab.text).length > markupLimit) {
-    if (method === 'formatDocument') throw Error(markupLimitMessage)
+  if (isMarkup(tab.language) && (document ?? tab.text).length > analysisLimit(tab.language)) {
+    if (method === 'formatDocument') throw Error(limitMessage(tab.language))
     return null
   }
   const revision = tab.fileRevision
