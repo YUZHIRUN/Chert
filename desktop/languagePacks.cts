@@ -1,7 +1,9 @@
 import { app, dialog, net, protocol, type BrowserWindow } from 'electron'
-import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, rename, unlink, writeFile, open } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { localDependencies, localReleases, verifyLocal } from './localAssets.cjs'
+import { access, rm, rmdir, mkdir, readdir, readFile, rename, unlink, writeFile, open } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { gunzipSync } from 'node:zlib'
 import { bundleFor, latestModeVersion, modeCatalog, coreLanguages, languageBundles, type LanguageState } from './languages.js'
 
@@ -53,7 +55,35 @@ function grammarSource(name: string, bytes: Buffer) {
   throw Error(name + ' 缺少语法模块。')
 }
 
+export const localDirectory = () => join(directory(), 'tools-v1', 'node_modules')
+
+async function prepareLocal(name: string, offline?: string) {
+  const root = localDirectory()
+  try {
+    await verifyLocal(root, name)
+    return
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('语言工具需修复', error)
+  }
+  const release = localReleases[name]
+  const file = name.split('/').pop() + '-' + release.version + '.tgz'
+  const url = 'https://registry.npmjs.org/' + name + '/-/' + file
+  const bytes = await (offline ? readPackage(join(offline, file), 2 * limit) : downloadBytes(url, 2 * limit))
+    .catch(() => { throw Error((offline ? '无法读取 ' : '无法下载 ') + file) })
+  if (createHash('sha512').update(bytes).digest('base64') !== release.archive) throw Error(file + ' 校验失败。')
+  const tar = gunzipSync(bytes, { maxOutputLength: 20 * limit })
+  for (const [entry, data] of npmMembers(tar)) {
+    if (!release.files.includes(entry)) continue
+    const path = join(root, name, entry)
+    await mkdir(dirname(path), { recursive: true })
+    await replace(path, data)
+  }
+  await verifyLocal(root, name)
+}
+
 export async function prepareGrammar(id: string, offline?: string) {
+  for (const name of localDependencies([id])) await prepareLocal(name, offline)
+
   await mkdir(directory(), { recursive: true })
   for (const name of dependencies([id])) {
     try {
@@ -77,8 +107,18 @@ export async function restoreGrammars(ids: unknown) {
     if (error.code !== 'ENOENT') throw error
     return []
   }))
+  const available = new Set<string>()
+  for (const name of localDependencies(ids)) {
+    try {
+      await Promise.all(localReleases[name].files.map(file => access(join(localDirectory(), name, file))))
+      available.add(name)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('语言工具不可用', error)
+    }
+  }
   activateGrammars(ids.filter(id => typeof id === 'string' &&
-    bundleFor(id)?.modules.every(name => files.has(grammarFile(name)))))
+    bundleFor(id)?.modules.every(name => files.has(grammarFile(name))) &&
+    [...localDependencies([id])].every(name => available.has(name))))
 }
 
 export function activateGrammars(ids: string[]) {
@@ -86,6 +126,20 @@ export function activateGrammars(ids: string[]) {
 }
 
 export async function releaseGrammars(ids: string[]) {
+  const shared = localDependencies(grammars)
+  const removed = localDependencies(ids)
+  for (const name of removed) {
+    if (!shared.has(name)) await rm(join(localDirectory(), name), { force: true, recursive: true })
+      .catch(error => console.warn('清理语言工具失败', error))
+  }
+  if (!shared.size && removed.size) {
+    const root = localDirectory()
+    for (const dir of [join(root, '@lumis-sh'), join(root, '@wasm-fmt'), root, dirname(root)]) {
+      await rmdir(dir).catch(error => {
+        if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) console.warn('清理工具目录失败', error)
+      })
+    }
+  }
   const keep = dependencies(grammars)
   for (const name of dependencies(ids)) {
     if (keep.has(name)) continue
@@ -225,11 +279,28 @@ export async function loadPackages() {
   return warning
 }
 
+export async function publishPackageFile(temporary: string, path: string) {
+  // On Windows a short-lived reader can block replacement even after our write handle closes.
+  const delays = [0, 60, 150, 350, 750]
+  for (const delay of delays) {
+    if (delay) await wait(delay)
+    try {
+      await rename(temporary, path)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (process.platform !== 'win32' || !code || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw error
+      if (delay === delays.at(-1))
+        throw Error('无法更新 ' + basename(path) + '，文件被占用或没有写入权限。请稍后重试。', { cause: error })
+    }
+  }
+}
+
 async function replace(path: string, bytes: string | Buffer) {
-  const temporary = path + '.tmp'
+  const temporary = path + '.' + randomUUID() + '.tmp'
   try {
-    await writeFile(temporary, bytes)
-    await rename(temporary, path)
+    await writeFile(temporary, bytes, { flag: 'wx' })
+    await publishPackageFile(temporary, path)
   } catch (error) {
     await unlink(temporary).catch(reason => {
       if (reason.code !== 'ENOENT') console.warn('清理语言包临时文件失败', reason)
@@ -248,12 +319,12 @@ export async function changePackage(win: BrowserWindow, id: string, action: stri
     const disabled = new Set(state.disabled)
     await mkdir(directory(), { recursive: true })
     if (action === 'enable' || action === 'disable') {
-      if (Object.hasOwn(modeCatalog, id) && !previous && id !== 'python') throw Error('请先安装语法包。')
+      if (Object.hasOwn(modeCatalog, id) && !previous && !grammars.includes(id) && id !== 'python') throw Error('请先安装语法包。')
       if (action === 'disable') disabled.add(id)
       else disabled.delete(id)
     } else {
       if (!Object.hasOwn(modeCatalog, id)) throw Error('内置语言无法卸载或替换。')
-      if (action === 'uninstall' || (id === 'python' && action === 'retire')) {
+      if (action === 'uninstall' || (bundleFor(id) && action === 'retire')) {
         delete packages[id]
         if (action === 'uninstall') disabled.delete(id)
       } else if (action === 'install' || action === 'offline') {

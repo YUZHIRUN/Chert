@@ -1395,6 +1395,9 @@ footer {
   -webkit-text-fill-color: currentColor;
 }
 
+.cpp-ink-definition {
+  color: var(--syntax-definition);
+}
 .cpp-ink-key,
 .cpp-ink-modifier {
   color: var(--syntax-key);

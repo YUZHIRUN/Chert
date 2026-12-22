@@ -1,7 +1,7 @@
 import { shallowRef, reactive, watch } from 'vue'
 import { StreamLanguage, LanguageSupport } from '@codemirror/language'
 import { retainModules } from './grammarModules.js'
-import { bundleFor, coreLanguages, languageGroup, modeCatalog, supportCatalog } from '../desktop/languages.ts'
+import { isLocalLanguage, bundleFor, coreLanguages, languageGroup, modeCatalog, supportCatalog } from '../desktop/languages.ts'
 
 export const languageState = shallowRef({ disabled: [], packages: {} })
 watch(languageState, state => retainModules(state.grammars ?? []), { flush: 'sync' })
@@ -35,6 +35,7 @@ export function enabled(group) {
   return !languageState.value.disabled.includes(group)
 }
 export function serviceEnabled(group) {
+  if (isLocalLanguage(group)) return enabled(group) && languageInstalled(group)
   if (!Object.hasOwn(supportCatalog, group)) return enabled(group)
   const support = languageState.value.support?.[group]
   return !!support?.enabled

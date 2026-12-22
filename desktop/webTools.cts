@@ -241,8 +241,10 @@ function channel(script = 'webWorker.cjs') {
   return { run, stop }
 }
 
+export const localChannel = channel('localWorker.cjs')
 export const dataChannels = { yaml: channel('dataWorker.cjs'), xml: channel('dataWorker.cjs'), json: channel('dataWorker.cjs') }
 app.once('will-quit', () => {
+  localChannel.stop()
   dataChannels.yaml.stop()
   dataChannels.xml.stop()
   dataChannels.json.stop()

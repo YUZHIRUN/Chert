@@ -1,11 +1,12 @@
+import { verifyLocal } from './localAssets.cjs'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
-import { languageState } from './languagePacks.cjs'
-import { dataChannels, runMarkup } from './webTools.cjs'
+import { languageState, localDirectory } from './languagePacks.cjs'
+import { dataChannels, localChannel, runMarkup } from './webTools.cjs'
 import { markupBinding, supportServer } from './languageSupport.cjs'
 import { clangdPath, selectedRustTool } from './languageTools.cjs'
-import { isDataDocument, isMarkup, analysisLimit, limitMessage, languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, policyGeneration, type Provider } from './languages.js'
+import { isDataDocument, isLocalLanguage, usesWorker, analysisLimit, limitMessage, languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, policyGeneration, type Provider } from './languages.js'
 
 export const coreExecutable = join(
   __dirname,
@@ -74,6 +75,10 @@ export class Backend {
   constructor(private readonly onLanguageEvent: (packet: LanguageEvent) => void) {}
 
   stopLanguages(provider: Provider) {
+    if (provider === 'tree-sitter') {
+      localChannel.stop()
+      return Promise.resolve()
+    }
     if (provider === 'xml-tools' || provider === 'vscode-json' || provider === 'vscode-html' || provider === 'vscode-css' || provider === 'vue-sfc') return Promise.resolve()
     return this.current ? this.request('stopLanguageServices', { provider }) : Promise.resolve()
   }
@@ -85,17 +90,24 @@ export class Backend {
     const operation = serviceFor(language, method)
     if (!provider || (operation !== provider && operation !== 'lsp'))
       throw Error('当前文件尚不支持此语言服务操作。')
-    if (isMarkup(language)) {
-      const binding = markupBinding(language)
+    if (usesWorker(language)) {
+      const bindingFor = () => {
+        if (!isLocalLanguage(language)) return markupBinding(language)
+        const state = languageState()
+        if (!state.grammars.includes(language) || state.disabled.includes(language)) throw Error('语言包未启用。')
+        return { folder: localDirectory(), generation: 0, tailwind: false, vue: undefined,
+          verify: () => verifyLocal(localDirectory(), 'web-tree-sitter') }
+      }
+      const binding = bindingFor()
       const text = (data.documents as Record<string, string>)?.[data.path]
       if (typeof text !== 'string') throw Error('未收到文档内容。')
       if (text.length > analysisLimit(language)) throw Error(limitMessage(language))
-      const run = isDataDocument(language) ? dataChannels[language].run : runMarkup
+      const run = isLocalLanguage(language) ? localChannel.run : isDataDocument(language) ? dataChannels[language].run : runMarkup
       const result = await run(binding, { language, text, method, tailwind: binding.tailwind, line: data.line,
         dirty: (data.compilation as { dirty?: boolean })?.dirty,
         path: data.path, root: data.root, documents: binding.vue ? data.documents : undefined,
         column: data.column, options: data.language_edit })
-      if (binding.generation !== markupBinding(language).generation) throw Error('语言工具已切换。')
+      if (binding.generation !== bindingFor().generation) throw Error('语言工具已切换。')
       if (method === 'syncDocument') {
         const packet = {
           event: 'diagnostics' as const, provider, path: data.path, root: data.root,

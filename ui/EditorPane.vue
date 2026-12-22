@@ -45,7 +45,7 @@ import { inlayHints } from './editorInlayHints.js'
 import { cppAssist } from './editorCppAssist.js'
 import { javascriptDialect } from './javascriptDialect.js'
 import { languageState, syntaxVersion } from './languagePackages.js'
-import { isMarkup } from '../desktop/languages.ts'
+import { usesWorker } from '../desktop/languages.ts'
 import { ink, isCpp, loadSyntaxLanguage } from './editorSyntax.js'
 import { semanticMarks, showSemanticMarks, withInactiveRegions } from './clangdTokens.js'
 import { severityNames, severityLabels } from './diagnosticLevels.js'
@@ -170,7 +170,7 @@ const assist = cppAssist({
   tailwindPath: () => props.tailwindEnabled && current === props.tab && current?.path,
   cpp: () => isCpp(current?.language),
   rust: () => current?.language === 'rust',
-  markup: () => (isMarkup(current?.language) || current?.language === 'toml') && current.language,
+  markup: () => (usesWorker(current?.language) || current?.language === 'toml') && current.language,
   xmlElements: () => props.semantic?.path === current?.path ? props.semantic?.elements : undefined,
   enabled: () => props.cppAssistEnabled && !!props.completeCpp && !!props.signatureCpp && current === props.tab,
   complete: (position, trigger, header) => props.completeCpp(current, position, trigger, header),
@@ -794,7 +794,7 @@ const editorSemantic = computed(() =>
 function applySemanticMarks() {
   if (!view || !current) return
   const packet = editorSemantic.value
-  const enabled = isMarkup(current.language) || props.cppHighlighting
+  const enabled = usesWorker(current.language) || props.cppHighlighting
   const marks = enabled ? packet?.ranges ?? Decoration.none : Decoration.none
   if (view.state.field(semanticMarks) === marks) return
   if (enabled && packet && !matchesView(packet.doc)) return

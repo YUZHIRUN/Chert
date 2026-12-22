@@ -197,7 +197,9 @@ export function cppAssist({ enabled, complete, signature, report, cpp, rust, mar
         }
       }
     }
-    const word = context.matchBefore(web === 'json' ? /[-$\w]+/ : web ? /[-\w]+/ : /[\p{ID_Continue}]+/u)
+    const word = context.matchBefore(web === 'json' ? /[-$\w]+/ :
+      ['java', 'csharp', 'swift', 'ruby', 'php', 'sql'].includes(web) ? /[\p{ID_Continue}]+/u :
+      web ? /[-\w]+/ : /[\p{ID_Continue}]+/u)
     const line = state.doc.lineAt(pos)
     const prefix = state.sliceDoc(line.from, pos)
     const header = cpp() && /^\s*#\s*(?:include|include_next)\s*(?:"([^"]*)|<([^>]*))$/.exec(prefix)

@@ -21,7 +21,7 @@ import { WindowWorkspace, within } from './workspace.cjs'
 import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
 import { loadSupport, tailwindCompletion, changeSupport, inspectSupport, supportState, invalidateSupport, formatWithTool } from './languageSupport.cjs'
 import { chooseTool, describeTools, formatterPath, loadLanguageTools } from './languageTools.cjs'
-import { bundleFor, isMarkup, languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
+import { bundleFor, usesWorker, languageOf, serviceFor, serviceForGroup, type Tool, type Toolchain } from './languages.js'
 import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
@@ -620,7 +620,7 @@ async function updateSupport(win: BrowserWindow, id: string, action: string, who
       const provider = serviceForGroup(id)?.provider
       if (provider) await Promise.all([...windows.values()].map(other =>
         other.win.isDestroyed() ? undefined : other.workspace.backend.stopLanguages(provider)))
-      if (whole && id === 'python' && languageState().packages.python)
+      if (whole && languageState().packages[id])
         await changePackage(win, id, 'retire')
     }, whole)
   } finally {
@@ -727,7 +727,7 @@ for (const method of ['definition', 'implementation', 'hover', 'references', 'co
       headerCompletion?: boolean,
     ) => {
       const result = state.workspace.backend.requestLanguage(method, { path, line, column, documents, files, compilation, triggerCharacter, headerCompletion,
-        root: isMarkup(languageOf(path)) ? state.workspace.roots.filter(folder => within(folder, path)).sort((a, b) => b.length - a.length)[0] : undefined })
+        root: usesWorker(languageOf(path)) ? state.workspace.roots.filter(folder => within(folder, path)).sort((a, b) => b.length - a.length)[0] : undefined })
       return method === 'definition' && languageOf(path) === 'vue'
         ? result.then(target => vueLocation(state.workspace.roots, path, target)) : result
     },
@@ -761,7 +761,7 @@ for (const method of ['semanticTokens', 'compilationStatus', 'syncDocument'])
       diagnosticRevisions?: Record<string, number>,
     ) => state.workspace.backend.requestLanguage(method, {
       path, documents, files, compilation, diagnosticRevisions,
-      root: method === 'syncDocument' && isMarkup(languageOf(path))
+      root: method === 'syncDocument' && usesWorker(languageOf(path))
         ? state.workspace.roots.filter(root => within(root, path)).sort((a, b) => b.length - a.length)[0] : undefined,
     }),
   )

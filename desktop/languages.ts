@@ -35,6 +35,10 @@ export const languages: Record<string, Language> = {
   ruby: { label: 'Ruby', extensions: ['rb'] },
   shell: { label: 'Shell', extensions: ['sh', 'bash', 'zsh'] },
   sql: { label: 'SQL', extensions: ['sql'] },
+  swift: { label: 'Swift', extensions: ['swift'] },
+  php: { label: 'PHP', extensions: ['php', 'phtml'] },
+  dockerfile: { label: 'Dockerfile', extensions: ['dockerfile', 'containerfile'] },
+  make: { label: 'Makefile', extensions: ['mk', 'mak'] },
   text: { label: '纯文本', extensions: [] },
 }
 const byExtension = new Map<string, string>()
@@ -43,8 +47,14 @@ for (const [id, language] of Object.entries(languages)) {
 }
 
 export function languageOf(path?: string) {
-  const suffix = path?.match(/\.([^.\\/]+)$/)?.[1]?.toLowerCase()
-  return (suffix && byExtension.get(suffix)) || 'text'
+  const file = path?.split(/[\\/]/).pop() ?? ''
+  const suffix = file.match(/\.([^.]+)$/)?.[1]?.toLowerCase()
+  if (suffix && byExtension.has(suffix)) return byExtension.get(suffix) ?? 'text'
+  if (/^(?:dockerfile|containerfile)(?:\..+)?$/i.test(file)) return 'dockerfile'
+  if (/^(?:gnu|bsd)?makefile(?:\..+)?$/i.test(file)) return 'make'
+  if (/^\.(?:bashrc|bash_profile|profile)$/.test(file)) return 'shell'
+  if (/^(?:Gemfile|Rakefile)$/.test(file)) return 'ruby'
+  return 'text'
 }
 
 const assistance = ['定义跳转', '自动补全', '签名提示', '查找引用', '跨文件重命名', '实时诊断']
@@ -85,7 +95,18 @@ export const coreLanguages = ['cpp', 'json', 'markdown']
 const javascriptModules = ['@lezer/javascript', '@codemirror/lang-javascript']
 const cssModules = ['@lezer/css', '@codemirror/lang-css']
 const htmlModules = [...javascriptModules, ...cssModules, '@lezer/html', '@codemirror/lang-html']
+export const localParsers = {
+  shell: 'bash', powershell: 'powershell', ruby: 'ruby', php: 'php', sql: 'sql',
+  java: 'java', csharp: 'csharp', swift: 'swift', dockerfile: 'dockerfile', make: 'make',
+} as const
+
+export type LocalLanguage = keyof typeof localParsers
+export function isLocalLanguage(id: string): id is LocalLanguage {
+  return Object.hasOwn(localParsers, id)
+}
+
 export const languageBundles: Record<string, { modules: string[]; tools: SupportGroup[] }> = {
+  ...Object.fromEntries(Object.keys(localParsers).map(id => [id, { modules: [], tools: [] }])),
   web: { modules: javascriptModules, tools: ['web'] },
   python: { modules: ['@lezer/python', '@codemirror/lang-python'], tools: ['python', 'pythonFormat'] },
   rust: { modules: ['@lezer/rust', '@codemirror/lang-rust'], tools: ['rust'] },
@@ -101,7 +122,7 @@ export function bundleFor(id: string) {
   return Object.hasOwn(languageBundles, id) ? languageBundles[id] : undefined
 }
 
-export type Provider = 'yaml-language-server' | 'xml-tools' | 'vscode-json' | 'vue-sfc' | 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
+export type Provider = 'tree-sitter' | 'yaml-language-server' | 'xml-tools' | 'vscode-json' | 'vue-sfc' | 'vscode-html' | 'vscode-css' | 'rust-analyzer' | 'clangd' | 'taplo' | 'typescript-language-server' | 'pyright'
 
 type LanguageService = {
   provider: Provider
@@ -115,7 +136,7 @@ const navigation = [
   'definition', 'references', 'hover', 'completion', 'signatureHelp', 'prepareRename', 'renameSymbol',
 ]
 export function analysisLimit(language: string) {
-  if (language === 'yaml') return 256 * 1024
+  if (isLocalLanguage(language) || language === 'yaml') return 256 * 1024
   return (language === 'xml' ? 4 : 2) * 1024 * 1024
 }
 export function limitMessage(language: string) {
@@ -130,11 +151,16 @@ export function isDataDocument(language: string): language is 'xml' | 'json' | '
   return language === 'xml' || language === 'json' || language === 'yaml'
 }
 
-export function isMarkup(language: string): language is 'html' | 'css' | 'vue' | 'xml' | 'json' | 'yaml' {
-  return language === 'html' || language === 'css' || language === 'vue' || isDataDocument(language)
+export function usesWorker(language: string): language is LocalLanguage | 'html' | 'css' | 'vue' | 'xml' | 'json' | 'yaml' {
+  return isLocalLanguage(language) || language === 'html' || language === 'css' || language === 'vue' || isDataDocument(language)
 }
 
 const services: Record<string, LanguageService> = {
+  ...Object.fromEntries(Object.keys(localParsers).map(id => [id, {
+    provider: 'tree-sitter',
+    methods: id === 'dockerfile' ? ['completion'] : ['completion', 'definition'],
+    formatter: id === 'shell' || id === 'sql' ? 'lsp' : undefined,
+  } satisfies LanguageService])),
   yaml: { provider: 'yaml-language-server', formatter: 'lsp', methods: ['completion'] },
   xml: { provider: 'xml-tools', formatter: 'lsp', methods: ['completion'] },
   json: { provider: 'vscode-json', methods: ['completion'] },

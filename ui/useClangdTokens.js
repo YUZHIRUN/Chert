@@ -1,5 +1,5 @@
 import { serviceEnabled as groupEnabled, enabled as syntaxEnabled } from './languagePackages.js'
-import { isMarkup, isDataDocument, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, serviceFor } from '../desktop/languages.ts'
+import { isLocalLanguage, usesWorker, isDataDocument, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, serviceFor } from '../desktop/languages.ts'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { owningRoot, pathKey } from './workspacePaths.js'
 
@@ -49,7 +49,7 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
     // Switching tabs during the debounce must not leave a previous revision in Problems.
     for (const tab of tabs) {
       if (!tab.state?.doc || targets.has(tab)) continue
-      if (!isMarkup(tab.language) && tab.language !== 'toml') continue
+      if (!usesWorker(tab.language) && tab.language !== 'toml') continue
       const previous = results.value.get(tab.id)
       if (previous && (previous.doc !== tab.state.doc || (previous.dirty && !tab.dirty))) targets.add(tab)
     }
@@ -63,7 +63,7 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
         const provider = providerFor(tab)
         if (!provider) return
         const project = owningRoot(tab.path, roots.value)
-        const local = isMarkup(tab.language)
+        const local = usesWorker(tab.language)
         const typedVue = tab.language === 'vue' && groupEnabled('vueTypes')
         const key = JSON.stringify([provider, local ? tab.path : project ?? tab.path])
         const wait = (unavailableUntil.get(key) ?? 0) - Date.now()
@@ -113,6 +113,7 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
             elements: packet.incomplete && previous?.path === path && previous.elements?.length
               ? previous.elements : packet.elements,
           } :
+            isLocalLanguage(tab.language) ? { ranges: tokens.localDecorations(doc, packet.tokens), schema: packet.project } :
             local ? { ranges: tokens.colorDecorations(doc, packet.colors) } :
             tokens?.clangdDecorations(tokens.decodeClangdTokens(doc, packet), provider, packet.inactiveRegionsProvider)
           results.value = new Map(results.value).set(tab.id, {
@@ -256,7 +257,7 @@ export function useDocumentDiagnostics(api, tabs, contextFor) {
         (!tab || (!tab.dirty && !tab.missing && tab.version === packet.preview.version))
     }
     return tab?.fileRevision === packet.fileRevision && tab?.state?.doc === packet.doc &&
-      (!isMarkup(packet.language) || tab?.state?.doc?.length <= analysisLimit(packet.language))
+      (!usesWorker(packet.language) || tab?.state?.doc?.length <= analysisLimit(packet.language))
   })))
   watch(current, (valid) => {
     if (valid.size < records.value.size) records.value = valid

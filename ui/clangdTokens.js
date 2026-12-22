@@ -130,6 +130,17 @@ class ColorSwatch extends WidgetType {
   }
 }
 
+const localMarks = new Map()
+export function localDecorations(doc, tokens) {
+  const marks = []
+  for (const [from, to, role] of tokens) {
+    if (from < 0 || from >= to || to > doc.length) continue
+    if (!localMarks.has(role)) localMarks.set(role, Decoration.mark({ class: 'cpp-syntax-token cpp-ink-' + role }))
+    marks.push(localMarks.get(role).range(from, to))
+  }
+  return Decoration.set(marks, true)
+}
+
 export function colorDecorations(doc, colors) {
   const ranges = colors.filter(({ from, to }) => from >= 0 && from < to && to <= doc.length)
     .map(({ from, value }) => Decoration.widget({ widget: new ColorSwatch(value), side: -1 }).range(from))

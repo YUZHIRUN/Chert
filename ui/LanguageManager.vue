@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { Search, Download, FolderOpen, Trash2, X, Check, ArrowUpCircle, ChevronDown } from '@lucide/vue'
-import { bundleFor, coreLanguages, languages, languageGroup, toolchains, latestModeVersion, supportCatalog, serviceForGroup } from '../desktop/languages.ts'
+import { isLocalLanguage, bundleFor, coreLanguages, languages, languageGroup, toolchains, latestModeVersion, supportCatalog, serviceForGroup } from '../desktop/languages.ts'
 import { languageState, languageInstalled, hasGrammar, enabled } from './languagePackages.js'
 import FileGlyph from './FileGlyph.vue'
 import PaneDivider from './PaneDivider.vue'
@@ -60,7 +60,8 @@ function toolsFor(id) {
   if (bundleFor(id)) return bundleFor(id).tools
   return supportCatalog[id] ? [id] : []
 }
-const hasTools = (id, active = false) => toolsFor(id).some(key => {
+const hasTools = (id, active = false) => isLocalLanguage(id)
+  ? languageInstalled(id) && (!active || enabled(id)) : toolsFor(id).some(key => {
   const tool = languageState.value.support?.[key]
   return active ? tool?.enabled : !!tool
 })
@@ -70,7 +71,11 @@ const partial = item => !installed(item) && (hasGrammar(item.id) ||
   bundleFor(item.id)?.tools.some(key => languageState.value.support?.[key]))
 const shownTools = computed(() => toolsFor(choice.value).filter(key =>
   !bundle.value?.tools.includes(key) || languageState.value.support?.[key]))
-const capabilities = computed(() => [...new Set(bundle.value?.tools.flatMap(key => supportCatalog[key].capabilities))])
+const local = computed(() => isLocalLanguage(choice.value))
+const capabilities = computed(() => local.value
+  ? ['语法诊断', '自动补全', ...(choice.value === 'dockerfile' ? [] : ['文件内跳转']),
+      ...(['shell', 'sql'].includes(choice.value) ? ['格式化'] : [])]
+  : [...new Set(bundle.value?.tools.flatMap(key => supportCatalog[key].capabilities))])
 const version = computed(() => languageState.value.packages[choice.value])
 const groups = computed(() => {
   const query = filter.value.trim().toLowerCase().replace(/^\./, '')
@@ -83,7 +88,7 @@ const groups = computed(() => {
     { id: 'available', label: '可安装', items: results.filter(item => !installed(item)) },
   ].filter(group => group.items.length)
 })
-const toggleLabel = computed(() => choice.value === 'cpp' ? 'C/C++ 语言服务' : current.value.label + ' 语法着色')
+const toggleLabel = computed(() => choice.value === 'cpp' ? 'C/C++ 语言服务' : current.value.label + (local.value ? ' 语言包' : ' 语法着色'))
 const packageExpanded = ref(false)
 function reveal() {
   list.value?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
@@ -167,9 +172,9 @@ watch(filter, query => {
         <h3>{{ current.label }}</h3>
         <span v-if="!current.optional" class="language-builtin">内置</span>
         <span v-else-if="!bundle" class="language-builtin">仅语法</span>
-        <span class="language-ext">{{ current.extensions.map(ext => '.' + ext).join('  ') }}</span>
+        <span class="language-ext">{{ ['make', 'dockerfile'].includes(choice) ? current.label + '  ' : '' }}{{ current.extensions.map(ext => '.' + ext).join('  ') }}</span>
         <label v-if="hasSyntax(current)" class="language-toggle">
-          {{ choice === 'cpp' ? '语言服务' : '语法着色' }}
+          {{ local ? '语言包' : choice === 'cpp' ? '语言服务' : '语法着色' }}
           <button type="button" role="switch" class="switch" :aria-label="toggleLabel"
             :aria-checked="enabled(choice)" :disabled="!!busy"
             @click="change(enabled(choice) ? 'disable' : 'enable')"><i /></button>
@@ -177,7 +182,7 @@ watch(filter, query => {
       </header>
       <div v-if="bundle" class="prefs-group package-box">
         <h4>语言包<span v-if="busy === choice" role="status">正在处理…</span><span v-else>{{ installed(current) ? '已安装' : partial(current) ? '待补齐' : '未安装' }}</span></h4>
-        <p class="package-summary">{{ ['语法着色', ...bundle.tools.map(id => supportCatalog[id].tool === 'web-markup' ? '网页编辑服务' : supportCatalog[id].name)].join(' · ') }}</p>
+        <p class="package-summary">{{ local ? 'Tree-sitter · 当前文件' : ['语法着色', ...bundle.tools.map(id => supportCatalog[id].tool === 'web-markup' ? '网页编辑服务' : supportCatalog[id].name)].join(' · ') }}</p>
         <div class="compile-actions">
           <template v-if="confirming">
             <span>卸载 {{ current.label }} 语言包和关联工具？</span>
@@ -200,6 +205,7 @@ watch(filter, query => {
         </div>
         <div v-if="packageExpanded && !confirming" id="bundle-details" class="tool-details">
           <p class="support-features"><span v-for="feature of capabilities" :key="feature">{{ feature }}</span></p>
+          <p v-if="local">Lumis · WebAssembly{{ choice === 'sql' ? ' · sql-formatter' : choice === 'shell' ? ' · shfmt' : '' }}</p>
           <p v-for="key in bundle.tools" :key="key">{{ supportCatalog[key].source }} · {{ supportCatalog[key].size }}</p>
           <p>离线安装请选择包含语法和工具原包的目录。</p>
           <button v-if="installed(current)" class="compile-action" :disabled="!!busy" @click="change('install')">修复语言包</button>

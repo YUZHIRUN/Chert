@@ -24,11 +24,11 @@ class Sensor:
   json: ['{"value":42,"name":"test"}', { value: 'member', '42': 'num', test: 'str' }],
   md: ['# Sensor\n\nSee `code` and [view](local.md)', { Sensor: 'type', code: 'str', view: 'type' }],
   rs: ['fn sample(level: f64) -> f64 { return level.round(); }', { sample: 'fn', level: 'parameter', f64: 'type', round: 'fn' }],
-  java: ['@Deprecated class Sensor { int sample = 42; }', { Deprecated: 'directive', Sensor: 'definition', int: 'type', '42': 'num' }],
-  cs: ['class Sensor { int sample = 42; }', { Sensor: 'definition', int: 'type', '42': 'num' }],
+  java: ['@Deprecated class Sensor { int sample = 42; }', { Deprecated: 'directive', Sensor: 'type', int: 'type', '42': 'num' }],
+  cs: ['class Sensor { int sample = 42; }', { Sensor: 'type', int: 'type', '42': 'num' }],
   sh: ['count=42\necho "$count"', { count: 'definition', echo: 'fn', '42': 'num' }],
   ps1: ['function Read-Data { Write-Host "test" }', { function: 'key', 'Write-Host': 'fn', test: 'str' }],
-  rb: ['class Sensor\n  def read(value)\n    return value\n  end\nend', { Sensor: 'type', read: 'definition', return: 'key' }],
+  rb: ['class Sensor\n  def read(value)\n    return value\n  end\nend', { Sensor: 'type', read: 'fn', return: 'key' }],
   sql: ['SELECT x.name FROM users x WHERE x.id = 42;', { SELECT: 'key', WHERE: 'key', '42': 'num' }],
   xml: ['<sensor id="temp"/>', { sensor: 'type', id: 'member', temp: 'str' }],
   yaml: ['enabled: true\ncount: 42', { enabled: 'member', true: 'key', '42': 'num' }],
@@ -143,7 +143,7 @@ try {
     await writeFile(join(root, 'roles.' + extension), text)
   await launch(true)
   assert.equal(await panel().locator('section[aria-label="内置"] button').count(), 3)
-  assert.equal(await panel().locator('section[aria-label="可安装"] button').count(), 15)
+  assert.equal(await panel().locator('section[aria-label="可安装"] button').count(), 19)
   await assert.rejects(readFile(registry), { code: 'ENOENT' })
   const search = panel().getByLabel('搜索语言或扩展名')
   const divider = panel().getByRole('separator', { name: '调整语言列表和详情宽度' })
@@ -247,6 +247,8 @@ try {
   await app.close()
   app = undefined
   await rm(join(legacyDir, 'lezer-python-1.1.22.tgz'))
+  await copyFile(packageFile('6.5.5'), join(legacyDir, 'legacy-modes-6.5.5.tgz'))
+  await writeFile(join(legacyDir, 'installed.json'), JSON.stringify({ disabled: [], packages: { sql: '6.5.5' } }))
   await launch()
   await button('补齐语言包').waitFor()
   await highlighted(false)
@@ -261,15 +263,18 @@ try {
   assert.equal((await installed()).pythonFormat.enabled, true)
   assert.equal((await installed()).python.enabled, false)
   await button('SQL').click()
-  await install(source)
+  await button('补齐语言包').waitFor()
+  const legacy = await page.evaluate(async () => Object.keys(await import('chert-mode://sql/6.5.5.js')))
+  assert.ok(legacy.includes('standardSQL'))
+  await writeFile(join(partial, 'web-tree-sitter-0.26.7.tgz'), 'broken archive')
+  await install(partial)
   await panel().getByRole('alert').filter({ hasText: '校验失败' }).waitFor()
-  await install(packageFile('6.5.4'))
-  await button('更新').waitFor()
-  if (process.argv.includes('--online')) await button('更新').click()
-  else await install(packageFile('6.5.5'))
-  await panel().getByText('已是最新版本').waitFor()
+  await readFile(join(legacyDir, 'legacy-modes-6.5.5.tgz'))
+  const local = resolve(process.env.CHERT_LOCAL_PACKS ?? 'artifacts/r125d/offline')
+  await install(local)
+  await assert.rejects(readFile(join(legacyDir, 'legacy-modes-6.5.5.tgz')), { code: 'ENOENT' })
   for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp']) {
-    await page.evaluate(id => window.chert.changeLanguage(id, 'install'), id)
+    await page.evaluate(id => window.chert.changeLanguage(id, 'offline'), id)
   }
   await picker(bundles)
   for (const id of ['vue', 'html', 'css', 'rust', 'web', 'toml', 'xml', 'yaml']) {
@@ -278,7 +283,7 @@ try {
     console.log(id, action, 'OK')
   }
   const full = await installed()
-  assert.equal(full.$syntax.length, 9)
+  assert.equal(full.$syntax.length, 15)
   assert.equal(full.vueTypes.enabled, true)
   assert.equal(full.html.folder, full.vue.folder)
   assert.equal(full.css.folder, full.vue.folder)
@@ -293,9 +298,7 @@ try {
     }
   }
   for (const id of ['shell', 'powershell', 'ruby', 'java', 'csharp', 'sql']) {
-    const exports = await page.evaluate(async id => Object.keys(await import('chert-mode://' + id + '/6.5.5.js')), id)
-    const parser = { powershell: 'powerShell', sql: 'standardSQL' }[id] ?? id
-    assert(exports.includes(parser), 'Missing parser ' + parser)
+    assert.ok((await installed()).$syntax.includes(id))
     await page.evaluate(id => window.chert.changeLanguage(id, 'uninstall'), id)
   }
   await button('Python').click()

@@ -2,14 +2,14 @@ import { dataChannels, installMarkup, markupDigest, stopMarkup, stopVue, tailwin
 import { app, dialog, type BrowserWindow } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { execFile } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
-import { activateGrammars, languageState, prepareGrammar, releaseGrammars, restoreGrammars, downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
+import { publishPackageFile, activateGrammars, languageState, prepareGrammar, releaseGrammars, restoreGrammars, downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
 import { extractAnalyzer, formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
 import { localAnalyzer, selectedRustTool, manualSdk, typescriptPath } from './languageTools.cjs'
 import { bundleFor, servicePackage, supportCatalog, type SupportGroup } from './languages.js'
@@ -367,11 +367,11 @@ function stopChanged(group: SupportGroup, previous?: Binding) {
 }
 
 export async function changeSupport(win: BrowserWindow, group: string, action: string, changed: () => Promise<void>, whole = false) {
-  checkGroup(group)
+  if (!whole) checkGroup(group)
   if (busy) throw Error('请等待上一次工具操作完成。')
   const bundle = whole ? bundleFor(group) : undefined
   if (whole && (!bundle || !['install', 'offline', 'uninstall'].includes(action))) throw Error('无效的语言包操作。')
-  const groups = bundle?.tools ?? [group]
+  const groups = bundle?.tools ?? [group as SupportGroup]
   const grammarIds = new Set(languageState().grammars)
   const before = installed
   const next = { ...before }
@@ -408,10 +408,11 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
     try {
       const record = grammarIds.size ? { ...next, $syntax: [...grammarIds] } : next
       await writeFile(temporary, JSON.stringify(record), { flag: 'wx' })
-      await rename(temporary, preferences())
+      await publishPackageFile(temporary, preferences())
     } catch (error) {
       console.error('保存语言工具安装记录失败', error)
       await rm(temporary, { force: true })
+      if (error instanceof Error && error.cause) throw error
       throw Error('无法保存安装记录。原有工具和设置已保留。')
     }
     installed = next

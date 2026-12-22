@@ -7,6 +7,10 @@ const cssRules = {
   emptyRules: { label: '空规则集', level: 3, warningsOnly: true },
 }
 export const languageRules = {
+  powershell: {
+    'path-argument': { label: '变量路径参数解析不确定', level: 0 },
+    'missing-token': { label: '缺少语法标记', level: 2 },
+  },
   yaml: {
     'yaml-syntax': { label: 'YAML 语法与重复键', level: 1 },
     'yaml-schema': { label: 'Schema 不匹配', level: 2 },

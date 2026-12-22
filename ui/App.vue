@@ -1,6 +1,6 @@
 <script setup>
 import { enabled, hasGrammar, languageInstalled, languageState, serviceEnabled, rustHints, rustChecks, useTomlSchema } from './languagePackages.js'
-import { isMarkup, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, languages, toolchains, bundleFor, modeCatalog, serviceFor, supportCatalog, policyGeneration } from '../desktop/languages.ts'
+import { isLocalLanguage, usesWorker, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, languages, toolchains, bundleFor, modeCatalog, serviceFor, supportCatalog, policyGeneration } from '../desktop/languages.ts'
 import {
   ref,
   computed,
@@ -133,6 +133,7 @@ const workbenchDialog = ref(null)
 const pickerMode = ref('commands')
 const cppRename = shallowRef(null)
 const indentTarget = shallowRef(null)
+const makeIndentation = { tabs: true, width: 4 }
 const indentOverrides = shallowRef(readIndentationOverrides())
 let cppEditRequest = 0
 const pos = computed(() => focusedGroup.value.position)
@@ -554,18 +555,18 @@ function openCompilationStatus(event) {
 }
 const compileStatus = computed(() => {
   const group = languageGroup(activeDocument.value?.language)
-  const pack = supportCatalog[servicePackage(group)]
+  const pack = isLocalLanguage(group) ? { name: 'Tree-sitter' } : supportCatalog[servicePackage(group)]
   if (pack && documentProvider(activeDocument.value)) {
     const error = activeSemantic.value?.error
     const label = group === 'web' ? 'TypeScript' : pack.name
     if (error) {
       const language = activeDocument.value.language
-      const paused = isMarkup(language) && error === limitMessage(language)
+      const paused = usesWorker(language) && error === limitMessage(language)
       return { group, label: label + (paused ? ' · 已暂停' : ' 不可用'), title: error, warning: true }
     }
     const schema = activeSemantic.value?.schema
     if (schema) return { group, label: schema.label, title: schema.detail, warning: schema.warning }
-    const ready = isMarkup(group) ? ' 就绪' : ' 已连接'
+    const ready = usesWorker(group) ? ' 就绪' : ' 已连接'
     if (group === 'vue' && serviceEnabled('vueTypes') && activeSemantic.value)
       return { group, label: 'Vue · TS 就绪', title: 'Vue Language Tools · 查看语言工具' }
     return { group, label: label + (activeSemantic.value ? ready : ' 启动中'), title: '查看语言工具' }
@@ -1661,7 +1662,7 @@ async function requestLanguageFeature(method, tab, position, options, headerComp
   const { line, column } = position
   const path = tab.path
   const document = tab.state?.doc
-  if (isMarkup(tab.language) && (document ?? tab.text).length > analysisLimit(tab.language)) {
+  if (usesWorker(tab.language) && (document ?? tab.text).length > analysisLimit(tab.language)) {
     if (method === 'formatDocument') throw Error(limitMessage(tab.language))
     return null
   }
@@ -1672,14 +1673,14 @@ async function requestLanguageFeature(method, tab, position, options, headerComp
   const sourceTabs = vue ? tabs.filter(candidate => candidate === tab || (
     candidate.dirty && candidate.path && !candidate.missing && ['vue', 'web'].includes(languageGroup(candidate.language))
     && project && owningRoot(candidate.path, roots.value) === project
-  )) : isMarkup(tab.language) ? [tab] : tabs.filter((candidate) =>
+  )) : usesWorker(tab.language) ? [tab] : tabs.filter((candidate) =>
     documentProvider(candidate) === provider && (project ? owningRoot(candidate.path, roots.value) === project : candidate === tab),
   )
   const openDocuments = sourceTabs.map((source) => ({
     source, path: source.path, dirty: source.dirty, doc: source.state?.doc ?? source.text,
   }))
   const documents = Object.fromEntries(
-    openDocuments.filter(({ dirty }) => dirty || isMarkup(tab.language)).map(({ path, doc }) => [path, doc.toString()]),
+    openDocuments.filter(({ dirty }) => dirty || usesWorker(tab.language)).map(({ path, doc }) => [path, doc.toString()]),
   )
   const compilation = compilationOptions(path)
   const result = await api[method === 'formatDocument' ? 'formatLanguageDocument' : method](
@@ -1906,7 +1907,7 @@ async function quickFixCpp() {
 
 function indentationFor(tab) {
   const override = tab.path ? indentOverrides.value.get(pathKey(tab.path)) : tab.indentationOverride
-  return override ?? tab.detectedIndentation ?? null
+  return override ?? (tab.language === 'make' ? makeIndentation : tab.detectedIndentation) ?? null
 }
 
 function setIndentation(tab, setting) {
