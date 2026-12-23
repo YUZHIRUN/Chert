@@ -70,8 +70,13 @@ async function checkRoles() {
         return mismatches
       }
       const args = { sourceText, expected }
-      await page.locator('.cm-content .cm-line span').first().waitFor()
-      const actual = await page.evaluate(readColors, args)
+      // Bracket decorations can mount before the syntax module finishes loading.
+      const deadline = Date.now() + 6000
+      let actual = await page.evaluate(readColors, args)
+      while (actual.length && Date.now() < deadline) {
+        await page.waitForTimeout(60)
+        actual = await page.evaluate(readColors, args)
+      }
       assert.deepEqual(actual, [], theme + ' ' + name + ' ' + JSON.stringify(actual))
     }
     console.log(theme + ' 语法颜色实际渲染通过', Object.keys(syntaxSamples).join(' '))

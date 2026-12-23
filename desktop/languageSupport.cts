@@ -151,9 +151,14 @@ export function supportState() {
 
 export async function loadSupport() {
   try {
-    const saved = JSON.parse(await readFile(preferences(), 'utf8'))
-    const folders = new Set((await readdir(directory(), { withFileTypes: true }))
-      .filter(entry => entry.isDirectory()).map(entry => entry.name))
+    const entries = await readdir(directory(), { withFileTypes: true })
+    const saved = JSON.parse(await readFile(preferences(), 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '{}'
+      throw error
+    }))
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved) ||
+        (saved.$syntax !== undefined && !Array.isArray(saved.$syntax))) throw Error('安装记录格式无效。')
+    const folders = new Set(entries.filter(entry => entry.isDirectory()).map(entry => entry.name))
     await restoreGrammars(saved?.$syntax)
     const invalid: string[] = []
     for (const group of Object.keys(supportCatalog) as SupportGroup[]) {
@@ -168,6 +173,20 @@ export async function loadSupport() {
       installed[group] = { source, folder, version, enabled, generation: ++generation }
     }
     if (invalid.length) return '已跳过无效的语言工具记录，请在设置中重新关联 ' + invalid.join('、') + '。'
+    // The committed manifest is authoritative on either side of an interrupted rename.
+    for (const entry of entries) {
+      const match = entry.isFile() && /^pending-([a-f0-9-]{36})\.json$/.exec(entry.name)
+      if (!match) continue
+      try {
+        const record = JSON.parse((await readPackage(join(directory(), entry.name), 4096)).toString('utf8'))
+        if (!Array.isArray(record?.folders) || !record.folders.every((folder: unknown) =>
+          typeof folder === 'string' && managedName.test(folder)) ||
+          (record.grammar !== undefined && !bundleFor(record.grammar))) throw Error('无效的待清理记录。')
+        await finishChange(match[1], record, true)
+      } catch (error) {
+        console.warn('暂时无法清理上次语言包操作的文件', error)
+      }
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       installed = {}
@@ -239,7 +258,7 @@ function prettierMembers(tar: Buffer) {
   return members
 }
 
-async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean, sourceDirectory?: string) {
+async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean, operation: string, sourceDirectory?: string) {
   const { tool, name, version } = supportCatalog[group]
   if (!supported(tool)) throw Error('当前平台暂无匹配的版本。')
   if (workerTool(tool) || tool === 'typescript-language-server' || tool === 'pyright' || tool === 'ruff') {
@@ -247,30 +266,19 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean, 
       const reused = await reusable(group)
       if (reused) return { ...reused }
     }
-    const binding: Binding = { source: offline ? 'offline' : 'online', folder: tool + '-' + randomUUID(), version, enabled: true, generation: 0 }
+    const binding: Binding = { source: offline ? 'offline' : 'online', folder: tool + '-' + operation, version, enabled: true, generation: 0 }
     const target = location(binding)
     await mkdir(target)
-    try {
-      const ready = workerTool(tool)
-        ? await installMarkup(win, target, offline, tool, sourceDirectory) :
-        await installService(win, tool, target, offline, sourceDirectory)
-      if (!ready) {
-        await discard(binding, installed)
-        return
-      }
-      await verify(tool, binding)
-      if (tool === 'web-markup' && offline) {
-        const shared = await reusable(group)
-        if (shared) {
-          await discard(binding, installed)
-          return { ...shared }
-        }
-      }
-      return binding
-    } catch (error) {
-      await discard(binding, installed)
-      throw error
+    const ready = workerTool(tool)
+      ? await installMarkup(win, target, offline, tool, sourceDirectory) :
+      await installService(win, tool, target, offline, sourceDirectory)
+    if (!ready) return
+    await verify(tool, binding)
+    if (tool === 'web-markup' && offline) {
+      const shared = await reusable(group)
+      if (shared) return { ...shared }
     }
+    return binding
   }
   const analyzer = tool === 'rust-analyzer'
   const maxArchive = (analyzer ? 24 : 8) * 1024 * 1024
@@ -303,50 +311,52 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean, 
         candidate.version === release.version && await verify(tool, candidate).then(() => true, () => false))
       return { ...candidate }
   }
-  const folder = tool + '-' + randomUUID()
+  const folder = tool + '-' + operation
   const target = join(directory(), folder)
   const binding: Binding = { source: offline ? 'offline' : 'online', folder, version: release.version, enabled: true, generation: 0 }
   await mkdir(target)
-  try {
-    if (analyzer) await extractAnalyzer(target, bytes)
-    else {
-      const payload = await unpack(bytes, { maxOutputLength: 24 * 1024 * 1024 })
-      if (tool === 'taplo') {
-        await writeFile(join(target, 'taplo.exe'), payload)
-        await writeFile(join(target, 'LICENSE'), taploLicense)
-      } else if (tool === 'tailwindcss') {
-        const folder = join(target, 'node_modules', tool)
-        await mkdir(join(folder, 'dist'), { recursive: true })
-        for (const [file, data] of npmMembers(payload)) {
-          if (/^(?:dist\/[\w-]+\.js|[\w-]+\.css|package\.json|LICENSE)$/.test(file))
-            await writeFile(join(folder, file), data, { flag: 'wx' })
-        }
-      } else {
-        await mkdir(join(target, 'plugins'))
-        for (const [file, data] of prettierMembers(payload)) await writeFile(join(target, file), data)
-      }
-    }
-    await verify(tool, binding)
+  if (analyzer) await extractAnalyzer(target, bytes)
+  else {
+    const payload = await unpack(bytes, { maxOutputLength: 24 * 1024 * 1024 })
     if (tool === 'taplo') {
-      const { stdout } = await promisify(execFile)(join(target, 'taplo.exe'), ['lsp', '--help'],
-        { cwd: target, windowsHide: true, timeout: 6000, maxBuffer: 65536 })
-      if (!stdout.includes('stdio')) throw Error('此 Taplo 构建不支持语言服务。')
-    } else if (analyzer) {
-      const { stdout } = await promisify(execFile)(join(target, 'rust-analyzer.exe'), ['--version'],
-        { cwd: target, windowsHide: true, timeout: 6000, maxBuffer: 65536 })
-      if (!stdout.startsWith('rust-analyzer ' + binding.version + ' ')) throw Error('无法确认 rust-analyzer 版本。')
-    } else if (tool !== 'tailwindcss') await runFormatter(target, group, group === 'json' ? '{}' : '# Test', 2, false)
-    return binding
-  } catch (error) {
-    await discard(binding, installed)
-    throw error
+      await writeFile(join(target, 'taplo.exe'), payload)
+      await writeFile(join(target, 'LICENSE'), taploLicense)
+    } else if (tool === 'tailwindcss') {
+      const folder = join(target, 'node_modules', tool)
+      await mkdir(join(folder, 'dist'), { recursive: true })
+      for (const [file, data] of npmMembers(payload)) {
+        if (/^(?:dist\/[\w-]+\.js|[\w-]+\.css|package\.json|LICENSE)$/.test(file))
+          await writeFile(join(folder, file), data, { flag: 'wx' })
+      }
+    } else {
+      await mkdir(join(target, 'plugins'))
+      for (const [file, data] of prettierMembers(payload)) await writeFile(join(target, file), data)
+    }
   }
+  await verify(tool, binding)
+  if (tool === 'taplo') {
+    const { stdout } = await promisify(execFile)(join(target, 'taplo.exe'), ['lsp', '--help'],
+      { cwd: target, windowsHide: true, timeout: 6000, maxBuffer: 65536 })
+    if (!stdout.includes('stdio')) throw Error('此 Taplo 构建不支持语言服务。')
+  } else if (analyzer) {
+    const { stdout } = await promisify(execFile)(join(target, 'rust-analyzer.exe'), ['--version'],
+      { cwd: target, windowsHide: true, timeout: 6000, maxBuffer: 65536 })
+    if (!stdout.startsWith('rust-analyzer ' + binding.version + ' ')) throw Error('无法确认 rust-analyzer 版本。')
+  } else if (tool !== 'tailwindcss') await runFormatter(target, group, group === 'json' ? '{}' : '# Test', 2, false)
+  return binding
 }
 
-async function discard(binding: Binding, keep: Installed) {
-  if (binding.source === 'local' || !managedName.test(binding.folder) ||
-      Object.values(keep).some(item => item.folder === binding.folder)) return
-  await rm(location(binding), { force: true, recursive: true, maxRetries: 4, retryDelay: 150 })
+type PendingChange = { folders: string[]; grammar?: string }
+const pendingFile = (operation: string) => join(directory(), 'pending-' + operation + '.json')
+
+async function finishChange(operation: string, record: PendingChange, interrupted = false) {
+  if (interrupted) await rm(preferences() + '.' + operation, { force: true })
+  if (record.grammar) await releaseGrammars(record.grammar, interrupted ? operation : undefined)
+  for (const folder of record.folders) {
+    if (!managedName.test(folder) || Object.values(installed).some(item => item.folder === folder)) continue
+    await rm(join(directory(), folder), { force: true, recursive: true, maxRetries: 2, retryDelay: 100 })
+  }
+  await rm(pendingFile(operation), { force: true })
 }
 
 function stopChanged(group: SupportGroup, previous?: Binding) {
@@ -375,28 +385,38 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
   const grammarIds = new Set(languageState().grammars)
   const before = installed
   const next = { ...before }
-  const temporary = preferences() + '.' + randomUUID()
+  const operation = randomUUID()
+  const temporary = preferences() + '.' + operation
+  let pending: PendingChange | undefined
   busy = true
   try {
     await mkdir(directory(), { recursive: true })
     let sourceDirectory: string | undefined
-    if (bundle) {
-      if (action === 'uninstall') grammarIds.delete(group)
-      else {
-        if (action === 'offline') {
-          const choice = await dialog.showOpenDialog(win, { title: '选择完整语言包目录', properties: ['openDirectory'] })
-          sourceDirectory = choice.filePaths[0]
-          if (choice.canceled || !sourceDirectory) return false
-        }
-        await prepareGrammar(group, sourceDirectory)
-        grammarIds.add(group)
-      }
+    if (bundle && action === 'uninstall') grammarIds.delete(group)
+    if (bundle && action === 'offline') {
+      const choice = await dialog.showOpenDialog(win, { title: '选择完整语言包目录', properties: ['openDirectory'] })
+      sourceDirectory = choice.filePaths[0]
+      if (choice.canceled || !sourceDirectory) return false
+    }
+    // Only remember directories owned by this operation. Never sweep unknown folders on startup.
+    const folders = new Set<string>()
+    for (const key of groups) {
+      const previous = before[key]
+      if (previous && previous.source !== 'local') folders.add(previous.folder)
+      if (action === 'install' || action === 'offline') folders.add(supportCatalog[key].tool + '-' + operation)
+    }
+    const record: PendingChange = { folders: [...folders], grammar: bundle ? group : undefined }
+    await writeFile(pendingFile(operation), JSON.stringify(record), { flag: 'wx' })
+    pending = record
+    if (bundle && action !== 'uninstall') {
+      await prepareGrammar(group, operation, sourceDirectory)
+      grammarIds.add(group)
     }
     for (const key of groups) {
       const previous = before[key]
       if (action === 'install' || action === 'offline') {
         if (bundle && previous && await verify(supportCatalog[key].tool, previous).then(() => true, () => false)) continue
-        const candidate = await stage(win, key, action === 'offline', sourceDirectory)
+        const candidate = await stage(win, key, action === 'offline', operation, sourceDirectory)
         if (!candidate) return false
         next[key] = { ...candidate, enabled: previous?.enabled ?? true, generation: ++generation }
       } else if (action === 'uninstall' && (previous || bundle)) delete next[key]
@@ -406,14 +426,13 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
       } else throw Error('无效的工具操作。')
     }
     try {
-      const record = grammarIds.size ? { ...next, $syntax: [...grammarIds] } : next
-      await writeFile(temporary, JSON.stringify(record), { flag: 'wx' })
+      const manifest = grammarIds.size ? { ...next, $syntax: [...grammarIds] } : next
+      await writeFile(temporary, JSON.stringify(manifest), { flag: 'wx' })
       await publishPackageFile(temporary, preferences())
     } catch (error) {
       console.error('保存语言工具安装记录失败', error)
-      await rm(temporary, { force: true })
-      if (error instanceof Error && error.cause) throw error
-      throw Error('无法保存安装记录。原有工具和设置已保留。')
+      const reason = error instanceof Error && error.cause ? error.message : '无法保存安装记录。'
+      throw Error(reason + '原有工具和设置已保留。', { cause: error })
     }
     installed = next
     activateGrammars([...grammarIds])
@@ -424,12 +443,13 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
     return true
   } finally {
     try {
-      // Only the manifest switch commits the install. Drop unused stages or superseded versions.
-      for (const key of groups) {
-        const unused = installed === next ? before[key] : next[key]
-        if (unused) await discard(unused, installed)
+      if (pending) {
+        if (installed !== next) await rm(temporary, { force: true })
+        await finishChange(operation, pending)
       }
-      if (bundle) await releaseGrammars([group])
+    } catch (error) {
+      // Locked files can outlive an uninstall. Preserve its outcome and retry on next launch.
+      console.warn('语言包文件将在下次启动时重试清理', error)
     } finally { busy = false }
   }
 }

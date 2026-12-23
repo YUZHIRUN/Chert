@@ -57,7 +57,7 @@ function grammarSource(name: string, bytes: Buffer) {
 
 export const localDirectory = () => join(directory(), 'tools-v1', 'node_modules')
 
-async function prepareLocal(name: string, offline?: string) {
+async function prepareLocal(name: string, operation: string, offline?: string) {
   const root = localDirectory()
   try {
     await verifyLocal(root, name)
@@ -76,13 +76,13 @@ async function prepareLocal(name: string, offline?: string) {
     if (!release.files.includes(entry)) continue
     const path = join(root, name, entry)
     await mkdir(dirname(path), { recursive: true })
-    await replace(path, data)
+    await replace(path, data, operation)
   }
   await verifyLocal(root, name)
 }
 
-export async function prepareGrammar(id: string, offline?: string) {
-  for (const name of localDependencies([id])) await prepareLocal(name, offline)
+export async function prepareGrammar(id: string, operation: string, offline?: string) {
+  for (const name of localDependencies([id])) await prepareLocal(name, operation, offline)
 
   await mkdir(directory(), { recursive: true })
   for (const name of dependencies([id])) {
@@ -97,7 +97,7 @@ export async function prepareGrammar(id: string, offline?: string) {
     const bytes = await (offline ? readPackage(join(offline, file)) : downloadBytes(url, limit))
       .catch(() => { throw Error((offline ? '无法读取 ' : '无法下载 ') + file) })
     grammarSource(name, bytes)
-    await replace(grammarPath(name), bytes)
+    await replace(grammarPath(name), bytes, operation)
   }
 }
 
@@ -125,27 +125,28 @@ export function activateGrammars(ids: string[]) {
   grammars = ids.filter(id => !!bundleFor(id))
 }
 
-export async function releaseGrammars(ids: string[]) {
+export async function releaseGrammars(id: string, interrupted?: string) {
   const shared = localDependencies(grammars)
-  const removed = localDependencies(ids)
+  const removed = localDependencies([id])
+  const root = localDirectory()
   for (const name of removed) {
-    if (!shared.has(name)) await rm(join(localDirectory(), name), { force: true, recursive: true })
-      .catch(error => console.warn('清理语言工具失败', error))
+    if (!shared.has(name)) await rm(join(root, name), { force: true, recursive: true })
+    else if (interrupted) {
+      for (const file of localReleases[name].files)
+        await rm(join(root, name, file) + '.' + interrupted + '.tmp', { force: true })
+    }
   }
   if (!shared.size && removed.size) {
-    const root = localDirectory()
     for (const dir of [join(root, '@lumis-sh'), join(root, '@wasm-fmt'), root, dirname(root)]) {
       await rmdir(dir).catch(error => {
-        if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) console.warn('清理工具目录失败', error)
+        if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error
       })
     }
   }
   const keep = dependencies(grammars)
-  for (const name of dependencies(ids)) {
-    if (keep.has(name)) continue
-    await unlink(grammarPath(name)).catch(error => {
-      if (error.code !== 'ENOENT') console.warn('清理语法模块失败', error)
-    })
+  for (const name of dependencies([id])) {
+    if (interrupted) await rm(grammarPath(name) + '.' + interrupted + '.tmp', { force: true })
+    if (!keep.has(name)) await rm(grammarPath(name), { force: true })
   }
 }
 
@@ -296,8 +297,8 @@ export async function publishPackageFile(temporary: string, path: string) {
   }
 }
 
-async function replace(path: string, bytes: string | Buffer) {
-  const temporary = path + '.' + randomUUID() + '.tmp'
+async function replace(path: string, bytes: string | Buffer, operation: string = randomUUID()) {
+  const temporary = path + '.' + operation + '.tmp'
   try {
     await writeFile(temporary, bytes, { flag: 'wx' })
     await publishPackageFile(temporary, path)
