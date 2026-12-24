@@ -2,13 +2,20 @@ import { shallowRef } from 'vue'
 
 export const severityNames = ['hidden', 'error', 'warning', 'hint']
 export const severityLabels = ['隐藏', '错误', '警告', '提示']
+const cppRules = {
+  '-Wunused-variable': { label: '未使用的变量', level: 2, display: 3 },
+  '-Wunused-parameter': { label: '未使用的参数', level: 2, display: 3 },
+  '-Wunused-function': { label: '未使用的函数', level: 2, display: 3 },
+}
 const cssRules = {
-  unknownProperties: { label: '未知属性', level: 2, warningsOnly: true },
-  emptyRules: { label: '空规则集', level: 3, warningsOnly: true },
+  unknownProperties: { label: '未知属性', level: 2 },
+  emptyRules: { label: '空规则集', level: 2, display: 3 },
 }
 export const languageRules = {
+  c: cppRules,
+  cpp: cppRules,
   powershell: {
-    'path-argument': { label: '变量路径参数解析不确定', level: 0 },
+    'path-argument': { label: '变量路径参数解析不确定', level: 2, display: 0 },
     'missing-token': { label: '缺少语法标记', level: 2 },
   },
   yaml: {
@@ -37,8 +44,8 @@ export const languageRules = {
   },
   css: cssRules,
   rust: {
-    unused_variables: { label: '未使用的变量', level: 3, warningsOnly: true },
-    unused_mut: { label: '不需要的 mut', level: 3, warningsOnly: true },
+    unused_variables: { label: '未使用的变量', level: 2, display: 3 },
+    unused_mut: { label: '不需要的 mut', level: 2, display: 3 },
   },
   python: {
     reportAssignmentType: { label: '赋值类型不匹配', level: 2 },
@@ -83,18 +90,19 @@ function validLevel(value) {
   return Number.isInteger(value) && value >= 0 && value <= 3 ? value : undefined
 }
 
-// Rule codes come from the server. Localized messages and file paths are never used as rule IDs.
-export function ruleDefault(language, severity, code) {
+export function inheritedLevel(language, severity, code, rules = overridesFor(language)) {
+  if (severity == null) return undefined
+  const base = Math.min(3, severity)
+  const category = validLevel(rules?.[severityNames[base]])
+  if (category != null) return category
   const rule = languageRules[language]?.[code]
-  // A crate may promote an unused lint to a hard error with #[deny].
-  return rule?.warningsOnly && severity !== 2 ? undefined : rule?.level
+  // The same code can be a warning or a build error under -Werror or #[deny].
+  return rule?.display != null && severity === rule.level ? rule.display : base
 }
 
-export function displayLevel(language, severity, code) {
-  const rules = overridesFor(language)
-  const base = Math.min(3, severity)
-  return (code != null ? validLevel(rules?.['code:' + code]) ?? ruleDefault(language, severity, code) : undefined)
-    ?? validLevel(rules?.[severityNames[base]]) ?? base
+export function displayLevel(language, severity, code, rules = overridesFor(language)) {
+  const override = code == null ? undefined : validLevel(rules?.['code:' + code])
+  return override ?? inheritedLevel(language, severity, code, rules)
 }
 
 const cache = new WeakMap()
@@ -104,7 +112,7 @@ export function visiblePacket(packet, visibility) {
   if (previous?.rules === rules && previous?.visibility === visibility) return previous.result
   const items = []
   for (const item of packet.items) {
-    const severity = displayLevel(packet.language, item.severity, item.code)
+    const severity = displayLevel(packet.language, item.severity, item.code, rules ?? null)
     if (visibility[severity]) {
       items.push(severity === item.severity ? item : { ...item, severity })
     }

@@ -149,7 +149,11 @@ export async function nodeOptions(tool: keyof typeof nodeReleases, folder: strin
           analysis: {
             diagnosticMode: 'openFilesOnly',
             typeCheckingMode: 'basic',
-            diagnosticSeverityOverrides: { reportUnusedImport: 'information', reportUnusedVariable: 'information' },
+            // Pyright applies project and file rules over these editor defaults.
+            diagnosticSeverityOverrides: {
+              reportAssignmentType: 'warning', reportArgumentType: 'warning',
+              reportUnusedImport: 'information', reportUnusedVariable: 'information',
+            },
           },
         },
       },

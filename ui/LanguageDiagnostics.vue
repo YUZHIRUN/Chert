@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { ChevronDown, ChevronRight, RotateCcw, SlidersHorizontal } from '@lucide/vue'
 import { languageGroup, languages, serviceFor } from '../desktop/languages.ts'
-import { displayLevel, languageRules, ruleDefault, overridesFor, setDiagnosticLevel, severityLabels, severityNames } from './diagnosticLevels.js'
+import { displayLevel, languageRules, inheritedLevel, overridesFor, setDiagnosticLevel, severityLabels, severityNames } from './diagnosticLevels.js'
 
 const props = defineProps({ group: String, activeLanguage: String, diagnostics: Map })
 const members = Object.keys(languages).filter(id => languageGroup(id) === props.group)
@@ -27,19 +27,23 @@ const descriptions = {
   },
   clangd: {
     pp_file_not_found: '找不到头文件', undeclared_var_use: '未声明的标识符',
-    '-Wunused-variable': '未使用的变量', '-Wunused-function': '未使用的函数',
   },
 }
 
 const rules = computed(() => {
   const known = languageRules[language.value] ?? {}
   const labels = descriptions[serviceFor(language.value)]
-  const rows = new Map(Object.entries(known).map(([code, rule]) => [code, { ...rule, code, level: rule.warningsOnly ? 2 : rule.level }]))
+  const rows = new Map(Object.entries(known).map(([code, rule]) => [code, { code, label: rule.label }]))
   for (const packet of props.diagnostics.values()) {
     if (packet.language !== language.value) continue
     for (const { code, severity, message } of packet.items) {
-      if (known[code]?.warningsOnly && severity === 1) rows.get(code).level = 1
-      if (code && !rows.has(code)) rows.set(code, { code, level: severity, message })
+      if (!code) continue
+      const row = rows.get(code) ?? { code, message }
+      if (row.level != null && row.level !== severity &&
+          inheritedLevel(language.value, row.level, code) !== inheritedLevel(language.value, severity, code))
+        row.mixed = true
+      row.level = severity
+      rows.set(code, row)
     }
   }
   // Keep the rule editable after the corresponding file is closed or fixed.
@@ -49,7 +53,7 @@ const rules = computed(() => {
     if (!rows.has(code)) rows.set(code, { code })
   }
   return [...rows.values()].map(row => ({
-    ...row, key: 'code:' + row.code,
+    ...row, key: 'code:' + row.code, level: row.level ?? known[row.code]?.level,
     label: row.label ?? (Object.hasOwn(labels ?? {}, row.code) ? labels[row.code] : row.code),
   }))
 })
@@ -60,8 +64,8 @@ const sections = computed(() => [
 ].filter(section => section.rows.length))
 
 function select(row, level) {
-  const fallback = row.code ? ruleDefault(language.value, row.level, row.code) : row.level
-  setDiagnosticLevel(language.value, row.key, level === fallback ? undefined : level)
+  const fallback = row.code ? inheritedLevel(language.value, row.level, row.code) : row.level
+  setDiagnosticLevel(language.value, row.key, !row.mixed && level === fallback ? undefined : level)
 }
 </script>
 
@@ -90,12 +94,13 @@ function select(row, level) {
         <div v-for="row in section.rows" :key="row.key" class="level-row" :data-rule="row.key">
           <div class="level-label">
             <span :title="[row.code, row.message].filter(Boolean).join('\n')">{{ row.label }}</span>
+            <small v-if="row.mixed && overrides?.[row.key] == null">按文件显示</small>
             <button v-if="overrides?.[row.key] != null" type="button" :aria-label="'重置' + row.label"
               title="重置这条规则" @click="setDiagnosticLevel(language, row.key)"><RotateCcw :size="12" /></button>
           </div>
           <div role="group" :aria-label="row.label" class="level-choices">
             <button v-for="value in [1, 2, 3, 0]" :key="value" type="button"
-              :aria-pressed="displayLevel(language, row.level, row.code) === value"
+              :aria-pressed="(!row.mixed || overrides?.[row.key] != null) && displayLevel(language, row.level, row.code) === value"
               :data-level="severityNames[value]" @click="select(row, value)">{{ severityLabels[value] }}</button>
           </div>
         </div>
@@ -125,6 +130,7 @@ p { color: var(--muted); font-size: 12px; line-height: 1.65; margin: 0; }
 .level-section h4 { font-size: 12px; color: var(--muted); margin: 0; padding-bottom: 4px; }
 .level-row { justify-content: space-between; flex-wrap: wrap; padding: 5px 0; border-top: 1px solid var(--fine); }
 .level-label { min-width: 0; font-size: 13px; overflow-wrap: anywhere; gap: 4px; }
+.level-label small { color: var(--muted); white-space: nowrap; }
 .level-label button { display: grid; padding: 4px; color: var(--muted); border-radius: 4px; }
 .level-choices { padding: 2px; gap: 1px; border: 1px solid var(--fine); border-radius: 7px; }
 .level-row .level-choices { margin-left: auto; min-width: 0; }

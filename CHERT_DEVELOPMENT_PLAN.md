@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成首轮 Windows 真实工程性能对照，待继续语言包安装可靠性与兼容性验收。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows 首轮性能对照、语言包故障恢复与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用，后续继续版本兼容性验收。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -371,7 +371,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 在「工作台设置 → 语言工具」查看服务和运行时。自动检测不到合适的 Node.js 时使用 Chert 内置运行时。Python 3 可自动查找或手动选择虚拟环境的解释器，设置适用于本机所有工程。状态栏显示连接情况，点击可进入设置。
 - 安装 Python 语言包后，按需加载 CodeMirror 的 Lezer Python 增量解析器与本地补全。函数、调用、参数、类、类型标注、装饰器和格式字符串按语法树着色，独立于 Pyright。JS / TS、Rust 和可选语言复用同一套主题标记。语法着色不推断跨文件符号的实际类型。
 - Windows 下 Python 优先沿 PATH 查找，再尝试 Python 启动器、注册表与用户安装目录。跳过商店快捷入口和无效程序。手选解释器失效时保留选择并提示，由用户点「自动检测」恢复。语言工具页显示命中的版本、路径和来源。
-- 在「工作台设置 → 语言工具 → 对应语言 → 诊断级别」调整错误、警告、提示或隐藏。每种已接入诊断的语言独立保存，C 与 C++、JavaScript 与 TypeScript 也各自独立。语言服务返回的规则编号可单独设置，单项规则优先，剩余问题按服务级别显示，最后套用编辑器全局显示开关。设置即时生效，保存在本机，不写入工程。
+- 在「工作台设置 → 语言工具 → 对应语言 → 诊断级别」调整错误、警告、提示或隐藏。每种已接入诊断的语言独立保存，C 与 C++、JavaScript 与 TypeScript 也各自独立。可以按规则编号或服务原始级别调整显示，单条规则的设置优先。未设置的诊断沿用语言默认策略，最后套用编辑器全局显示开关。设置即时生效，保存在本机，不写入工程。
 - Python 默认将赋值和参数类型不匹配显示为警告，缺少导入、名称未定义和语法错误显示为错误，未使用的导入和变量显示为提示。工程配置会影响 Pyright 实际上报的规则。Chert 保留服务原始诊断和快速修复所需信息，修改显示级别不重启服务。
 - 两组语言都支持 `Ctrl+Alt+L`。保存时格式化默认关闭，JS / TS 共用一个开关，Python 单独设置。Ruff 目前登记 Windows x64 版本，按编辑器缩进设置独立运行，不读取工程格式化配置。
 
@@ -467,9 +467,9 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 #### 逐语言优化默认诊断策略（LG-05）
 
-- R12.4 已验证共用分级机制和 Python 的首版默认策略。C、C++、JavaScript、TypeScript、TOML 当前沿用服务原始级别，后续逐一复核。语言矩阵中的其他语言在接入诊断时同步调优。仅支持着色或格式化的语言标记为暂不适用。
+- R12.6 已核对 23 种语言的代表性诊断。按规则的用户设置优先，其次为按服务原始级别的用户设置，再应用语言默认策略。同一条规则在不同文件中默认级别不同时，设置页显示“按文件显示”。仅支持着色或格式化的语言暂不适用。
 - 每种语言先在真实工程和可重复的小样例中核对语言服务返回的规则编号、原始级别及实际影响。优先保留语法错误和明确阻止构建的问题为错误，按语言区分类型风险、运行风险与未使用项。证据不足时保留服务原级别。工程关闭的规则不额外启用，更新默认值时保留用户单独配置。
-- C 和 C++ 分别核对缺少头文件、未声明符号及编译配置差异。JavaScript 和 TypeScript 分别核对工程检查选项、类型错误与未使用项。Python 继续对照解释器和 Pyright 工程配置。TOML 的重复键和语法错误保留 Taplo 原始级别。YAML 的语法错误与重复键标红，Schema 不匹配标黄。
+- C 和 C++ 的未使用变量、参数、函数仅在服务返回警告时降为提示。缺少头文件、未声明符号和编译配置提升的错误沿用原级别。JavaScript 和 TypeScript 保留工程和文件检查选项。Python 默认把赋值与参数类型不匹配设为警告，未使用导入和变量设为提示，Pyright 的工程与文件规则优先于这些默认值。TOML 的重复键和语法错误保留 Taplo 原始级别。YAML 的语法错误与重复键标红，Schema 不匹配标黄。
 - Rust 已验证类型不匹配 `E0308` 保持错误，同位置同编号的 rust-analyzer 和 rustc 主错误合并为一条。`unused_mut` 和 `unused_variables` 的普通警告只涉及清理建议，默认显示为提示。`deny` 升为错误时保留错误级别，用户设置优先。同位置的修复建议收在快速修复菜单。
 - HTML 用解析树核对标签配对，忽略合法省略的结束标签。缺失必要的结束标签和重复属性显示错误，重复 ID 显示警告。CSS 缺少属性值保留错误，未知属性保留警告，空规则集的普通警告降为提示，便于逐步编写样式。内嵌 CSS 归入 HTML 文档的诊断设置。
 - Vue 组件结构、模板和脚本的语法错误按区块定位，不叠加 HTMLHint 检查。内嵌 CSS 沿用 CSS 默认级别，单独归入 Vue 设置。
@@ -492,9 +492,30 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 
 #### 多语言性能与兼容性回归
 
-- 回归 LG-05 时，逐语言验证首次使用的默认显示、单项覆盖、重置、重启保留及共享服务下的语言隔离。确认正文、文件树、右侧标记、问题列表和状态栏同步更新，修复后对应诊断清除。
-
 - 对照纯编辑、单服务和多服务场景，测量整组进程内存、启动、首个补全、索引、关闭及空闲回收。覆盖多根工程、多窗口、版本冲突、异常恢复和离线使用。记录环境与未通过项，衔接 R14 跨平台验收。
+
+##### Windows 诊断分级回归（LG-05）
+
+| 语言 | 代表规则 | 服务返回 → 默认显示 | 依据 |
+| --- | --- | --- | --- |
+| C、C++ | `-Wunused-variable` 等三项 | 警告 → 提示，错误 → 错误 | 清理建议降低干扰，`-Werror` 仍标红 |
+| JavaScript、TypeScript | `6133` | 提示 → 提示，错误 → 错误 | 跟随 `noUnusedLocals`，JS 保留 `checkJs` 和文件指令的检查范围 |
+| Python | `reportAssignmentType`、`reportUnusedImport` | 默认警告 → 警告、信息 → 提示，工程指定提示或错误时沿用 | 默认值交给 Pyright，避免覆盖工程指定的级别 |
+| Rust | `E0308`、`unused_mut` | 错误 → 错误，普通警告 → 提示 | 区分类型错误和冗余修饰，保留 `deny` |
+| HTML、CSS、Vue | `id-unique`、`emptyRules` | 重复 ID 警告 → 警告，空样式警告 → 提示 | 保留结构风险，减轻编写中的样式提示 |
+| XML、JSON、YAML | 语法、重复键、本地 Schema | 语法错误 → 错误，Schema 警告 → 警告 | 跟随各自解析器，JSON 重复键标黄，YAML 重复键标红 |
+| TOML | 语法、重复键 | 主错误 → 错误，关联位置 → 提示 | Taplo 可能不发规则编号，按服务级别处理 |
+| Java、C#、Swift、PHP、Ruby、Makefile、Dockerfile、Shell | 语法不完整 | 错误 → 错误 | 保留解析器判定的语法错误 |
+| SQL、PowerShell | 缺少语法标记 | 警告 → 警告 | 通用语法不能覆盖所有方言。PowerShell 不确定的变量路径警告单独默认隐藏 |
+
+- 用开发版运行 `node checks/diagnostic-levels.mjs`，离线包目录沿用 `CHERT_TEST_PACKS` 和 `CHERT_LOCAL_PACKS`。在隔离配置中逐项核对 23 种语言的原始诊断、默认显示、隐藏、重启保留、重置及修复后清除。检查正文、文件树、右侧标记、问题列表和状态栏。另测同一工程两个 C 文件采用不同的编译选项、按规则与按级别覆盖、Python 工程显式配置及未开启类型检查的 JS。
+- 真实文件采用副本。S32K324 的 `Calis.c` 使用 IAR Debug 数据库中对应的编译参数，clangd 第 17、18 行的 `unused-includes` 仍为警告。UDS Tool 的 `StatuMacro.py` 第 555 行赋值类型不匹配为警告。给 MicaStudio 的 `backgroundRefresh.ts` 和 Chert 的 `editorTextEdits.js` 临时加入未使用变量并开启检查，`6133` 均为错误。在 Chert 的 `Cargo.toml` 副本里重复声明 `[package]`，Taplo 保留主错误与关联位置。
+- 两个窗口分别打开不同 JS 文件，将一处的 `2304` 改为警告，另一窗口立即同步。TypeScript 同编号诊断仍为错误。在另一窗口重置后，两处 JS 诊断恢复为错误。
+- `node checks/data-languages.mjs --project=E:/Project/e_AutosarStudio` 验证 S32K324 的 `Com.arxml`、`Ecu_Extract.arxml` 的 8 条 XSD 警告和跳转，以及缺少指定 Schema 时的语法分析。核对源文件未改动。
+
+##### Windows 双窗口服务复用
+
+- 运行 `node checks/language-performance.mjs diag-win-r126 <MicaStudio> <1_UDS_TOOL> 1 windows`。两个窗口打开同一份 `AutosarImportDialog.vue`，关闭其中一个标签后，另一个窗口仍由原服务提供跨文件补全。关闭最后一个标签，7.5 秒后检查服务已释放。重新打开文件，由新进程提供补全，源文件内容不变。
 
 ##### R12.6 第一轮 Windows 性能对照
 
