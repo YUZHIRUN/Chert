@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { execFile } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
-import { publishPackageFile, activateGrammars, languageState, prepareGrammar, releaseGrammars, restoreGrammars, downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
+import { packageManifest, activateGrammars, languageState, prepareGrammar, releaseGrammars, restoreGrammars, downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
 import { extractAnalyzer, formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
 import { localAnalyzer, selectedRustTool, manualSdk, typescriptPath } from './languageTools.cjs'
 import { bundleFor, servicePackage, supportCatalog, type SupportGroup } from './languages.js'
@@ -71,6 +71,8 @@ const unpack = promisify(gunzip)
 const directory = () => join(app.getPath('userData'), 'language-support')
 const preferences = () => join(directory(), 'services.json')
 type Installed = Partial<Record<SupportGroup, Binding>>
+const services = packageManifest<Installed & { $syntax?: string[] }>(preferences, saved =>
+  saved.$syntax === undefined || Array.isArray(saved.$syntax) && saved.$syntax.every(id => typeof id === 'string'))
 let installed: Installed = {}
 let busy = false
 let generation = 0
@@ -151,13 +153,8 @@ export function supportState() {
 
 export async function loadSupport() {
   try {
+    const saved = await services.load()
     const entries = await readdir(directory(), { withFileTypes: true })
-    const saved = JSON.parse(await readFile(preferences(), 'utf8').catch(error => {
-      if (error.code === 'ENOENT') return '{}'
-      throw error
-    }))
-    if (!saved || typeof saved !== 'object' || Array.isArray(saved) ||
-        (saved.$syntax !== undefined && !Array.isArray(saved.$syntax))) throw Error('安装记录格式无效。')
     const folders = new Set(entries.filter(entry => entry.isDirectory()).map(entry => entry.name))
     await restoreGrammars(saved?.$syntax)
     const invalid: string[] = []
@@ -350,10 +347,15 @@ type PendingChange = { folders: string[]; grammar?: string }
 const pendingFile = (operation: string) => join(directory(), 'pending-' + operation + '.json')
 
 async function finishChange(operation: string, record: PendingChange, interrupted = false) {
-  if (interrupted) await rm(preferences() + '.' + operation, { force: true })
-  if (record.grammar) await releaseGrammars(record.grammar, interrupted ? operation : undefined)
+  const saved = services.copy()
+  if (interrupted) {
+    const temporary = preferences() + '.' + operation
+    await rm(temporary, { force: true })
+    await rm(temporary + '.tmp', { force: true })
+  }
+  if (record.grammar) await releaseGrammars(record.grammar, saved.$syntax ?? [], interrupted ? operation : undefined)
   for (const folder of record.folders) {
-    if (!managedName.test(folder) || Object.values(installed).some(item => item.folder === folder)) continue
+    if (!managedName.test(folder) || Object.values(saved).some(item => !Array.isArray(item) && item?.folder === folder)) continue
     await rm(join(directory(), folder), { force: true, recursive: true, maxRetries: 2, retryDelay: 100 })
   }
   await rm(pendingFile(operation), { force: true })
@@ -386,7 +388,7 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
   const before = installed
   const next = { ...before }
   const operation = randomUUID()
-  const temporary = preferences() + '.' + operation
+  const saved = services.copy()
   let pending: PendingChange | undefined
   busy = true
   try {
@@ -418,20 +420,29 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
         if (bundle && previous && await verify(supportCatalog[key].tool, previous).then(() => true, () => false)) continue
         const candidate = await stage(win, key, action === 'offline', operation, sourceDirectory)
         if (!candidate) return false
-        next[key] = { ...candidate, enabled: previous?.enabled ?? true, generation: ++generation }
+        next[key] = { ...candidate, enabled: previous?.enabled ?? (saved[key]?.enabled !== false), generation: ++generation }
       } else if (action === 'uninstall' && (previous || bundle)) delete next[key]
       else if ((action === 'enable' || action === 'disable') && previous) {
         if (action === 'enable') await verify(supportCatalog[key].tool, previous)
         next[key] = { ...previous, enabled: action === 'enable', generation: ++generation }
       } else throw Error('无效的工具操作。')
     }
+    for (const key of groups) {
+      if (!next[key]) delete saved[key]
+      else if (next[key] !== before[key]) saved[key] = { ...saved[key], ...next[key] }
+    }
+    if (bundle) {
+      const retained = new Set(saved.$syntax)
+      if (action === 'uninstall') retained.delete(group)
+      else retained.add(group)
+      if (retained.size) saved.$syntax = [...retained]
+      else delete saved.$syntax
+    }
     try {
-      const manifest = grammarIds.size ? { ...next, $syntax: [...grammarIds] } : next
-      await writeFile(temporary, JSON.stringify(manifest), { flag: 'wx' })
-      await publishPackageFile(temporary, preferences())
+      await services.save(saved, operation)
     } catch (error) {
       console.error('保存语言工具安装记录失败', error)
-      const reason = error instanceof Error && error.cause ? error.message : '无法保存安装记录。'
+      const reason = error instanceof Error && !('code' in error) ? error.message : '无法保存安装记录。'
       throw Error(reason + '原有工具和设置已保留。', { cause: error })
     }
     installed = next
@@ -444,7 +455,8 @@ export async function changeSupport(win: BrowserWindow, group: string, action: s
   } finally {
     try {
       if (pending) {
-        if (installed !== next) await rm(temporary, { force: true })
+        // A different writer may now own a previously unused syntax dependency.
+        if (installed !== next) await services.check()
         await finishChange(operation, pending)
       }
     } catch (error) {
@@ -509,8 +521,12 @@ export async function supportServer(group: string) {
     const root = local ? dirname(dirname(local)) : join(folder, 'sdk')
     files.push(...programs.typescript.map(path => join(root, path)))
   }
-  const stamp = (await Promise.all(files.map(async path => {
-    const info = await lstat(path).catch(() => { throw Error('找不到 ' + name + '，请在语言工具中重新安装。') })
+  const stamp = (await Promise.all(files.map(async (path, index) => {
+    const info = await lstat(path).catch(() => {
+      if (index >= paths.length && local)
+        throw Error('本机 TypeScript 文件不完整，请重新选择 tsserver.js 或切换至自动检测。')
+      throw Error('找不到 ' + name + '，请在语言工具中重新安装。')
+    })
     return [info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':')
   }))).join('/')
   let cached = verified.get(item)

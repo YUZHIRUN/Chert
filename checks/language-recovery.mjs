@@ -9,12 +9,14 @@ import { promisify } from 'node:util'
 import { sourceDirectory } from './bundle-fixtures.mjs'
 
 const require = createRequire(import.meta.url)
-const phase = process.argv[2]
+const catalog = process.argv[2] === '--catalog'
+const phase = catalog ? undefined : process.argv[2]
 const profile = phase ? process.argv[3] : await mkdtemp(join(tmpdir(), 'chert-recovery-'))
 assert.ok(profile && resolve(profile) === join(tmpdir(), basename(profile)) && basename(profile).startsWith('chert-recovery-'))
 const support = join(profile, 'language-support')
 const packs = join(profile, 'language-packs')
 const manifest = join(support, 'services.json')
+const syntaxManifest = join(packs, 'installed.json')
 const entries = async () => (await readdir(support)).sort()
 const settings = async () => JSON.parse(await readFile(manifest, 'utf8'))
 const prettier = version => join(sourceDirectory, 'prettier-' + version + '.tgz')
@@ -33,8 +35,9 @@ require.cache[electron] = {
     net: { fetch: url => { calls++; return download(url) } },
   },
 }
-const { loadPackages, languageState } = require('../dist-shell/languagePacks.cjs')
-const { changeSupport, formatWithTool, loadSupport, supportState } = require('../dist-shell/languageSupport.cjs')
+const { loadPackages, changePackage, languageState, localDirectory } = require('../dist-shell/languagePacks.cjs')
+const { changeSupport, formatWithTool, inspectSupport, loadSupport, supportState } = require('../dist-shell/languageSupport.cjs')
+const { chooseTool, loadLanguageTools } = require('../dist-shell/languageTools.cjs')
 async function start() {
   assert.equal(await loadPackages(), undefined)
   assert.equal(await loadSupport(), undefined)
@@ -54,13 +57,164 @@ async function runPhase(name) {
   await promisify(execFile)(process.execPath, [process.argv[1], name, profile], { windowsHide: true, timeout: 60000 })
 }
 
-if (phase === 'incompatible') {
+async function checkTypeScript() {
+  const { supportServer, invalidateSupport } = require('../dist-shell/languageSupport.cjs')
+  const sdk = async () => (await supportServer('web')).options.initializationOptions.tsserver.path
+  await loadLanguageTools()
+  const managed = await sdk()
+  assert.equal(managed, join(support, supportState().web.folder, 'sdk/lib/tsserver.js'))
+  choice = resolve('node_modules/typescript/lib/tsserver.js')
+  await chooseTool(null, 'web', 'typescript', false)
+  invalidateSupport('web')
+  assert.equal(await sdk(), choice)
+  const incomplete = join(profile, 'incomplete')
+  await fs.mkdir(join(incomplete, 'lib'), { recursive: true })
+  await writeFile(join(incomplete, 'package.json'), JSON.stringify({ name: 'typescript', version: '5.9.3' }))
+  choice = join(incomplete, 'lib/tsserver.js')
+  await writeFile(choice, '')
+  await chooseTool(null, 'web', 'typescript', false)
+  invalidateSupport('web')
+  await assert.rejects(sdk(), /本机 TypeScript 文件不完整/)
+  await chooseTool(null, 'web', 'typescript', true)
+  invalidateSupport('web')
+  assert.equal(await sdk(), managed)
+}
+
+async function checkCatalog() {
+  const { languageBundles, supportCatalog, isLocalLanguage } = require('../dist-shell/languages.js')
+  const { localDependencies, verifyLocal } = require('../dist-shell/localAssets.cjs')
+  const bundles = Object.keys(languageBundles)
+  const localSource = resolve(process.env.CHERT_LOCAL_PACKS ?? 'artifacts/r125d/offline')
+  for (const id of bundles) {
+    choice = isLocalLanguage(id) ? localSource : sourceDirectory
+    assert.equal(await change(id, 'offline', true), true, id)
+  }
+  const tools = Object.keys(supportCatalog)
+  const bundled = new Set(Object.values(languageBundles).flatMap(bundle => bundle.tools))
+  assert.deepEqual(Object.keys(supportState()).sort(), [...bundled].sort())
+  const additional = tools.filter(id => !bundled.has(id))
+  const files = {
+    tailwind: resolve(process.env.CHERT_TAILWIND_PACK ?? 'artifacts/r125tailwind/sources/tailwindcss-' + supportCatalog.tailwind.version + '.tgz'),
+    json: prettier(supportCatalog.json.version),
+    markdown: prettier(supportCatalog.markdown.version),
+  }
+  for (const id of additional) {
+    choice = files[id] ?? sourceDirectory
+    assert.equal(await change(id, 'offline'), true, id)
+  }
+  const saved = await settings()
+  assert.deepEqual(saved.$syntax.toSorted(), bundles.toSorted())
+  assert.deepEqual(Object.keys(supportState()).sort(), tools.toSorted())
+  for (const id of tools) {
+    assert.equal(saved[id].version, supportCatalog[id].version, id)
+    const state = await inspectSupport(id)
+    assert.equal(state.error, undefined, id + ' ' + state.error)
+    assert.equal(state.available, true, id)
+  }
+  await checkTypeScript()
+  const dependencies = localDependencies(bundles)
+  for (const dependency of dependencies) await verifyLocal(localDirectory(), dependency)
+  assert.equal(saved.html.folder, saved.vue.folder)
+  assert.equal(saved.html.folder, saved.css.folder)
+  assert.equal(saved.json.folder, saved.markdown.folder)
+  const folders = new Set(tools.map(id => saved[id].folder))
+  assert.equal(folders.size, new Set(tools.map(id => supportCatalog[id].tool)).size)
+  for (const id of bundles.toReversed()) await change(id, 'uninstall', true)
+  for (const id of additional) await change(id, 'uninstall')
+  assert.equal(calls, 0)
+  assert.deepEqual(await settings(), {})
+  assert.deepEqual(await entries(), ['services.json'])
+  assert.deepEqual(await readdir(packs), [])
+  console.log('离线安装、版本与卸载通过', { bundles: bundles.length, tools: tools.length, folders: folders.size, dependencies: dependencies.size })
+}
+
+async function checkSharedUpgrade(shared) {
+  const upgraded = await settings()
+  assert.equal(upgraded.json.folder, upgraded.markdown.folder)
+  assert.equal(upgraded.markdown.enabled, false)
+  assert.ok(!(await entries()).includes(shared))
+  const external = { ...upgraded, future: { ...upgraded.json, version: '7.0.0' },
+    markdown: { ...upgraded.markdown, version: '7.0.0' }, $syntax: ['python', 'future'] }
+  const rename = fs.rename
+  let attempts = 0
+  fs.rename = async (from, to) => {
+    if (to !== manifest) return rename(from, to)
+    attempts++
+    if (attempts > 1) return rename(from, to)
+    await writeFile(manifest, JSON.stringify(external))
+    throw Object.assign(Error('another writer'), { code: 'EBUSY' })
+  }
+  try {
+    await assert.rejects(change('json', 'disable'), process.platform === 'win32' ? /记录已更改/ : /原有工具和设置已保留/)
+    assert.equal(attempts, 1)
+  } finally { fs.rename = rename }
+  await assert.rejects(change('json', 'disable'), /记录已更改/)
+  assert.deepEqual(await settings(), external)
+  assert.equal(supportState().json.enabled, true)
+}
+
+if (phase === 'versions') {
+  await start()
+  choice = prettier('3.7.4')
+  await change('json', 'offline')
+  await change('markdown', 'offline')
+  const shared = (await settings()).json.folder
+  choice = prettier('3.10.3')
+  await change('json', 'offline')
+  const record = await settings()
+  assert.notEqual(record.json.folder, shared)
+  assert.equal(record.json.version, '3.10.3')
+  assert.equal(record.markdown.version, '3.7.4')
+  assert.equal((await formatWithTool('markdown', '#  Title', null))[0].insert, '# Title\n')
+  assert.equal((await formatWithTool('json', '{"n":1}', null))[0].insert, '{ "n": 1 }\n')
+  await change('markdown', 'disable')
+  await change('markdown', 'offline')
+  await checkSharedUpgrade(shared)
+} else if (phase === 'future') {
+  assert.equal(await loadPackages(), undefined)
+  assert.match(await loadSupport(), /markdown/)
+  const before = await settings()
+  assert.deepEqual(Object.keys(supportState()), ['json'])
+  assert.deepEqual(languageState().grammars, [])
+  await change('json', 'uninstall')
+  const { json, ...rest } = before
+  assert.deepEqual(await settings(), rest)
+  assert.ok((await entries()).includes(json.folder))
+  await changePackage(null, 'cpp', 'disable')
+  await changePackage(null, 'sql', 'retire')
+  const syntax = JSON.parse(await readFile(syntaxManifest, 'utf8'))
+  assert.deepEqual(syntax.packages, { futureMode: '6.5.4', ruby: '9.0.0' })
+  assert.ok(syntax.disabled.includes('futureMode'))
+  assert.deepEqual(languageState().packages, {})
+  await readFile(join(packs, 'legacy-modes-6.5.4.tgz'))
+  choice = prettier('3.10.3')
+  await change('markdown', 'offline')
+  const repaired = await settings()
+  assert.equal(repaired.markdown.enabled, false)
+  assert.equal(repaired.markdown.version, '3.10.3')
+  assert.deepEqual(repaired.future, before.future)
+  assert.deepEqual(repaired.$syntax, before.$syntax)
+  assert.equal(calls, 0)
+} else if (phase === 'incompatible') {
   assert.match(await loadSupport(), /markdown/)
   assert.equal(supportState().markdown, undefined)
   assert.equal((await formatWithTool('json', '{"n":1}', null))[0].insert, '{ "n": 1 }\n')
 } else if (phase === 'unreadable') {
   assert.match(await loadSupport(), /无法读取/)
   assert.deepEqual(supportState(), {})
+  choice = prettier('3.10.3')
+  await assert.rejects(change('json', 'offline'), /记录无法读取/)
+  assert.equal(await readFile(manifest, 'utf8'), '{')
+  assert.equal(calls, 0)
+} else if (phase === 'bad-syntax') {
+  assert.match(await loadPackages(), /无法读取/)
+  await assert.rejects(changePackage(null, 'cpp', 'enable'), /记录无法读取/)
+  assert.equal(await readFile(syntaxManifest, 'utf8'), '{')
+  const tools = join(profile, 'language-tools.json')
+  await writeFile(tools, '{')
+  await loadLanguageTools()
+  await assert.rejects(chooseTool(null, 'web', 'typescript', true), /记录无法读取/)
+  assert.equal(await readFile(tools, 'utf8'), '{')
 } else if (phase) {
   await start()
   if (phase === 'prepare') {
@@ -103,6 +257,7 @@ if (phase === 'incompatible') {
 } else {
   try {
     await start()
+    if (catalog) await checkCatalog()
     choice = prettier('3.7.4')
     await change('json', 'offline')
     await change('markdown', 'offline')
@@ -121,6 +276,13 @@ if (phase === 'incompatible') {
     }
     await assert.rejects(change('yaml', 'install', true), /下载/)
     assert.equal(calls, 3)
+    download = async () => new Response(null, { status: 503 })
+    await assert.rejects(change('yaml', 'install', true), /下载/)
+    download = async () => { throw new DOMException('test timeout', 'TimeoutError') }
+    await assert.rejects(change('yaml', 'install', true), /下载/)
+    download = async () => new Response(await readFile(prettier('3.7.4')))
+    await assert.rejects(change('tailwind', 'install'), /校验失败/)
+    assert.equal(calls, 6)
     assert.deepEqual(await readdir(packs), [])
     choice = null
     assert.equal(await change('json', 'offline'), false)
@@ -130,7 +292,7 @@ if (phase === 'incompatible') {
     assert.deepEqual(await entries(), files)
     assert.deepEqual(await settings(), initial)
     await checkOriginal()
-    console.log('断网、传输中断、取消和坏包均保留旧版及停用设置')
+    console.log('模拟断网、传输中断、HTTP 503、超时、错包、取消和坏包均保留旧版及停用设置')
     choice = prettier('3.10.3')
     const workers = require('node:worker_threads')
     const OriginalWorker = workers.Worker
@@ -192,6 +354,15 @@ if (phase === 'incompatible') {
     assert.ok((await entries()).includes(initial.json.folder))
     await runPhase('cleaned')
     console.log('最后一个共享引用卸载后遇占用，重启补清理通过')
+    await runPhase('versions')
+    await writeFile(join(packs, 'legacy-modes-6.5.4.tgz'), 'shared')
+    await writeFile(syntaxManifest, JSON.stringify({
+      packages: { sql: '6.5.4', futureMode: '6.5.4', ruby: '9.0.0' }, disabled: ['futureMode'],
+    }))
+    await runPhase('future')
+    await writeFile(syntaxManifest, '{')
+    await runPhase('bad-syntax')
+    console.log('新旧版本并存、升级复用、未来版本保留、外部改写与损坏记录保护通过')
   } finally {
     await rm(profile, { force: true, recursive: true, maxRetries: 4 })
   }

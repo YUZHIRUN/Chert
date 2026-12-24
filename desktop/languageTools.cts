@@ -1,17 +1,19 @@
 import { app, dialog, type BrowserWindow } from 'electron'
 import { execFile } from 'node:child_process'
-import { readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { statSync } from 'node:fs'
 import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 import { homedir } from 'node:os'
 import { promisify } from 'node:util'
 import { findFormatter, supportsIndentationOverrides } from './formatting.cjs'
+import { packageManifest } from './languagePacks.cjs'
 import { toolchains, type Tool, type Toolchain } from './languages.js'
 
 const run = promisify(execFile)
 const windows = process.platform === 'win32'
 const settingsPath = () => join(app.getPath('userData'), 'language-tools.json')
 const selected: Partial<Record<Tool, string>> = {}
+const toolSettings = packageManifest<typeof selected>(settingsPath)
 let formatter: Promise<string> | undefined
 let choosing = false
 
@@ -35,11 +37,11 @@ function validName(name: Tool, path: string) {
 
 export async function loadLanguageTools() {
   try {
-    const content = await readFile(settingsPath(), 'utf8').catch(error => {
-      if (error.code !== 'ENOENT') throw error
-      return readFile(join(app.getPath('userData'), 'cpp-tools.json'), 'utf8')
-    })
-    const saved = JSON.parse(content)
+    const saved = await toolSettings.load(() => readFile(join(app.getPath('userData'), 'cpp-tools.json'), 'utf8')
+      .catch(error => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      }))
     for (const group of Object.values(toolchains)) {
       for (const name of group.tools) {
         const path = saved?.[name]
@@ -287,9 +289,7 @@ export async function chooseTool(win: BrowserWindow, group: Toolchain, name: Too
         throw Error(name === 'typescript' ? '请选择 tsserver.js 文件。' : '请选择 ' + name + ' 可执行文件。')
       await version(name, path)
     }
-    const file = settingsPath()
-    await writeFile(file + '.tmp', JSON.stringify({ ...selected, [name]: path }))
-    await rename(file + '.tmp', file)
+    await toolSettings.save({ ...toolSettings.copy(), ...selected, [name]: path })
     selected[name] = path
     pending.delete(group)
     if (name === 'clangd') detectedClangd = undefined

@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows 首轮性能对照、语言包故障恢复与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用，后续继续版本兼容性验收。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows 首轮性能对照、语言包故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。后续复核随版来源、许可证和跨平台表现。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -490,6 +490,13 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 在临时配置里复现了切换安装记录前退出留下临时文件和未启用目录的问题。修复后，分别在切换前后终止测试进程，验证重启恢复、HTML 与 CSS 共享依赖及停用设置。测试进程内模拟无法连接、传输中断、坏包、格式化线程启动失败、安装记录和工具目录被占用。验证原版 Prettier 仍能格式化，安装记录不可读时暂停清理，不兼容的工具记录不影响其他可用服务。
 - 在 Windows 开发版构建后运行 `node checks/language-recovery.mjs`，复用 `artifacts/r125packs/offline` 或 `CHERT_TEST_PACKS` 指定的离线包目录。桌面回归沿用 `checks/language-support.mjs`、`checks/language-packs.mjs` 和 `checks/local-languages.mjs` 的离线用例。覆盖 Taplo、Prettier 版本切换与本机工具解除关联、旧版 Python 和 SQL 迁移、语言包补齐、共享依赖及卸载。深浅主题各核对 18 种文件的实际语法颜色。测试等待语法模块异步加载，最多 6 秒，逐项比对预期颜色。上述离线回归及 TypeScript 检查通过。本轮未实测公网下载或其他操作系统。
 
+##### Windows 语言包版本兼容性与异常场景
+
+- Windows x64 开发版运行 `node checks/language-recovery.mjs --catalog`。19 组可选语言包逐组离线安装，核对每组随包工具，再单独安装可选工具。15 项工具配置共用 12 个托管目录，14 项本地分析依赖校验通过。逐项卸载后无托管工具或语法包残留。除上述语言包目录外，测试还使用 `artifacts/r125d/offline` 和 `artifacts/r125tailwind/sources/tailwindcss-4.3.5.tgz`，可分别用 `CHERT_LOCAL_PACKS`、`CHERT_TAILWIND_PACK` 指定。
+- 复现了旧版改写安装记录时丢失新版配置、误删共享目录的问题。运行时仅启用兼容的工具，写入时保留无关记录、停用状态和共享引用。配置损坏或替换前检测到外部改写时停止写入，提示检查后重启。仅在配置变更时复核文件，不增加后台轮询。
+- JSON 与 Markdown 分别使用 Prettier 3.10.3 和 3.7.4 格式化，升级后共享同一目录。验证托管 TypeScript 5.9.3 与本机 5.8.3 的切换、不支持版本的拒绝和 SDK 缺文件后的自动检测恢复。下载超时、HTTP 503、错包和断网均使用进程内模拟，未改动系统网络。
+- 桌面离线回归通过 `checks/language-tools.mjs`、`checks/language-support.mjs` 和 `checks/language-packs.mjs`。运行 `node checks/local-languages.mjs --idle --studio=<MicaStudio>`，安装后尚未分析时未启动本地分析线程。10 组语言共用一个线程，含 MicaStudio 的 C# 文件和 PowerShell 样例，空闲 30.2 秒后退出，再次分析可恢复。`node checks/lsp-services.mjs --idle` 验证服务异常退出、重启与空闲回收。
+
 #### 多语言性能与兼容性回归
 
 - 对照纯编辑、单服务和多服务场景，测量整组进程内存、启动、首个补全、索引、关闭及空闲回收。覆盖多根工程、多窗口、版本冲突、异常恢复和离线使用。记录环境与未通过项，衔接 R14 跨平台验收。
@@ -533,7 +540,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - S32K324 IAR Debug 使用已有的 603 源文件编译数据库，启动到索引完成 9878 → 7597 ms。双根工程先打开 Python，再打开 Vue。切回 Python 用时 148 → 57 ms，再次补全 49 → 14 ms。三种语言分别检查 `CDD_DRV8705_BuildFrame`、`flash_stop_flag` 和 `filesScanned`。每轮检查测试文件字节不变。
 - 启动时文件名预扫描改为两条线程，最多派发 512 个目录，250 ms 后停止派发。已派发的读取可稍后结束。实际搜索继续处理剩余队列，不限制搜索范围，未完成的快照不落盘。MicaStudio 搜索 `m13` 首批结果 9 ms，155 ms 出现 `docs/requirements/M13.md`。首次完整遍历仍用 114.07 秒，重复查询 40 ms，前 100 条排序一致。本轮遍历优化结果见下文。
 - LSP 没有已打开文档且停止活动 5 秒后按工程回收，索引进度查询保持服务存活。工作线程按所有窗口仍打开的语言判断，最后一个相关标签关闭后约 5 秒释放，仍有文档时保留原有 30 秒空闲策略。正在处理的请求先完成。首次打开非 clangd 文档缩短等待，连续输入仍保留 180 ms 防抖。
-- 验证双窗口共用 Vue，一个窗口关闭标签后另一个仍能补全，最后一个关闭后回收，再打开能恢复。LSP 快速重开复用原进程，超时回收后重开新进程。通过 Rust 测试 24 项（1 项忽略）、LSP 协议与回收、C/C++ 语义与标签、搜索和 IAR 配置回归。后续继续验证安装失败恢复、版本冲突、逐语言诊断及跨平台表现。
+- 验证双窗口共用 Vue，一个窗口关闭标签后另一个仍能补全，最后一个关闭后回收，再打开能恢复。LSP 快速重开复用原进程，超时回收后重开新进程。通过 Rust 测试 24 项（1 项忽略）、LSP 协议与回收、C/C++ 语义与标签、搜索和 IAR 配置回归。安装失败恢复、版本冲突及逐语言诊断见本节专项记录，跨平台表现留待 R14 验收。
 - IAR 与 Python 打开时的内存中位数分别增加 11、15 MiB。原版另有一次切回 Python 补全超时和一次关闭 Vue 标签等待超时，记录为失败，重跑成功后取样。启动后短时 CPU 不代表长期空闲占用。对照完成后进一步延迟读取文件名缓存并修正预扫描完成状态，单独做回归，未混入以上中位数。
 - 在 Windows 用 `node checks/language-performance.mjs <批次名> <MicaStudio根目录> <1_UDS_TOOL根目录> 3 mixed,iar,python,vue,edit --verify-release` 复测。离线包使用 `CHERT_TEST_PACKS` 或 `artifacts/r125packs/offline`。单独将场景改为 `search` 或 `windows` 检查文件名搜索和双窗口复用。采样器仅在测试中使用。
 

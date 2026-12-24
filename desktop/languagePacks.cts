@@ -19,6 +19,44 @@ const groups = new Set([...coreLanguages, ...Object.keys(languageBundles), ...Ob
 let state: LanguageState = { disabled: [], packages: {} }
 let busy = false
 
+// Keep the persisted document separate from the subset this release can run.
+export function packageManifest<T extends object>(path: () => string, valid?: (record: T) => boolean) {
+  let original: string | null | undefined
+  const read = () => readFile(path(), 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  async function check() {
+    if (await read() !== original) throw Error('安装记录已更改，请重启 Chert 后重试。')
+  }
+  return {
+    async load(legacy?: () => Promise<string | undefined>) {
+      original = undefined
+      const text = await read()
+      const record = JSON.parse(text ?? await legacy?.() ?? '{}')
+      if (!record || typeof record !== 'object' || Array.isArray(record) || (valid && !valid(record)))
+        throw Error('安装记录格式无效。')
+      original = text
+      return record as T
+    },
+    copy(): T {
+      if (original === undefined)
+        throw Error('安装记录无法读取，请检查 ' + path() + ' 后重启 Chert。')
+      return JSON.parse(original ?? '{}')
+    },
+    check,
+    async save(record: T, operation?: string) {
+      const text = JSON.stringify(record)
+      await replace(path(), text, operation, check)
+      original = text
+    },
+  }
+}
+
+const syntaxManifest = packageManifest<Partial<LanguageState>>(preferences, saved =>
+  (saved.disabled === undefined || Array.isArray(saved.disabled)) &&
+  (saved.packages === undefined || !!saved.packages && typeof saved.packages === 'object' && !Array.isArray(saved.packages)))
+
 const grammarReleases: Record<string, [string, string]> = {
   '@codemirror/lang-css': ['6.3.1', 'kr5fwBGiGtmz6l0LSJIbno9QrifNMUusivHbnA1H6Dmqy4HZFte3UAICix1VuKo0lMPKQr2rqB+0BkKi/S3Ejg=='],
   '@codemirror/lang-html': ['6.4.12', 'pw2ReWKUqSkbvh76RAT4NYxiogRu+PWkR2ukAwO9uOgrm8uipkzjtKKtNpyeAQwHOqxEeSvAXZ6vr3AfyB9y/w=='],
@@ -125,8 +163,8 @@ export function activateGrammars(ids: string[]) {
   grammars = ids.filter(id => !!bundleFor(id))
 }
 
-export async function releaseGrammars(id: string, interrupted?: string) {
-  const shared = localDependencies(grammars)
+export async function releaseGrammars(id: string, retained: string[], interrupted?: string) {
+  const shared = localDependencies(retained)
   const removed = localDependencies([id])
   const root = localDirectory()
   for (const name of removed) {
@@ -143,7 +181,7 @@ export async function releaseGrammars(id: string, interrupted?: string) {
       })
     }
   }
-  const keep = dependencies(grammars)
+  const keep = dependencies(retained)
   for (const name of dependencies([id])) {
     if (interrupted) await rm(grammarPath(name) + '.' + interrupted + '.tmp', { force: true })
     if (!keep.has(name)) await rm(grammarPath(name), { force: true })
@@ -234,11 +272,11 @@ async function download() {
 export async function loadPackages() {
   let warning: string | undefined
   try {
-    const saved = JSON.parse(await readFile(preferences(), 'utf8'))
+    const saved = await syntaxManifest.load()
     const packages: Record<string, string> = {}
     for (const id of Object.keys(modeCatalog)) {
       const version = saved?.packages?.[id]
-      if (approved.has(version)) packages[id] = version
+      if (version && approved.has(version)) packages[id] = version
     }
     state = { packages, disabled: [...groups].filter(id => Array.isArray(saved?.disabled) && saved.disabled.includes(id)) }
   } catch (error) {
@@ -280,11 +318,12 @@ export async function loadPackages() {
   return warning
 }
 
-export async function publishPackageFile(temporary: string, path: string) {
+async function publishPackageFile(temporary: string, path: string, check?: () => Promise<void>) {
   // On Windows a short-lived reader can block replacement even after our write handle closes.
   const delays = [0, 60, 150, 350, 750]
   for (const delay of delays) {
     if (delay) await wait(delay)
+    if (check) await check()
     try {
       await rename(temporary, path)
       return
@@ -297,11 +336,11 @@ export async function publishPackageFile(temporary: string, path: string) {
   }
 }
 
-async function replace(path: string, bytes: string | Buffer, operation: string = randomUUID()) {
+async function replace(path: string, bytes: string | Buffer, operation: string = randomUUID(), check?: () => Promise<void>) {
   const temporary = path + '.' + operation + '.tmp'
   try {
     await writeFile(temporary, bytes, { flag: 'wx' })
-    await publishPackageFile(temporary, path)
+    await publishPackageFile(temporary, path, check)
   } catch (error) {
     await unlink(temporary).catch(reason => {
       if (reason.code !== 'ENOENT') console.warn('清理语言包临时文件失败', reason)
@@ -315,6 +354,7 @@ export async function changePackage(win: BrowserWindow, id: string, action: stri
   if (busy) throw Error('请等待上一次语言设置完成。')
   busy = true
   try {
+    const saved = syntaxManifest.copy()
     const previous = state.packages[id]
     const packages = { ...state.packages }
     const disabled = new Set(state.disabled)
@@ -346,10 +386,13 @@ export async function changePackage(win: BrowserWindow, id: string, action: stri
         if (!previous) disabled.delete(id)
       } else throw Error('未知语言包操作。')
     }
-    const next = { disabled: [...disabled], packages }
-    await replace(preferences(), JSON.stringify(next))
-    state = next
-    if (previous && !Object.values(packages).includes(previous)) {
+    const retained = { ...saved.packages }
+    if (packages[id]) retained[id] = packages[id]
+    else if (action === 'uninstall' || action === 'retire') delete retained[id]
+    const inactive = (saved.disabled ?? []).filter(key => !groups.has(key))
+    await syntaxManifest.save({ ...saved, disabled: [...inactive, ...disabled], packages: retained })
+    state = { disabled: [...disabled], packages }
+    if (previous && !Object.values(retained).includes(previous)) {
       await unlink(archive(previous)).catch(error => {
         if (error.code !== 'ENOENT') console.warn('清理旧语言包缓存失败', error)
       })

@@ -12,6 +12,8 @@ const providers = {
   vue: 'vue-sfc', html: 'vscode-html', css: 'vscode-css', c: 'clangd', cpp: 'clangd',
   javascript: 'typescript-language-server', typescript: 'typescript-language-server', python: 'pyright',
   rust: 'rust-analyzer', xml: 'xml-tools', json: 'vscode-json', toml: 'taplo', yaml: 'yaml-language-server',
+  java: 'tree-sitter', csharp: 'tree-sitter', ruby: 'tree-sitter', powershell: 'tree-sitter', shell: 'tree-sitter',
+  sql: 'tree-sitter', swift: 'tree-sitter', php: 'tree-sitter', dockerfile: 'tree-sitter', make: 'tree-sitter',
 }
 for (const [id, language] of Object.entries(languages)) {
   for (const extension of language.extensions) {
@@ -19,9 +21,11 @@ for (const [id, language] of Object.entries(languages)) {
     extensions.add(extension)
     assert.equal(languageOf('dir.with.dots/name.' + extension.toUpperCase()), id)
   }
-  assert.equal(serviceFor(id, 'completion'), providers[id])
+  assert.equal(serviceFor(id, 'completion'), providers[id], id)
 }
-for (const path of [null, '', 'ts', 'src.c\\Makefile', 'test.constructor', 'demo.c.backup'])
+for (const [path, expected] of [['src.c\\Makefile', 'make'], ['Dockerfile', 'dockerfile'], ['.bashrc', 'shell'], ['Gemfile', 'ruby']])
+  assert.equal(languageOf(path), expected)
+for (const path of [null, '', 'ts', 'src.c\\README', 'test.constructor', 'demo.c.backup'])
   assert.equal(languageOf(path), 'text')
 assert.equal(serviceFor('cpp', 'unknown'), undefined)
 assert.equal(serviceFor('c', 'formatDocument'), 'clang-format')
@@ -158,23 +162,30 @@ try {
       }, server)
       await ts.getByText('选择文件…').click()
       await panel.getByRole('alert').filter({ hasText: '无法确认 TypeScript 版本' }).waitFor()
+      await writeFile(manifest, JSON.stringify({ name: 'typescript', version: '99.0.0' }))
+      await ts.getByText('选择文件…').click()
+      await panel.getByRole('alert').filter({ hasText: '当前语言服务支持 TypeScript' }).waitFor()
+      await assert.rejects(readFile(saved), { code: 'ENOENT' })
       await writeFile(manifest, JSON.stringify({ name: 'typescript', version: '5.8.3' }))
       await ts.getByText('选择文件…').click()
     }
     await manual.waitFor()
     await ts.getByText('typescript 5.8.3').waitFor()
     assert.equal(await ts.locator('.cpp-tool-path').innerText(), server)
-    assert.deepEqual(JSON.parse(await readFile(saved, 'utf8')), { clangd: previous, typescript: server })
+    const migrated = { clangd: previous, typescript: server }
+    const external = { ...migrated, futureTool: 'future-config' }
+    assert.deepEqual(JSON.parse(await readFile(saved, 'utf8')), restart ? external : migrated)
     if (restart) {
       await ts.getByText('自动检测').click()
       await ts.locator('button[aria-pressed="true"]').filter({ hasText: '自动检测' }).waitFor()
-      assert.deepEqual(JSON.parse(await readFile(saved, 'utf8')), { clangd: previous })
+      assert.deepEqual(JSON.parse(await readFile(saved, 'utf8')), { clangd: previous, futureTool: 'future-config' })
       await page.getByRole('button', { name: 'C/C++', exact: true }).click()
       await page.locator('[data-tool="clangd"]').getByText('找不到 clangd', { exact: false }).waitFor()
     }
     await page.getByRole('button', { name: '完成', exact: true }).click()
     await app.close()
     app = undefined
+    if (!restart) await writeFile(saved, JSON.stringify(external))
   }
   assert.deepEqual(errors, [])
   console.log('语言识别、服务隔离、并发切换、工具校验、旧设置兼容、重启及自动检测通过。')
