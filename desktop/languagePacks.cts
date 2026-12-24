@@ -6,11 +6,8 @@ import { basename, dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { gunzipSync } from 'node:zlib'
 import { bundleFor, latestModeVersion, modeCatalog, coreLanguages, languageBundles, type LanguageState } from './languages.js'
+import { legacyDigests, grammarReleases, grammarFile, npmUrl } from './languageReleases.cjs'
 
-const approved = new Map([
-  ['6.5.5', '9ltT214oMb3Y1w5eAZMSigzrjzZnMI2Wa3Feq73rU/i4C56MkwrpfswfQYOr28C5pXr6dWwspNTMyeHXlzWMxg=='],
-  ['6.5.4', '/cZr6qZyl08iYNLGsJ862CXXNI51LryRFRE40ejgoIjXZz0C1rGkD3/Ek5jM/8w1ceRjqtt4qx/KLMh4zBTgew=='],
-])
 const directory = () => join(app.getPath('userData'), 'language-packs')
 const preferences = () => join(directory(), 'installed.json')
 const archive = (version: string) => join(directory(), 'legacy-modes-' + version + '.tgz')
@@ -57,25 +54,6 @@ const syntaxManifest = packageManifest<Partial<LanguageState>>(preferences, save
   (saved.disabled === undefined || Array.isArray(saved.disabled)) &&
   (saved.packages === undefined || !!saved.packages && typeof saved.packages === 'object' && !Array.isArray(saved.packages)))
 
-const grammarReleases: Record<string, [string, string]> = {
-  '@codemirror/lang-css': ['6.3.1', 'kr5fwBGiGtmz6l0LSJIbno9QrifNMUusivHbnA1H6Dmqy4HZFte3UAICix1VuKo0lMPKQr2rqB+0BkKi/S3Ejg=='],
-  '@codemirror/lang-html': ['6.4.12', 'pw2ReWKUqSkbvh76RAT4NYxiogRu+PWkR2ukAwO9uOgrm8uipkzjtKKtNpyeAQwHOqxEeSvAXZ6vr3AfyB9y/w=='],
-  '@codemirror/lang-javascript': ['6.2.5', 'zD4e5mS+50htS7F+TYjBPsiIFGanfVqg4HyUz6WNFikgOPf2BgKlx+TQedI1w6n/IqRBVBbBWmGFdLB/7uxO4A=='],
-  '@codemirror/lang-python': ['6.2.1', 'IRjC8RUBhn9mGR9ywecNhB51yePWCGgvHfY1lWN/Mrp3cKuHr0isDKia+9HnvhiWNnMpbGhWrkhuWOc09exRyw=='],
-  '@codemirror/lang-rust': ['6.0.2', 'EZaGjCUegtiU7kSMvOfEZpaCReowEf3yNidYu7+vfuGTm9ow4mthAparY5hisJqOHmJowVH3Upu+eJlUji6qqA=='],
-  '@codemirror/lang-vue': ['0.1.3', 'QSKdtYTDRhEHCfo5zOShzxCmqKJvgGrZwDQSdbvCRJ5pRLWBS7pD/8e/tH44aVQT6FKm0t6RVNoSUWHOI5vNug=='],
-  '@codemirror/lang-xml': ['6.1.0', '3z0blhicHLfwi2UgkZYRPioSgVTo9PV5GP5ducFH6FaHy0IAJRg+ixj5gTR1gnT/glAIC8xv4w2VL1LoZfs+Jg=='],
-  '@codemirror/lang-yaml': ['6.1.4', 'JbApYqMivIa6ZwP8kCqqAU70QVehZqypbf8wpsdFh1GpPjEdJD54plnduHpd4SgsTdrWoTo2xJdCS1BpE6yBxw=='],
-  '@lezer/css': ['1.3.9', 'ZmzgvTOBdJWGIsY/ItAfN7UW8DV802oZG+jeG6E508SwEzz5YhuAajptpWPICvIyqYAD2+VjMdOS40GgGkyEOQ=='],
-  '@lezer/html': ['1.3.13', 'oI7n6NJml729m7pjm9lvLvmXbdoMoi2f+1pwSDJkl9d68zGr7a9Btz8NdHTGQZtW2DA25ybeuv/SyDb9D5tseg=='],
-  '@lezer/javascript': ['1.5.7', 'o3Rn+TzKuN25sdILOZFXi8hz4K/ed4OK0I+QrAi7Zzn3tXRBZmfsQrZpLX47ZYK/rZU8Vu4jLkz4SOSYRzBfjw=='],
-  '@lezer/python': ['1.1.22', 'GWrnkZE2KAHPIcuMXiWlYsqR8yMj/1Nb2zQCeA4KpdmQWoJLPnXAVHRL2sZlJVCsgEfgAuyQF/n2hVmPyn7zEw=='],
-  '@lezer/rust': ['1.0.3', 'XxErOjZzQ7yJt1agUT4fu9qQvESZ3acgoxpPaPTPOiUx+duCjaVAtZGFIgphkHxlN05djdVAIOy/wItShMEjqQ=='],
-  '@lezer/xml': ['1.0.7', 'hsbTCF0KaRBCdr51nZckW0LWyuv5tD9gvW1wHYHfesCsp7OCR7Y48Vs+tAKW8E2fKU+LcCBoI9eziZkLwOH72w=='],
-  '@lezer/yaml': ['1.1.0', 'BQYEPmT/2aOJM5mJ0dwDmGp33CyQb9XBAEh389zSnsvO/4WgPx1HGNqz5ZwP8hYkZaDNf757XyHIjAf2gUu49w=='],
-  'lezer-toml': ['1.0.0', 'WRzDzRWuXUU2L0RLUSkb5o9nRhMntko8Z2PF6QIHZV+y81RNSZ3XsmECyevYHazA5S9Q4iRLM7njyXNngzILyQ=='],
-}
-const grammarFile = (name: string) => name.replace('@', '').replace('/', '-') + '-' + grammarReleases[name][0] + '.tgz'
 const grammarPath = (name: string) => join(directory(), grammarFile(name))
 const dependencies = (ids: string[]) => new Set(ids.flatMap(id => bundleFor(id)?.modules ?? []))
 let grammars: string[] = []
@@ -105,7 +83,7 @@ async function prepareLocal(name: string, operation: string, offline?: string) {
   }
   const release = localReleases[name]
   const file = name.split('/').pop() + '-' + release.version + '.tgz'
-  const url = 'https://registry.npmjs.org/' + name + '/-/' + file
+  const url = npmUrl(name, release.version)
   const bytes = await (offline ? readPackage(join(offline, file), 2 * limit) : downloadBytes(url, 2 * limit))
     .catch(() => { throw Error((offline ? '无法读取 ' : '无法下载 ') + file) })
   if (createHash('sha512').update(bytes).digest('base64') !== release.archive) throw Error(file + ' 校验失败。')
@@ -131,7 +109,7 @@ export async function prepareGrammar(id: string, operation: string, offline?: st
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('语法模块需修复', error)
     }
     const file = grammarFile(name)
-    const url = 'https://registry.npmjs.org/' + name + '/-/' + name.split('/').pop() + '-' + grammarReleases[name][0] + '.tgz'
+    const url = npmUrl(name, grammarReleases[name][0])
     const bytes = await (offline ? readPackage(join(offline, file)) : downloadBytes(url, limit))
       .catch(() => { throw Error((offline ? '无法读取 ' : '无法下载 ') + file) })
     grammarSource(name, bytes)
@@ -193,7 +171,7 @@ export function cppEnabled() { return !state.disabled.includes('cpp') }
 
 function verifiedVersion(bytes: Buffer) {
   const hash = createHash('sha512').update(bytes).digest('base64')
-  for (const [version, digest] of approved) if (digest === hash) return version
+  for (const [version, digest] of legacyDigests) if (digest === hash) return version
   throw Error('语言包校验失败。请选择原版 @codemirror/legacy-modes 6.5.4 或 6.5.5 压缩包。')
 }
 
@@ -263,7 +241,7 @@ async function download() {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('语言包缓存失效', error)
   }
   try {
-    return await downloadBytes('https://registry.npmjs.org/@codemirror/legacy-modes/-/legacy-modes-' + version + '.tgz', limit)
+    return await downloadBytes(npmUrl('@codemirror/legacy-modes', version), limit)
   } catch {
     throw Error('无法下载语言包，请检查网络，或从本地安装官方 .tgz 文件。')
   }
@@ -276,7 +254,7 @@ export async function loadPackages() {
     const packages: Record<string, string> = {}
     for (const id of Object.keys(modeCatalog)) {
       const version = saved?.packages?.[id]
-      if (version && approved.has(version)) packages[id] = version
+      if (version && legacyDigests.has(version)) packages[id] = version
     }
     state = { packages, disabled: [...groups].filter(id => Array.isArray(saved?.disabled) && saved.disabled.includes(id)) }
   } catch (error) {

@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { delimiter, join, relative } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { writeLanguageRelease } from './language-release.mjs'
 
 const require = createRequire(import.meta.url)
 const windows = process.platform === 'win32'
@@ -71,17 +72,20 @@ export function buildDevelopmentApp({ onlyIfNeeded = false } = {}) {
     .filter(name => name.endsWith('.cts')).map(name => join('dist-shell', name.slice(0, -4) + '.cjs'))
   const registry = 'desktop/languages.ts'
   const shell = needsBuild(['desktop', 'tsconfig.json', ...packageInputs], [...shellOutputs, 'dist-shell/languages.js'])
-  const uiOutputs = ['dist/index.html', 'dist/chert-window.png']
+  const uiOutputs = ['dist/index.html', 'dist/chert-window.png', 'dist/language-licenses.txt']
   if (windows) {
     for (const file of readdirSync('public/terminal/posh-git', { recursive: true, withFileTypes: true })) {
       if (file.isFile()) uiOutputs.push(join('dist', relative('public', join(file.parentPath, file.name))))
     }
   }
   const ui = needsBuild(['ui', registry, 'public', 'index.html', 'vite.config.mjs', ...packageInputs], uiOutputs)
-  if (!core && !shell && !ui) return
+  const manifest = shell || ui || needsBuild(['scripts/language-release.mjs', 'LICENSE-GPL', 'Cargo.lock',
+    'backend/queries/UPSTREAM.md', 'backend/queries/doxygen/LICENSE'], ['dist/language-packages.json', 'dist/language-core-licenses.txt'])
+  if (!core && !manifest) return
   if (core) buildCore()
   if (shell) run(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'])
   if (ui) run(process.execPath, [join(require.resolve('vite/package.json'), '../bin/vite.js'), 'build'])
+  if (manifest) writeLanguageRelease()
   writeFileSync(stamp, '')
   // An input edited during the build must still be newer than the successful build stamp.
   utimesSync(stamp, started, started)

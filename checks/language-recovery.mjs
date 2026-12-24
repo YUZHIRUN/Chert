@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { createHash } from 'node:crypto'
+import { gunzipSync } from 'node:zlib'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,7 +11,8 @@ import { promisify } from 'node:util'
 import { sourceDirectory } from './bundle-fixtures.mjs'
 
 const require = createRequire(import.meta.url)
-const catalog = process.argv[2] === '--catalog'
+const release = process.argv[2] === '--release'
+const catalog = release || process.argv[2] === '--catalog'
 const phase = catalog ? undefined : process.argv[2]
 const profile = phase ? process.argv[3] : await mkdtemp(join(tmpdir(), 'chert-recovery-'))
 assert.ok(profile && resolve(profile) === join(tmpdir(), basename(profile)) && basename(profile).startsWith('chert-recovery-'))
@@ -80,6 +83,77 @@ async function checkTypeScript() {
   assert.equal(await sdk(), managed)
 }
 
+async function checkRelease(saved, localSource, tailwind) {
+  const { languageRelease } = await import('../scripts/language-release.mjs')
+  const { npmMembers } = require('../dist-shell/languagePacks.cjs')
+  const { localReleases } = require('../dist-shell/localAssets.cjs')
+  const { manifest: published, notices } = languageRelease()
+  assert.deepEqual(JSON.parse(await readFile('dist/language-packages.json', 'utf8')), published)
+  assert.equal(await readFile('dist/language-core-licenses.txt', 'utf8'), notices.replaceAll('\r\n', '\n'))
+  const supplement = await readFile('dist/language-licenses.txt', 'utf8')
+  assert.equal(supplement, await readFile('public/language-licenses.txt', 'utf8'))
+  const optional = new Set(Object.values(published.bundles).flatMap(bundle => bundle.resources))
+  const compat = new Set(Object.values(published.tools).flatMap(tool => tool.compatible))
+  let count = 0
+  for (const [key, entry] of Object.entries(published.archives)) {
+    const name = key.slice(0, key.lastIndexOf('@'))
+    const legacy = published.legacy.includes(key)
+    const local = Object.hasOwn(localReleases, name)
+    let path = join(local ? localSource : sourceDirectory, entry.file)
+    if (name === 'tailwindcss') path = tailwind
+    else if (legacy) path = join('artifacts/r12-sources', 'codemirror-' + entry.file)
+    else if (compat.has(key) && name === 'rust-analyzer') path = 'artifacts/r125a/sources/previous.zip'
+    else if (compat.has(key) && name === 'taplo') path = join('artifacts/r12-support/sources', entry.file)
+    if (process.env.CHERT_RELEASE_PACKS) path = join(process.env.CHERT_RELEASE_PACKS, key, entry.file)
+    const bytes = await readFile(path)
+    const hash = entry.integrity.startsWith('sha256:') ? 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+      : 'sha512-' + createHash('sha512').update(bytes).digest('base64')
+    assert.equal(hash, entry.integrity, key)
+    if (!entry.file.endsWith('.tgz')) continue
+    const members = new Map(npmMembers(gunzipSync(bytes, { maxOutputLength: 96 * 1024 * 1024 })))
+    const metadata = JSON.parse(members.get('package.json'))
+    assert.equal(metadata.name + '@' + metadata.version, key)
+    assert.equal(metadata.license, entry.license, key)
+    if (name.startsWith('@lumis-sh/wasm-')) {
+      const { parser } = JSON.parse(members.get('lumis.json'))
+      assert.ok(supplement.includes('/' + parser.revision + '/LICENSE'), key)
+      const wasm = members.get('tree-sitter-' + name.slice('@lumis-sh/wasm-'.length) + '.wasm')
+      assert.equal(createHash('sha256').update(wasm).digest('hex'), parser.sha256, key)
+    }
+    const documents = [...members.keys()].filter(file => /^(?:licen[cs]e|copying|notice|third[-_]?party)[^/]*$/i.test(file))
+    if (!documents.length) assert.ok(supplement.includes(name + ' ' + metadata.version + '\n'), key)
+    if (legacy || compat.has(key)) continue
+    if (optional.has(key) && !local) {
+      assert.deepEqual(await readFile(join(packs, entry.file)), bytes, key)
+      continue
+    }
+    const targets = new Map()
+    if (local) targets.set(join(localDirectory(), name), null)
+    for (const [id, tool] of Object.entries(published.tools)) {
+      if (!tool.resources.includes(key)) continue
+      const folder = join(support, saved[id].folder)
+      if (name === 'typescript' && id === 'web') targets.set(join(folder, 'sdk'), null)
+      else if (tool.tool === name && !['yaml-language-server', 'tailwindcss'].includes(name)) targets.set(folder, null)
+      else targets.set(join(folder, 'node_modules', name), join(folder, 'notices', name))
+    }
+    assert.ok(targets.size, key)
+    for (const [root, extra] of targets) {
+      for (const file of documents) {
+        const content = await readFile(join(root, file)).catch(error => {
+          if (error.code !== 'ENOENT' || !extra) throw error
+          return readFile(join(extra, file))
+        })
+        assert.deepEqual(content, members.get(file), key + ' ' + file)
+        count++
+      }
+    }
+  }
+  for (const [id, file] of [['rust', 'LICENSE-MIT'], ['toml', 'LICENSE'], ['pythonFormat', 'LICENSE']])
+    assert.match(await readFile(join(support, saved[id].folder, file), 'utf8'), /Permission is hereby granted/i)
+  assert.ok(supplement.includes('https://www.w3.org/2001/xml.xsd'))
+  console.log('随版清单、来源摘要、许可与安装声明通过', { archives: Object.keys(published.archives).length, documents: count })
+}
+
 async function checkCatalog() {
   const { languageBundles, supportCatalog, isLocalLanguage } = require('../dist-shell/languages.js')
   const { localDependencies, verifyLocal } = require('../dist-shell/localAssets.cjs')
@@ -111,6 +185,7 @@ async function checkCatalog() {
     assert.equal(state.error, undefined, id + ' ' + state.error)
     assert.equal(state.available, true, id)
   }
+  if (release) await checkRelease(saved, localSource, files.tailwind)
   await checkTypeScript()
   const dependencies = localDependencies(bundles)
   for (const dependency of dependencies) await verifyLocal(localDirectory(), dependency)

@@ -205,7 +205,8 @@ watch(filter, query => {
         </div>
         <div v-if="packageExpanded && !confirming" id="bundle-details" class="tool-details">
           <p class="support-features"><span v-for="feature of capabilities" :key="feature">{{ feature }}</span></p>
-          <p v-if="local">Lumis · WebAssembly{{ choice === 'sql' ? ' · sql-formatter' : choice === 'shell' ? ' · shfmt' : '' }}</p>
+          <p v-if="local">Lumis · web-tree-sitter{{ choice === 'sql' ? ' · sql-formatter' : '' }} · MIT</p>
+          <p v-if="choice === 'shell'">shfmt · MIT OR Apache-2.0 · BSD-3-Clause</p>
           <p v-for="key in bundle.tools" :key="key">{{ supportCatalog[key].source }} · {{ supportCatalog[key].size }}</p>
           <p>离线安装请选择包含语法和工具原包的目录。</p>
           <button v-if="installed(current)" class="compile-action" :disabled="!!busy" @click="change('install')">修复语言包</button>

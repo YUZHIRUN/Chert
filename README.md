@@ -18,3 +18,5 @@
 C/C++ 格式化使用 clang-format。Chert 可从本机 LLVM、Visual Studio 的 LLVM 组件、PATH 或开发目录 `target/tools/clang-format/bin` 找到它。也可以用 `CHERT_CLANG_FORMAT` 指定可执行文件。
 
 构建后可运行 `npm run test:desktop` 复验真实窗口。该检查使用独立配置与临时工程，需要 clangd 和 clang-format；设置 `CHERT_TEST_NO_CLANGD=1` 可验证缺失提示。截图和采样数据保存在 `artifacts/windows-preview`。
+
+语言包清单由 `npm run build` 根据安装器登记和锁文件生成，位于 `dist/language-packages.json`。随版许可文本见同目录的 `language-core-licenses.txt` 和 `language-licenses.txt`，按需安装的组件另保留原包声明。准备好[主计划](CHERT_DEVELOPMENT_PLAN.md#随版验证与按需安装lg-06)列出的离线样本后，在 Windows x64 运行 `node checks/language-recovery.mjs --release` 复核安装、来源、摘要、许可和异常恢复。

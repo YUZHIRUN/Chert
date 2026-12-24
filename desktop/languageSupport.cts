@@ -10,61 +10,17 @@ import { gunzip } from 'node:zlib'
 import { execFile } from 'node:child_process'
 import { Worker } from 'node:worker_threads'
 import { packageManifest, activateGrammars, languageState, prepareGrammar, releaseGrammars, restoreGrammars, downloadBytes, readPackage, npmMembers } from './languagePacks.cjs'
-import { extractAnalyzer, formatPython, installService, nodeOptions, nodeReleases, programs, ruffRelease, sdk } from './servicePackages.cjs'
+import { extractAnalyzer, formatPython, installService, nodeOptions, programs } from './servicePackages.cjs'
+import { offlineFile, releases, sdk, type Tool } from './languageReleases.cjs'
 import { localAnalyzer, selectedRustTool, manualSdk, typescriptPath } from './languageTools.cjs'
 import { bundleFor, servicePackage, supportCatalog, type SupportGroup } from './languages.js'
 
-type Tool = typeof supportCatalog[SupportGroup]['tool']
-type Release = { version: string; url: string; archive: string; files: string }
 type Binding = {
   version: string
   source: 'online' | 'offline' | 'local'
   folder: string
   enabled: boolean
   generation: number
-}
-const releases: Record<Tool, Release[]> = {
-  'yaml-language-server': [{ version: supportCatalog.yaml.version, url: '', archive: '',
-    files: '445613fa16fa1dbc8f66c98982a028e9c1ac9e21cb75a09ac64809e324864090' }],
-  'xml-tools': [{ version: supportCatalog.xml.version, url: '', archive: '',
-    files: 'f86b1ce4dc0d84437ca4c3d748ded6629062141ffd1b24849c2b12e4b65f409c' }],
-  'vscode-json': [{ version: supportCatalog.jsonService.version, url: '', archive: '',
-    files: '53bc039c9f4fb89d04743a0fb0884ce5679bc675e435dd66982ce7b3180769d8' }],
-  tailwindcss: [{ version: supportCatalog.tailwind.version,
-    url: 'https://registry.npmjs.org/tailwindcss/-/tailwindcss-4.3.5.tgz',
-    archive: 'FcQk9BuffmEHJP2G0XmB2SplU1aLTI7j07Kunk+U74Ny+XiWOtzXz9aujFZ/avntw1e2cOv/3PkgzflQ7gX2vQ==',
-    files: '4f68db5e0085da5bbfbedd41eb0ca7c68b78c88f007a3c3eb87a8afd508d5a95' }],
-  'vue-language-tools': [{ version: supportCatalog.vueTypes.version, url: '', archive: '',
-    files: '05fee53b7e2d3d0d420b4d99cd33ac422c9d04ed6f2569614d40ccb38d228e0b' }],
-  'web-markup': [{ version: supportCatalog.html.version, url: '', archive: '',
-    files: 'd9af772a0b78eb51e8d4d8e0c18204f2e225523583bca9319569e24c4debf34d' }],
-  'typescript-language-server': [nodeReleases['typescript-language-server']],
-  pyright: [nodeReleases.pyright],
-  ruff: [ruffRelease],
-  'rust-analyzer': [
-    { version: '0.3.3154-standalone', url: 'https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-14/rust-analyzer-x86_64-pc-windows-msvc.zip',
-      archive: '257bd90f70144fd737bd05bce8a465e4935b1dbf9765bfbc451147de65f6e7e5',
-      files: '786d571cd70ff7b0129e425e84bc192ef6a8494c80822586627c7299c80a69e8' },
-    { version: '0.3.3146-standalone', url: 'https://github.com/rust-lang/rust-analyzer/releases/download/2026-12-07/rust-analyzer-x86_64-pc-windows-msvc.zip',
-      archive: 'd64c934956b50792f121edc8286c1995c8d54ab127de6c061b6e5ded99a18fe5',
-      files: '49a71bfff849f6365b4586e949d0579da7cc1e65f90eedbfbd080870a30e79af' },
-  ],
-  taplo: [
-    { version: '0.10.0', url: 'https://github.com/tamasfe/taplo/releases/download/0.10.0/taplo-windows-x86_64.gz',
-      archive: '550fdc955343f8a196447a05346ecf8827e391726e4ded577bb00a0a36cf220c',
-      files: '12660d24becf05a78b39133112e91d1bd319b22b8e49660448c222a6858a6827' },
-    { version: '0.9.3', url: 'https://github.com/tamasfe/taplo/releases/download/0.9.3/taplo-full-windows-x86_64.gz',
-      archive: '7fe00275adbb6685bcc08d41a12dc29917970daaf41e83568a75de99739eace4',
-      files: 'a0a0b60a5c9cfb419d1f1530ce0bd405caa20985e791e84ac6d39ad705578d64' },
-  ],
-  prettier: [
-    { version: '3.10.3', url: 'https://registry.npmjs.org/prettier/-/prettier-3.10.3.tgz',
-      archive: 'BTnIlluKDaNehpeqxmLdnGWzqQymkp9A7bk0oPcKBeXaTGreVa0Kc/Wmu/T1baKNCbxvDPBVCaRP4ZGCfL16QA==',
-      files: '9d0fcfbfd49f279de2508d243fc8cb81a344fce25fe6a6fb9e9df4c89653d06b' },
-    { version: '3.7.4', url: 'https://registry.npmjs.org/prettier/-/prettier-3.7.4.tgz',
-      archive: 'v6UNi1+3hSlVvv8fSaoUbggEM5VErKmmpGA7Pl3HF8V6uKY7rvClBOJlH6yNwQtfTueNkGVpOv/mtWL9L4bgRA==',
-      files: '8c98bec232dcc60aadddc910e1e2d966fed3597c79921b70373b2dbe25fd430a' },
-  ],
 }
 const files = ['standalone.js', 'plugins/markdown.js', 'plugins/babel.js', 'plugins/estree.js']
 const unpack = promisify(gunzip)
@@ -247,7 +203,7 @@ export async function inspectSupport(group: string) {
 // npm archives are verified before parsing. Only catalogued members can become files on disk.
 function prettierMembers(tar: Buffer) {
   const members = new Map<string, Buffer>()
-  const wanted = [...files, 'LICENSE']
+  const wanted = [...files, 'LICENSE', 'THIRD-PARTY-NOTICES.md']
   for (const [name, bytes] of npmMembers(tar)) {
     if (wanted.includes(name)) members.set(name, bytes)
   }
@@ -278,11 +234,13 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean, 
     return binding
   }
   const analyzer = tool === 'rust-analyzer'
+  const current = releases[tool].find(item => item.version === version)
+  if (!current) throw Error('未登记所需版本。')
   const maxArchive = (analyzer ? 24 : 8) * 1024 * 1024
   let bytes: Buffer
   if (offline) {
     const result = sourceDirectory ? { canceled: false, filePaths: [
-      join(sourceDirectory, analyzer ? 'rust-analyzer-x86_64-pc-windows-msvc.zip' : 'taplo-0.10.0-windows-x86_64.gz'),
+      join(sourceDirectory, offlineFile(tool, version, current.url)),
     ] } : await dialog.showOpenDialog(win, {
       title: '选择 ' + name + ' 官方压缩包', properties: ['openFile'],
       filters: [{ name, extensions: [analyzer ? 'zip' : tool === 'taplo' ? 'gz' : 'tgz'] }],
@@ -292,9 +250,7 @@ async function stage(win: BrowserWindow, group: SupportGroup, offline: boolean, 
   } else {
     const reused = await reusable(group)
     if (reused) return { ...reused }
-    const release = releases[tool].find(item => item.version === version)
-    if (!release) throw Error('未登记所需版本。')
-    try { bytes = await downloadBytes(release.url, maxArchive, analyzer || tool === 'taplo' ? 'follow' : 'error') }
+    try { bytes = await downloadBytes(current.url, maxArchive, analyzer || tool === 'taplo' ? 'follow' : 'error') }
     catch { throw Error('无法下载 ' + name + '，请检查网络或选择离线安装。') }
   }
   const digest = analyzer || tool === 'taplo' ? createHash('sha256').update(bytes).digest('hex') :

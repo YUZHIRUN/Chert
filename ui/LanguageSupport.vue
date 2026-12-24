@@ -169,7 +169,8 @@ async function change(action) {
       <p v-if="pack.tool === 'prettier'">JSON 和 Markdown 共用，按 Ctrl+Alt+L 运行后释放。</p>
       <p v-else>{{ descriptions[group] }}</p>
       <p v-if="installed"><strong>安装方式</strong><span :title="details?.path">{{ details?.localVersion ? '本机已有' : source[installed.source] }}</span>{{ shared ? ' · 共享中' : '' }}</p>
-      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }} · {{ group === 'yaml' ? 'MIT / ISC 等' : group === 'xml' ? 'MIT / ISC / W3C' : group === 'vueTypes' ? 'MIT / Apache-2.0 等' : group === 'web' ? 'Apache-2.0' : 'MIT' }}</p>
+      <p><strong>可用版本</strong>{{ pack.version }} · {{ pack.source }}</p>
+      <p><strong>许可证</strong>{{ pack.license }}</p>
       <p v-if="!bundled && details?.available"><strong>离线安装</strong>{{ archive }}</p>
     </div>
   </section>

@@ -58,34 +58,34 @@ export function languageOf(path?: string) {
 }
 
 const assistance = ['定义跳转', '自动补全', '签名提示', '查找引用', '跨文件重命名', '实时诊断']
-const markupPack = { tool: 'web-markup', version: '1.0.0', size: '0.93 MiB',
+const markupPack = { tool: 'web-markup', license: 'MIT', version: '1.0.0', size: '0.93 MiB',
   source: 'npm · VS Code HTML 5.6.2 / CSS 6.3.10 · HTMLHint 1.9.2' } as const
 export const supportCatalog = {
-  yaml: { tool: 'yaml-language-server', name: 'YAML Language Server', version: '2.0.0', size: '4.13 MiB',
+  yaml: { tool: 'yaml-language-server', license: 'MIT / ISC / BSD-3-Clause', name: 'YAML Language Server', version: '2.0.0', size: '4.13 MiB',
     source: 'npm · Red Hat YAML Language Server',
     capabilities: ['键名与值补全', '实时诊断', '本地 JSON Schema', '文档格式化'] },
-  xml: { tool: 'xml-tools', name: 'XML Tools', version: '1.0.0', size: '382 KiB',
+  xml: { tool: 'xml-tools', license: 'MIT / ISC / W3C', name: 'XML Tools', version: '1.0.0', size: '382 KiB',
     source: 'Saxes 6.0.0 · xmllint-wasm 5.3.0 · xml-formatter 3.7.1',
     capabilities: ['标签与属性补全', '实时诊断', '本地 XSD 校验', '文档格式化'] },
-  jsonService: { tool: 'vscode-json', name: 'VS Code JSON', version: '5.6.4', size: '249 KiB',
+  jsonService: { tool: 'vscode-json', license: 'MIT', name: 'VS Code JSON', version: '5.6.4', size: '249 KiB',
     source: 'npm · vscode-json-languageservice', capabilities: ['键名与值补全', '实时诊断', '本地 JSON Schema'] },
-  tailwind: { tool: 'tailwindcss', name: 'Tailwind CSS', version: '4.3.5', size: '186 KiB',
+  tailwind: { tool: 'tailwindcss', license: 'MIT', name: 'Tailwind CSS', version: '4.3.5', size: '186 KiB',
     source: 'npm · tailwindcss', capabilities: ['类名补全', '响应式与状态变体', '自定义主题'] },
-  vueTypes: { tool: 'vue-language-tools', name: 'Vue Language Tools', version: '3.4.4', size: '5.68 MiB',
+  vueTypes: { tool: 'vue-language-tools', license: 'MIT / Apache-2.0 / ISC / BSD-2-Clause / BSD-3-Clause', name: 'Vue Language Tools', version: '3.4.4', size: '5.68 MiB',
     source: 'npm · Vue Language Tools / Volar · TypeScript 5.9.3', capabilities: ['跨文件类型分析', '成员补全', '路径别名', '脚本格式化'] },
   vue: { ...markupPack, name: 'Vue', capabilities: ['组件跳转', '模板与脚本补全', '分区诊断', '颜色预览', '模板与样式格式化'] },
   html: { ...markupPack, name: 'HTML', capabilities: ['标签与属性补全', '结构诊断', '内嵌 CSS', '文档格式化'] },
   css: { ...markupPack, name: 'CSS', capabilities: ['属性与值补全', '颜色预览', '实时诊断', '文档格式化'] },
-  rust: { tool: 'rust-analyzer', name: 'rust-analyzer', version: '0.3.3154-standalone',
+  rust: { tool: 'rust-analyzer', license: 'MIT OR Apache-2.0', name: 'rust-analyzer', version: '0.3.3154-standalone',
     capabilities: [...assistance, '语义着色', '行内提示', '快速修复', '文档格式化'],
     source: 'GitHub · rust-lang/rust-analyzer', size: '17.5 MiB' },
-  web: { tool: 'typescript-language-server', name: 'TypeScript Language Server', version: '4.4.1',
+  web: { tool: 'typescript-language-server', license: 'Apache-2.0', name: 'TypeScript Language Server', version: '4.4.1',
     capabilities: [...assistance, '文档格式化'], source: 'npm · typescript-language-server + typescript 5.9.3', size: '4.7 MiB' },
-  python: { tool: 'pyright', name: 'Pyright', version: '1.1.414', capabilities: assistance, source: 'npm · pyright', size: '4.1 MiB' },
-  pythonFormat: { tool: 'ruff', name: 'Ruff', version: '0.17.8', capabilities: ['文档格式化'], source: 'PyPI · ruff', size: '10 MiB' },
-  toml: { tool: 'taplo', name: 'Taplo', version: '0.10.0', capabilities: ['键名与值补全', '实时诊断', '文档格式化'], source: 'GitHub · tamasfe/taplo', size: '4.9 MiB' },
-  json: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['文档格式化'], source: 'npm · prettier', size: '3.2 MiB' },
-  markdown: { tool: 'prettier', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
+  python: { tool: 'pyright', license: 'MIT', name: 'Pyright', version: '1.1.414', capabilities: assistance, source: 'npm · pyright', size: '4.1 MiB' },
+  pythonFormat: { tool: 'ruff', license: 'MIT', name: 'Ruff', version: '0.17.8', capabilities: ['文档格式化'], source: 'PyPI · ruff', size: '10 MiB' },
+  toml: { tool: 'taplo', license: 'MIT', name: 'Taplo', version: '0.10.0', capabilities: ['键名与值补全', '实时诊断', '文档格式化'], source: 'GitHub · tamasfe/taplo', size: '4.9 MiB' },
+  json: { tool: 'prettier', license: 'MIT', name: 'Prettier', version: '3.10.3', capabilities: ['文档格式化'], source: 'npm · prettier', size: '3.2 MiB' },
+  markdown: { tool: 'prettier', license: 'MIT', name: 'Prettier', version: '3.10.3', capabilities: ['源码格式化'], source: 'npm · prettier', size: '3.2 MiB' },
 } as const
 export type SupportGroup = keyof typeof supportCatalog
 

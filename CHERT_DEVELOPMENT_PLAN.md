@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows 首轮性能对照、语言包故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。后续复核随版来源、许可证和跨平台表现。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows x64 性能对照、语言包来源与许可复核、随版清单、故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。下一阶段为 R13 本机 Codex CLI 助手。macOS、Linux 实机验收归入 R14。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -87,18 +87,18 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | 语言或格式 | 首交范围 | 后续验收 | 轮次 |
 | --- | --- | --- | --- |
 | C、C++ | 基础编辑、语义着色、导航、补全、行内提示、诊断、重命名、格式化和工具链设置已在 Windows 验证 | 继续覆盖编译数据库、头文件和多文件工程 | R11 |
-| Rust | R12.5A 已验证 Cargo 工作区、导航、补全、诊断、跨包重命名与格式化 | 多语言资源与兼容性回归 | R12.6 |
+| Rust | R12.5A 已验证 Cargo 工作区、导航、补全、诊断、跨包重命名与格式化 | Windows 资源与兼容性回归通过，跨平台见 R14 | R12.6 |
 | JavaScript、TypeScript | 共用 TypeScript Language Server | 导入跳转、补全、引用、重命名、诊断和格式化已验证 | R12.4 |
 | Python | 语言包一次安装 Pyright 与 Ruff，可分别启停 | 解释器切换、导入跳转、补全、引用、重命名、诊断和格式化已验证 | R12.4 |
 | C#、Java、Swift | 可选语言包支持工程标志识别、工具路径检测、语法诊断、补全与当前文件内定义跳转 | 未提供跨文件类型分析，工具链可用性按平台记录 | R12.5D |
-| HTML、CSS | R12.5B 已验证标签、属性和值补全、自动闭合、结构和样式诊断、颜色预览、格式化 | 多语言资源与兼容性回归 | R12.6 |
-| Vue | R12.5B 已验证基础编辑与可独立停用的跨文件类型检查、组件与成员跳转、别名解析、模板／脚本／样式格式化 | 多语言资源与兼容性回归 | R12.6 |
-| Tailwind CSS | R12.5B 已验证工程识别、静态主题、类名与变体补全、色块预览 | 多语言资源与兼容性回归 | R12.6 |
+| HTML、CSS | R12.5B 已验证标签、属性和值补全、自动闭合、结构和样式诊断、颜色预览、格式化 | Windows 资源与兼容性回归通过，跨平台见 R14 | R12.6 |
+| Vue | R12.5B 已验证基础编辑与可独立停用的跨文件类型检查、组件与成员跳转、别名解析、模板／脚本／样式格式化 | Windows 资源与兼容性回归通过，跨平台见 R14 | R12.6 |
+| Tailwind CSS | R12.5B 已验证工程识别、静态主题、类名与变体补全、色块预览 | Windows 资源与兼容性回归通过，跨平台见 R14 | R12.6 |
 | Bash、Shell、PowerShell | 语法着色、诊断、补全和文件内定位，Bash / sh 支持 shfmt | 区分 Bash 与 PowerShell，Zsh 不套用 Bash 诊断和格式化 | R12.5D |
 | PHP、Ruby、SQL | 语法着色、诊断、补全与当前文件内定位，通用 SQL 支持格式化 | 方言扩展的解析结果按警告显示 | R12.5D |
-| XML、ARXML | R12.5C 已验证对象大纲、折叠、标签补全、语法与本地 XSD 校验、格式化 | 多语言资源与兼容性回归 | R12.6 |
-| JSON | R12.5C 已验证键大纲、属性与枚举补全、本地 Schema 校验，沿用 Prettier 格式化 | 多语言资源与兼容性回归 | R12.6 |
-| TOML、YAML | R12.5C 已验证大纲、折叠、键与值补全、诊断、Schema 校验和格式化 | 多语言资源与兼容性回归 | R12.6 |
+| XML、ARXML | R12.5C 已验证对象大纲、折叠、标签补全、语法与本地 XSD 校验、格式化 | Windows 资源与兼容性回归通过，跨平台见 R14 | R12.6 |
+| JSON | R12.5C 已验证键大纲、属性与枚举补全、本地 Schema 校验，沿用 Prettier 格式化 | Windows 资源与兼容性回归通过，跨平台见 R14 | R12.6 |
+| TOML、YAML | R12.5C 已验证大纲、折叠、键与值补全、诊断、Schema 校验和格式化 | Windows 资源与兼容性回归通过，跨平台见 R14 | R12.6 |
 | Dockerfile、Makefile | 文件名识别、语法着色、诊断和补全 | Dockerfile 指令补全、Makefile 目标定位与制表符缩进 | R12.5D |
 | Markdown | 源码着色、实时预览、并排与标题定位已验收 | 继续覆盖工作区图文链接和两套主题 | R07 |
 
@@ -450,11 +450,11 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 语言开发进度和用户安装状态分开。新增语言仅登记到可安装目录。核心语法随 Chert 提供，clangd、Prettier 和 JSON 服务沿用现有独立配置。其余语法不打进主程序。文件仍可直接按文本打开，首次提示和设置页调用同一安装流程。
 - 安装一次获得该语言已交付的整套能力。JavaScript / TypeScript 共用一套，Python 包含 Pyright 和 Ruff，Vue 包含模板和跨文件类型服务。Tailwind CSS 是独立的跨语言选配。仅支持着色的语言明确标为「仅语法」。编译器、解释器、运行时及工程依赖由用户管理。
 - 已安装按完整清单判定。旧版只装过工具的用户可以继续使用并一键补齐，保留原有设置。缓存按依赖共享，停用和卸载不影响其他语言，不删除用户自装工具。禁止启动时批量下载、扫描工作区预装或唤醒闲置服务。
-- R12.5D 之前已交付的 9 组语言包为 JavaScript / TypeScript、Python、Rust、HTML、CSS、Vue、XML / ARXML、TOML、YAML。上游语法原包按固定摘要校验，复用编辑器的 CodeMirror 模块。工具全部校验通过后才替换安装清单。R12.6 复核随版清单与安装可靠性。
+- R12.5D 之前已交付的 9 组语言包为 JavaScript / TypeScript、Python、Rust、HTML、CSS、Vue、XML / ARXML、TOML、YAML。上游语法原包按固定摘要校验，复用编辑器的 CodeMirror 模块。工具全部校验通过后才替换安装清单。R12.6 已复核 Windows 随版清单与安装可靠性。
 - 离线验证共用 `artifacts/r125packs/offline`，可通过 `CHERT_TEST_PACKS` 指定其他目录。按 `desktop/languages.ts` 的模块清单及 `desktop/languagePacks.cts` 的固定版本执行 `npm pack 包名@版本 --ignore-scripts`，保留语法包的 npm 文件名。工具原包沿用对应章节的文件名，含作用域的工具用短文件名。独立的旧版本、损坏包和迁移测试仍使用各章节的原始样本。
 - 构建后运行 `node checks/language-packs.mjs artifacts/r12-sources artifacts/r125packs/screens --online`。架构调整时新配置有 3 组内置和 15 组可安装，R12.5D 扩展至 19 组可安装。验证 Python、XML 在线安装，其余语言离线安装，旧版 Python 迁移、缺少 Ruff 时回滚、保留停用设置、语法文件或托管工具目录缺失后的补齐、重启、共享、卸载和重新安装。浅深两套主题验证 18 种扩展名的实际着色。
 - Windows 桌面回归覆盖 JS / TS、Python、Rust、网页语言和配置文件的补全、诊断、格式化与资源释放。MicaStudio 的 Vue 组件跨文件补全与别名跳转通过，S32K324 的 `Com.arxml` 识别 291 个大纲项，`Ecu_Extract.arxml` 的 8 个 XSD 警告可定位。验证前后源文件内容一致。
-- `node checks/web-languages.mjs --vue-types --idle` 验证 HTML 与 CSS 共用 1 个工作线程，空闲约 31 秒后回收。Vue 类型分析进程本次工作集抽样 326,900 KiB，空闲约 36 秒后退出。该抽样不代表整组进程占用。R12.6 继续量测不同工程下的整体内存和启动开销。
+- `node checks/web-languages.mjs --vue-types --idle` 验证 HTML 与 CSS 共用 1 个工作线程，空闲约 31 秒后回收。Vue 类型分析进程本次工作集抽样 326,900 KiB，空闲约 36 秒后退出。该抽样不代表整组进程占用。不同工程的整体内存和启动开销见 R12.6。
 - 与 `c7bfa955b4` 使用相同 Vite 生产构建参数比较，前端 JavaScript 合计从 2,038,912 降至 1,727,298 字节，16 个可选语法模块全部移出。构建时检查可选模块是否被间接引入。这组数据仅衡量前端脚本体积。
 
 #### R12.5D 其余语言（Windows 当前文件分析已验证）
@@ -463,7 +463,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 补全来源为当前文档标识符、语法关键字及常用指令。按唯一同名声明做文件内定义跳转，重名时不猜测，Dockerfile 仅提供指令补全与语法分析。检测项目文件及本机工具路径，不执行工程脚本、不索引依赖、不启动外部语言服务器。尚无工程级类型检查或跨文件解析。Windows 本机检测到 dotnet、PowerShell、Git Bash 和 mingw32-make，未验证 JDK、Swift、PHP、Ruby 或 Docker 的实际构建。
 - SQL 采用通用语法与 sql-formatter，Shell 使用 shfmt WASM 格式化。Makefile 默认使用制表符，用户显式设置优先。SQL 和 PowerShell 语法问题默认警告，其余默认错误。用系统 PowerShell Parser 对照 GitUtils.ps1，原生解析无错误，上游语法对变量路径产生 16 条不确定项。该类单列为可配置规则，默认隐藏，缺少语法标记仍提示。
 - 在线运行 `node checks/local-languages.mjs --online`。离线包按 `desktop/localAssets.cts` 固定版本从 npm 官方仓库取得原始 tgz，集中放入 `artifacts/r125d/offline` 或用 `CHERT_LOCAL_PACKS` 指定目录。运行 `node checks/local-languages.mjs --idle --studio=E:/Project/e_AutosarStudio`，使用 GitUtils.ps1 和 BridgeServer.CodeGeneration.cs 的临时副本，覆盖安装、重启、实际编辑、诊断清除、格式化、停用、共享、卸载、超限及空闲释放。Windows 模拟短时和持续文件占用，验证自动重试和失败保留原有语言包。语言包回归另验证旧版 SQL 迁移及损坏包拦截。
-- 10 组共用的运行时、语法和格式化工具合计 14 个可选原包，压缩后共 4,950,341 字节。未安装和仅安装时均未启动分析线程。实测顺序打开 10 类样例时共 1 个线程，空闲约 30 秒后为 0。Windows 开发版一次抽样中，Electron 报告的进程工作集合计约 454 MiB（纯文本）、601 MiB（依次打开 10 组样例后）、497 MiB（继续验证真实文件及编辑后空闲 30 秒）。受窗口与文件内容影响，不能作为单个语言包的内存用量，R12.6 继续对照测量。
+- 10 组共用的运行时、语法和格式化工具合计 14 个可选原包，压缩后共 4,950,341 字节。未安装和仅安装时均未启动分析线程。实测顺序打开 10 类样例时共 1 个线程，空闲约 30 秒后为 0。Windows 开发版一次抽样中，Electron 报告的进程工作集合计约 454 MiB（纯文本）、601 MiB（依次打开 10 组样例后）、497 MiB（继续验证真实文件及编辑后空闲 30 秒）。受窗口与文件内容影响，不能作为单个语言包的内存用量，R12.6 的对照测量见下文。
 
 #### 逐语言优化默认诊断策略（LG-05）
 
@@ -483,6 +483,14 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 用户主动安装时从官方发布渠道下载已验证版本，保留离线导入与本机工具选择。启动和打开工程时不联网检查更新，不自动追踪上游最新版。
 - 验证一次安装、停用、卸载、重启恢复和旧版迁移。模拟断网、包损坏与启动失败，保留可用版本和设置，保护共享依赖与用户自备工具。
 - 暂缓独立更新通道、历史版本一键回退和用户锁定版本。若出现需要脱离主程序频繁分发修复的情况，再单独评估。
+
+##### Windows 随版来源与许可复核（LG-06）
+
+- 构建从安装器使用的版本登记、npm 与 Cargo 锁文件、查询来源说明生成 `dist/language-packages.json`，并输出 `language-core-licenses.txt` 和 `language-licenses.txt`。清单区分内置组件、按需资源和旧版兼容项。无需维护远端清单，启动时不会查询上游。三份文件本轮合计约 110 KiB，重复启动未重写清单。
+- 3 组内置语言核对了 9 个 CodeMirror / Lezer 包、5 个 Tree-sitter 库、Zed 的 C/C++ 查询和 Doxygen。6 份查询文件与 [固定提交](backend/queries/UPSTREAM.md) 一致。clangd、clang-format 等本机程序不作为随包文件计入。
+- 19 组可选语言与 15 项工具配置涉及 89 份当前资源，另有 3 份兼容工具和 2 份旧语法包。共 94 份，按版本去重。比对了 npm 官方元数据中的 88 份原包、[Ruff 的 Windows wheel](https://pypi.org/project/ruff/0.17.8/)、[rust-analyzer](https://github.com/rust-lang/rust-analyzer/releases) 与 [Taplo](https://github.com/tamasfe/taplo/releases) 各两个版本、[W3C xml.xsd](https://www.w3.org/2001/xml.xsd) 的来源和摘要。
+- 安装时保留 Prettier 和 VS Code 组件的第三方声明。组合工具新增声明放在已校验的模块目录外，旧版安装仍可使用。随版补齐 l10n、saxes、10 个底层语法解析器、Shell 格式化与 XML 依赖的许可说明。复核范围为语言组件，完整应用的安装包、签名和其他平台另行验收。
+- Windows x64 运行 `node scripts/build.mjs` 和 `node checks/language-recovery.mjs --release`。后者复用下文离线样本，另读取 `artifacts/r12-sources`、`artifacts/r12-support/sources` 和 `artifacts/r125a/sources/previous.zip`。验证清单与构建一致、94 份摘要、npm 版本与许可、10 个解析器的二进制及源码提交、安装目录中 93 份原包声明。测试进程内分别改错来源、摘要、版本、许可及共享依赖，均被拒绝。未断开系统网络。
 
 ##### Windows 语言包故障恢复验收
 
