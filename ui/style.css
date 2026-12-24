@@ -1315,67 +1315,64 @@ footer {
 :root[data-theme='dark'] .git-mark:is([data-kind='A'], [data-kind='?']) { color: #8cdbab; }
 :root[data-theme='dark'] .git-mark:is([data-kind='D'], [data-kind='U']) { color: #ffa7b4; }
 
-.code-editor, .git-conflict {
-  --code-canvas: #ffffff;
-  --code-ink: #18202a;
-  --code-gutter: #57647a;
-  --code-gutter-surface: #f5f7fa;
-  --code-symbol-weight: 600;
-  --code-line: #f4f6fa;
-  --code-edge: #dce4ee;
-  --code-selection: #eaf2ff;
+.code-editor, .git-diff, .git-conflict {
+  --code-canvas: #fcfdff;
+  --code-ink: #121821;
+  --code-gutter: #647084;
+  --code-gutter-surface: #f6f8fc;
+  --code-line: #eff4fd;
+  --code-edge: #d3dce9;
+  --code-selection: #d4e6ff;
   --code-selection-edge: #9fbce0;
-  --syntax-key: #a21543;
-  --syntax-directive: #77308e;
-  --syntax-type: #1649ad;
-  --syntax-macro: #804217;
-  --syntax-fn: #08635d;
-  --syntax-str: #306133;
-  --syntax-num: #914404;
-  --syntax-comment: #6a6e71;
-  --syntax-doc-tag: #596665;
-  --syntax-member: #304a64;
-  --syntax-parameter: #694159;
-  --syntax-definition: #354f92;
-  --syntax-operator: #51555e;
-  --syntax-punctuation: #51555e;
-  --indent-guide: #cad5e4;
-  --syntax-bracket-1: #805269;
-  --syntax-bracket-2: #426576;
-  --syntax-bracket-3: #765d38;
-  --syntax-bracket-4: #546c50;
-  --syntax-bracket-5: #536582;
-  --syntax-bracket-6: #6c5d79;
+  --syntax-key: #920033;
+  --syntax-directive: #8c227f;
+  --syntax-type: #0052d6;
+  --syntax-macro: #994500;
+  --syntax-fn: #005f39;
+  --syntax-str: #5c6800;
+  --syntax-num: #7020c5;
+  --syntax-comment: #65707e;
+  --syntax-doc-tag: #526881;
+  --syntax-member: #384961;
+  --syntax-parameter: #413457;
+  --syntax-definition: #184461;
+  --syntax-operator: #3e4b60;
+  --syntax-punctuation: #536071;
+  --indent-guide: var(--code-edge);
+  --syntax-bracket-1: #4e5c72;
+  --syntax-bracket-2: #365d78;
+  --syntax-bracket-3: #6e5079;
+  --syntax-bracket-4: #465d72;
+  --syntax-bracket-5: #455e73;
+  --syntax-bracket-6: #645473;
 }
-.code-editor.dark-code, :root[data-theme='dark'] .git-conflict {
-  --code-canvas: #1c2127;
-  --code-ink: #dce4ec;
-  --code-gutter: #8492a0;
+.code-editor.dark-code, :root[data-theme='dark'] :is(.git-diff, .git-conflict) {
+  --code-canvas: #191f27;
+  --code-ink: #e6edf5;
+  --code-gutter: #8b9aab;
   --code-gutter-surface: var(--code-canvas);
-  --code-symbol-weight: 400;
-  --code-line: #272f38;
-  --code-edge: #303a46;
-  --code-selection: #354856;
+  --code-line: #242e3c;
+  --code-edge: #364351;
+  --code-selection: #2c3f56;
   --code-selection-edge: #526777;
-  --syntax-key: #ff6e97;
-  --syntax-directive: #ff759b;
-  --syntax-type: #63e2eb;
-  --syntax-macro: #58dbf7;
-  --syntax-fn: #93e690;
-  --syntax-str: #d6c99e;
-  --syntax-num: #c39bff;
-  --syntax-comment: #8d99a5;
-  --syntax-doc-tag: #a1ad98;
-  --syntax-member: #a9c2ce;
-  --syntax-parameter: #d9a990;
-  --syntax-definition: #a3ceff;
-  --syntax-operator: #ff87a5;
-  --syntax-punctuation: #bac4cf;
-  --indent-guide: #39434e;
-  --syntax-bracket-1: #dc9aaf;
-  --syntax-bracket-2: #86c5d8;
-  --syntax-bracket-3: #c9b884;
-  --syntax-bracket-4: #8fc6a0;
+  --syntax-key: #ff83a9;
+  --syntax-directive: #9ec1ff;
+  --syntax-type: #61dffc;
+  --syntax-macro: #ffac72;
+  --syntax-fn: #97e894;
+  --syntax-str: #e4d99b;
+  --syntax-num: #c7a2ff;
+  --syntax-comment: #8b9aaa;
+  --syntax-doc-tag: #a4b8c9;
+  --syntax-member: #b6cbde;
+  --syntax-parameter: #e6bc9e;
+  --syntax-definition: #aecaff;
+  --syntax-operator: #d4b9c8;
+  --syntax-punctuation: #b4c1cf;
+  --syntax-bracket-1: #c8b1c4;
+  --syntax-bracket-2: #91c3d8;
+  --syntax-bracket-3: #c9be9f;
+  --syntax-bracket-4: #a5c6b6;
   --syntax-bracket-5: #99b8e5;
   --syntax-bracket-6: #b9a6e0;
 }
@@ -1401,6 +1398,7 @@ footer {
 .cpp-ink-key,
 .cpp-ink-modifier {
   color: var(--syntax-key);
+  font-weight: 600;
 }
 .cpp-ink-parameter {
   color: var(--syntax-parameter);

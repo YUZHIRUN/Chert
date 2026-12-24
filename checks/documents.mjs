@@ -168,6 +168,58 @@ const tab = (name) => panel().getByRole('tab', { name, exact: true })
 const choice = (group, label) =>
   panel().getByRole('group', { name: group }).getByRole('button', { name: label, exact: true })
 const outline = () => page.getByRole('dialog', { name: '当前文件大纲' })
+async function checkCodePalette(theme) {
+  await editor().focus()
+  await page.keyboard.press('Control+Home')
+  const comment = editor().locator('.cpp-ink-comment').filter({ hasText: 'Nested comment' }).first()
+  const color = node => getComputedStyle(node).color
+  const normal = await comment.evaluate(color)
+  assert.notEqual(normal, await editor().evaluate(color))
+  await page.keyboard.press('Control+a')
+  await editor().locator('.cm-chert-selection').first().waitFor()
+  const contrast = await page.locator('.code-editor').evaluate((element) => {
+    const styles = getComputedStyle(element)
+    const luminance = (hex) => {
+      const coefficients = [0.2126, 0.7152, 0.0722]
+      return coefficients.reduce((sum, coefficient, index) => {
+        const offset = 1 + index * 2
+        const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255
+        const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+        return sum + coefficient * linear
+      }, 0)
+    }
+    const selected = getComputedStyle(element.querySelector('.cm-chert-selection'))
+    const syntaxColors = Array.from(styles).filter(name => name.startsWith('--syntax-'))
+    const ratio = (foreground, background, source = styles) => {
+      const ink = luminance(source.getPropertyValue(foreground).trim())
+      const surface = luminance(styles.getPropertyValue(background).trim())
+      return (Math.max(ink, surface) + 0.05) / (Math.min(ink, surface) + 0.05)
+    }
+    return {
+      minimum: Math.min(...[...syntaxColors, '--code-ink'].flatMap(name => [
+        ratio(name, '--code-canvas'), ratio(name, '--code-line'), ratio(name, '--code-selection', selected),
+      ])),
+      keyword: ratio('--syntax-key', '--code-canvas'),
+      syntaxColors: syntaxColors.length,
+      editor: styles.backgroundColor,
+      gutter: getComputedStyle(element.querySelector('.cm-gutters')).backgroundColor,
+      minimap: getComputedStyle(element.querySelector('.editor-minimap')).backgroundColor,
+    }
+  })
+  assert.equal(await comment.evaluate(color), await editor().evaluate(color))
+  await page.keyboard.press('Control+Home')
+  assert.equal(await comment.evaluate(color), normal)
+  assert.equal(contrast.syntaxColors, 20)
+  assert.equal(contrast.editor, contrast.minimap)
+  if (theme === '浅色') assert.notEqual(contrast.editor, contrast.gutter)
+  assert.ok(contrast.minimum >= 4.5, String(contrast.minimum))
+  assert.ok(contrast.keyword >= 7, String(contrast.keyword))
+  const keyword = editor().locator('.cpp-ink-key').getByText('if', { exact: true }).first()
+  assert.equal(await keyword.evaluate(node => getComputedStyle(node).fontWeight), '600')
+  console.log(theme + '正文、当前行、选区最低对比度 ' + contrast.minimum.toFixed(2) +
+    ':1，关键字对比度 ' + contrast.keyword.toFixed(2) + ':1。')
+}
+
 async function openTree() {
   const button = buttons('工程文件树')
   if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click()
@@ -605,6 +657,7 @@ try {
   await panel().getByRole('button', { name: '完成' }).click()
   await functionName.waitFor()
   console.log('C/C++ 默认 Tree-sitter、条件编译 case、声明类型、单色回退、缩进线和小地图配色通过。')
+  await checkCodePalette('深色')
   await buttons('工作台设置').click()
   await tab('外观').click()
   await choice('文件图标', '类型彩色').click()
@@ -631,37 +684,7 @@ try {
   assert.equal(await functionName.evaluate(symbolMatchesLineWeight), true)
   assert.equal(await cppGlyph.evaluate(fileTone), '#195daf')
   await file('着色.c').locator('.chert-file-glyph[data-type="c"]').waitFor()
-  const contrast = await page.locator('.code-editor').evaluate((element) => {
-    const styles = getComputedStyle(element)
-    const luminance = (hex) => {
-      const coefficients = [0.2126, 0.7152, 0.0722]
-      return coefficients.reduce((sum, coefficient, index) => {
-        const offset = 1 + index * 2
-        const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255
-        const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
-        return sum + coefficient * linear
-      }, 0)
-    }
-    const backgrounds = ['--code-canvas', '--code-line', '--code-selection']
-      .map((name) => luminance(styles.getPropertyValue(name).trim()))
-    const syntaxColors = Array.from(styles).filter((name) => name.startsWith('--syntax-'))
-    const foregrounds = [...syntaxColors, '--code-ink']
-      .map((name) => luminance(styles.getPropertyValue(name).trim()))
-    return {
-      minimum: Math.min(...foregrounds.flatMap((value) =>
-        backgrounds.map((background) => (background + 0.05) / (value + 0.05)),
-      )),
-      syntaxColors: syntaxColors.length,
-      editor: styles.backgroundColor,
-      gutter: getComputedStyle(element.querySelector('.cm-gutters')).backgroundColor,
-      minimap: getComputedStyle(element.querySelector('.editor-minimap')).backgroundColor,
-    }
-  })
-  assert.equal(contrast.syntaxColors, 20)
-  assert.equal(contrast.editor, contrast.minimap)
-  assert.notEqual(contrast.editor, contrast.gutter)
-  assert.ok(Number.isFinite(contrast.minimum) && contrast.minimum >= 4.5, String(contrast.minimum))
-  console.log('浅深色标记与图标类型一致，浅色正文、当前行、选区对比度最低 ' + contrast.minimum.toFixed(2) + ':1。')
+  await checkCodePalette('浅色')
   assert.deepEqual(errors, [])
 } catch (error) {
   if (page && !page.isClosed()) {

@@ -146,13 +146,19 @@ try {
         if (line) {
           firstEdit ??= time
           const box = editor.getBoundingClientRect()
-          const font = (element) => {
+          const font = (element, weight) => {
             const style = getComputedStyle(element)
-            return [style.fontFamily, style.fontSize, style.fontWeight, style.fontStyle].join('/')
+            return [style.fontFamily, style.fontSize, weight ?? style.fontWeight, style.fontStyle].join('/')
           }
+          const content = document.createRange()
+          content.selectNodeContents(line)
           frames.push({
+            width: content.getBoundingClientRect().width,
             font: font(line),
-            markedFonts: [...line.querySelectorAll('.cpp-syntax-token, .cpp-semantic-token')].map(font),
+            keywordFont: font(line, '600'),
+            markedFonts: [...line.querySelectorAll('.cpp-syntax-token, .cpp-semantic-token')].map(token => ({
+              text: token.textContent, font: font(token),
+            })),
             syntax: editor.querySelectorAll('.cpp-syntax-token').length,
             semantic: editor.querySelectorAll('.cpp-semantic-token').length,
             compileStatus: document.querySelector('.compilation-status')?.textContent,
@@ -177,8 +183,13 @@ try {
     '着色更新期间编辑区位置和高度稳定')
   assert.ok(samples.every((sample) => sample.tabWidth === initialTabWidth), '未保存标记不改变标签宽度')
   assert.ok(samples.some(({ markedFonts }) => markedFonts.length), '当前行确实获得了着色')
-  assert.ok(samples.every(({ font, markedFonts }) => markedFonts.every((marked) => marked === font)),
-    '当前行在添加语法及语义标记前后保持相同的字体、字重和字形')
+  // Chromium rounds each text run separately when syntax and semantic spans arrive.
+  const widths = samples.map(sample => sample.width)
+  assert.ok(Math.max(...widths) - Math.min(...widths) < 0.125, '关键字着色时行宽变化应小于 1/8 像素')
+  assert.ok(samples.some(sample => sample.markedFonts.some(token => token.text === 'static')))
+  assert.ok(samples.every(({ font, keywordFont, markedFonts }) =>
+    markedFonts.every(token => token.font === (token.text === 'static' ? keywordFont : font))),
+    '只有关键字使用半粗体，其他标记在着色前后保持相同的字体、字重和字形')
   await mark('pending', 'variable').waitFor()
   await open('types.h')
   await mark('Counter', 'class').waitFor()

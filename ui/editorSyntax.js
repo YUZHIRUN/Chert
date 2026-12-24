@@ -66,15 +66,13 @@ const langs = {
 }
 const syntaxRules = [
   {
-    tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword],
+    tag: [tags.keyword, tags.controlKeyword, tags.operatorKeyword, tags.modifier],
     color: 'var(--syntax-key)',
     fontWeight: '600',
   },
-  { tag: tags.modifier, color: 'var(--syntax-key)', fontWeight: '600', fontStyle: 'italic' },
   {
     tag: [tags.typeName, tags.className, tags.namespace, tags.tagName],
     color: 'var(--syntax-type)',
-    fontWeight: 'var(--code-symbol-weight)',
   },
   { tag: [tags.propertyName, tags.attributeName, tags.labelName], color: 'var(--syntax-member)' },
   { tag: [tags.processingInstruction, tags.meta, tags.annotation, tags.moduleKeyword], color: 'var(--syntax-directive)' },
@@ -90,7 +88,6 @@ const syntaxRules = [
       tags.macroName,
     ],
     color: 'var(--syntax-fn)',
-    fontWeight: 'var(--code-symbol-weight)',
   },
   {
     tag: [tags.string, tags.character, tags.regexp, tags.attributeValue],
@@ -100,7 +97,7 @@ const syntaxRules = [
     tag: [tags.number, tags.bool, tags.atom, tags.null, tags.constant(tags.variableName)],
     color: 'var(--syntax-num)',
   },
-  { tag: tags.comment, color: 'var(--syntax-comment)', fontStyle: 'italic' },
+  { tag: tags.comment, color: 'var(--syntax-comment)' },
   { tag: tags.operator, color: 'var(--syntax-operator)' },
   { tag: [tags.punctuation, tags.separator, tags.bracket], color: 'var(--syntax-punctuation)' },
   { tag: tags.squareBracket, color: 'var(--syntax-bracket-2)' },

@@ -351,23 +351,21 @@ onBeforeUnmount(destroy)
   --diff-added-edge: #35965d;
   --diff-removed: #fbe8e9;
   --diff-removed-edge: #c46877;
-  --diff-selection: #dceaff;
+  --diff-selection: var(--code-selection);
   --diff-selection-edge: #7198cf;
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--code-canvas, var(--canvas));
+  background: var(--code-canvas);
 }
 :global([data-theme='dark'] .git-diff) {
-  --code-canvas: #1c2127;
   --diff-added: #20382e;
   --diff-added-ink: #78d9a6;
   --diff-added-edge: #65bb89;
   --diff-removed: #392632;
   --diff-removed-edge: #d68193;
-  --diff-selection: #314c6b;
   --diff-selection-edge: #658cb8;
 }
 .git-diff:focus { outline: none; }
@@ -390,10 +388,10 @@ onBeforeUnmount(destroy)
 .git-diff-tools { display: flex; align-items: center; gap: 3px; padding-inline: 6px; border-inline-end: 1px solid var(--fine); }
 .git-diff-tools button { display: grid; place-items: center; width: 27px; height: 26px; border-radius: 6px; color: var(--muted); }
 .git-diff-tools button:enabled:hover, .git-diff-tools button[aria-pressed='true']:enabled { color: var(--accent-text); background: var(--hover); }
-.git-diff-host :deep(.cm-mergeView) { flex: 1; width: 100%; height: 100%; overflow: hidden; color: var(--text); font-size: var(--code-size);
+.git-diff-host :deep(.cm-mergeView) { flex: 1; width: 100%; height: 100%; overflow: hidden; color: var(--code-ink); font-size: var(--code-size);
   background: linear-gradient(to right, transparent calc(50% - 0.5px), var(--line) calc(50% - 0.5px), var(--line) calc(50% + 0.5px), transparent calc(50% + 0.5px));
 }
-.git-diff-single > :deep(.cm-editor) { flex: 1; min-width: 0; height: 100%; color: var(--text); font-size: var(--code-size); }
+.git-diff-single > :deep(.cm-editor) { flex: 1; min-width: 0; height: 100%; color: var(--code-ink); font-size: var(--code-size); }
 .git-diff-single > :deep(.cm-editor .cm-scroller) { overflow: auto; font-family: var(--editor-font); line-height: 1.55; }
 .git-diff-host :deep(.cm-mergeViewEditors) { height: 100%; }
 
@@ -422,11 +420,13 @@ onBeforeUnmount(destroy)
   border-inline-start: 2px solid var(--fine);
   cursor: default;
 }
+.git-diff-host :deep(.cm-editor) { color: var(--code-ink); }
+.git-diff-host :deep(.cm-editor .cm-lineNumbers .cm-gutterElement:not(.cm-activeLineGutter)) { color: var(--code-gutter); }
 .git-diff-host :deep(.cm-gutters) {
   position: sticky;
   left: 0;
   z-index: 4;
-  background: var(--code-gutter-surface, var(--code-canvas, var(--canvas)));
+  background: var(--code-gutter-surface);
   border: 0;
   color: var(--muted);
 }

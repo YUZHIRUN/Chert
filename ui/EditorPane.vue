@@ -350,6 +350,14 @@ function foldMarker(expanded) {
 }
 const foldControls = foldGutter({ markerDOM: foldMarker })
 
+// CodeMirror paints selections separately, so native ::selection misses secondary ranges.
+const selectedText = Decoration.mark({ class: 'cm-chert-selection' })
+const selectionInk = EditorView.outerDecorations.compute(['selection'], ({ selection }) => {
+  if (selection.ranges.length === 1 && selection.main.empty) return Decoration.none
+  return Decoration.set(selection.ranges.filter(range => !range.empty)
+    .map(range => selectedText.range(range.from, range.to)))
+})
+
 function theme() {
   return [
     EditorView.theme({}, { dark: props.dark }),
@@ -556,6 +564,7 @@ function show(tab) {
         restoreViewport,
         EditorState.allowMultipleSelections.of(true),
         drawSelection(),
+        selectionInk,
         highlightSpecialChars(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
@@ -1139,8 +1148,12 @@ defineExpose({
   background: var(--code-selection) !important;
   box-shadow: inset 0 -1px var(--code-selection-edge);
 }
+.code-editor :deep(.cm-chert-selection) {
+  --syntax-comment: var(--code-ink);
+}
 .code-editor :deep(.cpp-semantic-token .cpp-syntax-token) {
   color: inherit;
+  font-weight: inherit;
 }
 .code-editor :deep(.editor-minimap) {
   background: var(--code-canvas);
