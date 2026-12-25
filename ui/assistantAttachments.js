@@ -1,0 +1,86 @@
+const imageFormats = [
+  ['image/png', [137,80,78,71,13,10,26,10]],
+  ['image/jpeg', [255,216,255]],
+  ['image/gif', [71,73,70,56]],
+  ['image/webp', [82,73,70,70]],
+]
+const megabyte = 1024 * 1024
+
+export function referenceLabel(name) {
+  return name.split('/').at(-1).replace(/#L(\d+)-L(\d+)$/, (_,start,end) =>
+    ':' + start + (start === end ? '' : '–' + end))
+}
+
+export function messageParts(turn) {
+  const parts = []
+  const files = []
+  let position = 0
+  const names = turn.attachments || (turn.attachment ? [turn.attachment] : [])
+  names.forEach((name,index) => {
+    const offset = turn.offsets?.[index]
+    if (!Number.isInteger(offset) || offset < position || offset > turn.input.length) {
+      files.push({ name, label:name })
+      return
+    }
+    if (offset > position) parts.push({ text:turn.input.slice(position,offset) })
+    parts.push({ name, label:referenceLabel(name), inline:true })
+    position = offset
+  })
+  if (position < turn.input.length) parts.push({ text:turn.input.slice(position) })
+  return parts.concat(files)
+}
+
+export function checkAttachments(items, message = '') {
+  if (items.length > 8) throw Error('每条消息最多添加 8 个附件。')
+  let size = 0
+  let length = message.length
+  for (const item of items) {
+    if (item.data) size += item.data.length * 3 / 4 - (item.data.endsWith('==') ? 2 : item.data.endsWith('=') ? 1 : 0)
+    else if (!item.text || item.text.length > 24000 || item.text.includes('\0'))
+      throw Error(item.name + ' 为空、过长或非文本，请改用选区。')
+    length += item.name.length + (item.text?.length || 0) + 14
+  }
+  if (size > 8 * megabyte) throw Error('图片合计不能超过 8 MB。')
+  if (length > 32768) throw Error('消息和附件文字合计超过 32768 个字符。')
+}
+
+function decode(bytes, name) {
+  const encoding = bytes[0] === 255 && bytes[1] === 254 ? 'utf-16le'
+    : bytes[0] === 254 && bytes[1] === 255 ? 'utf-16be' : 'utf-8'
+  let text
+  try { text = new TextDecoder(encoding, {fatal:true}).decode(bytes) }
+  catch {
+    try { text = new TextDecoder('gb18030', {fatal:true}).decode(bytes) }
+    catch { throw Error(name + ' 编码不支持，请使用 UTF-8 文本。') }
+  }
+  if (/[\x00-\x08\x0e-\x1f]/.test(text)) throw Error('无法读取二进制文件 ' + name)
+  return text
+}
+
+export async function readAttachments(files, api, slots) {
+  if (files.length > slots) throw Error('每条消息最多添加 8 个附件。')
+  const items = []
+  for (const file of files) {
+    const name = file.name || '粘贴的图片'
+    if (!file.size || file.size > 8 * megabyte) throw Error(name + ' 为空或超过 8 MB。')
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const format = imageFormats.find(([,signature]) => signature.every((value,index) => bytes[index] === value))
+    if (format && (format[0] !== 'image/webp' || String.fromCharCode(...bytes.subarray(8,12)) === 'WEBP')) {
+      const image = await createImageBitmap(file, {resizeWidth:1,resizeHeight:1}).catch(() => null)
+      if (!image) throw Error('无法读取图片 ' + name)
+      image.close()
+      items.push({ name, mimeType:format[0], data:bytes.toBase64() })
+    } else if (/\.(pdf|docx|xlsx|pptx)$/i.test(name)) {
+      const result = await api('document', { format:name.split('.').at(-1).toLowerCase(), data:bytes.toBase64(), slots:slots - items.length })
+      if (result.pages) result.pages.forEach((data, index) => items.push({ name:name + ' · 第 ' + (index+1) + ' 页', mimeType:'image/png', data }))
+      else items.push({ name, text:result.text })
+    } else {
+      if (file.type.startsWith('image/') && !/\.svg$/i.test(name)) throw Error('图片支持 PNG、JPEG、GIF 和 WebP。')
+      if (file.size > 96000) throw Error(name + ' 过长，请改用选区。')
+      items.push({ name, text:decode(bytes, name) })
+    }
+    if (items.length > slots) throw Error('附件数量超限，请减少附件或 PDF 页数。')
+    checkAttachments(items)
+  }
+  return items
+}

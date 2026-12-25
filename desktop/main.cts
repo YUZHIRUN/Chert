@@ -11,7 +11,7 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 import { readFileSync, statSync } from 'node:fs'
-import { writeFile, rename, mkdir, realpath, stat, open as openHandle } from 'node:fs/promises'
+import { writeFile, rename, rm, mkdir, realpath, stat, open as openHandle } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gitRequest } from './git.cjs'
@@ -110,6 +110,7 @@ function remember(folder: string) {
 
 async function openRoot(state: WindowState, path: string, append = false) {
   const entry = isIarProject(path) && (await stat(path)).isFile() ? await realpath(path) : undefined
+  if (!append) await releaseAssistant(state)
   const folder = await state.workspace.root(entry ? dirname(entry) : path, append)
   if (entry) state.iarEntries.set(folder, entry)
   else state.iarEntries.delete(folder)
@@ -133,6 +134,100 @@ function authorized(event: IpcMainInvokeEvent | IpcMainEvent) {
 function handle(name: string, action: (state: WindowState, ...args: any[]) => unknown) {
   ipcMain.handle('chert:' + name, (event, ...args) => action(authorized(event), ...args))
 }
+
+let assistant: import('./assistant.cjs').Assistant | undefined
+let assistantEnabled = true
+let changingAssistant = false
+const disabledFlag = () => join(app.getPath('userData'), 'assistant-disabled')
+
+async function releaseAssistant(state: WindowState, removing?: string) {
+  if (removing && !assistant?.owns(state.win.id, removing)) return
+  if (assistant?.busy(state.win.id)) throw Error('请先停止该窗口中的助手任务。')
+  if (assistant) {
+    const current = state.workspace.roots.find(root => assistant?.owns(state.win.id, root))
+    if (!current) return
+    await assistant.shutdown(state.win.id)
+    if (!state.win.isDestroyed()) state.win.webContents.send('chert:assistantEvent', { root: current, type: 'reset' })
+  }
+}
+
+handle('enableAssistant', async (state, enabled: boolean) => {
+  if (typeof enabled !== 'boolean' || changingAssistant) throw Error('助手设置正在更新。')
+  if (enabled === assistantEnabled) return
+  changingAssistant = true
+  try {
+    if (enabled) await rm(disabledFlag(), { force: true })
+    else {
+      if (assistant?.busy() && !await confirmAction(state, {
+        title: '停止当前任务并关闭 Chert Agent？', detail: '此设置会对所有窗口生效。', confirmLabel: '停止并关闭', cancelLabel: '取消',
+      })) return
+      await writeFile(disabledFlag(), '')
+      await assistant?.shutdown()
+    }
+    assistantEnabled = enabled
+    for (const other of windows.values()) {
+      if (!other.win.isDestroyed()) other.win.webContents.send('chert:assistantEnabled', enabled)
+    }
+  } finally {
+    changingAssistant = false
+  }
+})
+
+handle('assistant', async (state, query) => {
+  const { win, workspace } = state
+  const enabled = () => assistantEnabled && !changingAssistant && !state.closing && !win.isDestroyed()
+  if (!enabled()) throw Error('助手未启用。')
+  if (['setup', 'guide', 'installSkill'].includes(query?.action)) {
+    const { setupInfo, assistantGuides, skillStatus } = await import('./assistant.cjs')
+    if (!enabled()) throw Error('助手未启用。')
+    if (query.action === 'setup') return setupInfo(workspace.roots)
+    if (query.agent !== 'codex' && query.agent !== 'antigravity') throw Error('未知助手。')
+    if (query.action === 'guide') return shell.openExternal(assistantGuides[query.agent as keyof typeof assistantGuides])
+    const info = await skillStatus()
+    if (info.installed || info.conflict) return info
+    if (!await confirmAction(state, {
+      title: '安装 Chert 工作台技能？', primary: true, confirmLabel: '确认安装', cancelLabel: '取消',
+      detail: '将为支持共享技能的本机助手创建以下说明文件，适用于所有工程。\n' + info.path,
+    }) || !enabled()) return { cancelled: true }
+    return skillStatus(undefined, true)
+  }
+  const current = () => assistantEnabled && !changingAssistant && !state.closing && !win.isDestroyed() &&
+    workspace.roots.includes(query?.root)
+  if (!current()) throw Error('请先启用助手并打开工程。')
+  if (query.action === 'reference') {
+    if (typeof query.path !== 'string' || !isAbsolute(query.path) || !within(query.root, query.path))
+      throw Error('请在当前工程中选择文件。')
+    const file = await realpath(query.path)
+    if (!within(query.root, file) || relative(file, query.path) !== '') throw Error('不支持引用指向其他位置的链接。')
+    const bytes = await readLimitedFile(file, 8, '附件')
+    if (!current()) throw Error('工程已关闭。')
+    return bytes
+  }
+  if (query.action === 'document') {
+    const { readDocument } = await import('./assistantDocuments.cjs')
+    const contents = await readDocument(query.format, query.data, query.slots)
+    if (!current()) throw Error('工程已关闭。')
+    return contents
+  }
+  const { Assistant } = await import('./assistant.cjs')
+  if (!current()) throw Error('工程已关闭。')
+  assistant ??= new Assistant(join(app.getPath('userData'), 'assistant-v1'))
+  return assistant.request({
+    id: win.id, roots: workspace.roots, current,
+    confirmReset: () => confirmAction(state, {
+      title: '使用 1 张 Codex 重置卡？', confirmLabel: '使用 1 张', cancelLabel: '取消',
+      detail: '这会重置当前登录账号的 Codex 额度。使用后无法撤销。',
+    }),
+    confirmFull: (label, file) => confirmAction(state, {
+      title: '允许 ' + label + ' 完全访问？',
+      detail: query.root + '\n' + file + '\n将关闭 CLI 沙箱和操作审批，助手可读写工程外文件并执行命令。此选择将在此工程中保留。',
+      confirmLabel: '允许完全访问', cancelLabel: '取消',
+    }),
+    send: event => {
+      if (!win.isDestroyed()) win.webContents.send('chert:assistantEvent', event)
+    },
+  }, query)
+})
 
 let gitMutations = Promise.resolve<unknown>(undefined)
 handle('git', (state, directory: string, action: string, options?: {
@@ -246,6 +341,7 @@ handle('initial', async (state) => {
     }
   }
   return {
+    assistantEnabled,
     languageState: { ...languageState(), support: supportState() },
     root: state.workspace.roots[0],
     roots: state.workspace.roots,
@@ -266,7 +362,8 @@ function chooseRoot(state: WindowState, append: boolean) {
 }
 handle('chooseRoot', (state) => chooseRoot(state, false))
 handle('addRoot', (state) => chooseRoot(state, true))
-handle('removeRoot', (state, path: string) => {
+handle('removeRoot', async (state, path: string) => {
+  await releaseAssistant(state, path)
   state.iarEntries.delete(path)
   state.iarChoices.delete(path)
   return state.workspace.removeRoot(path)
@@ -355,11 +452,15 @@ const imageTypes = new Map([
 async function readImage(path: string, limitMiB: number) {
   const type = imageTypes.get(extname(path).toLowerCase())
   if (!type) throw Error('无法预览此图片格式。')
+  const contents = await readLimitedFile(path, limitMiB, '图片')
+  return { url: 'data:' + type + ';base64,' + contents.toString('base64'), size: contents.length }
+}
+async function readLimitedFile(path: string, limitMiB: number, label: string) {
   const handle = await openHandle(path, 'r')
   try {
     const stat = await handle.stat()
     if (!stat.isFile() || stat.size > limitMiB * 1024 * 1024)
-      throw Error('图片不可用或超过 ' + limitMiB + ' MiB。')
+      throw Error(label + '不可用或超过 ' + limitMiB + ' MiB。')
     const contents = Buffer.allocUnsafe(stat.size)
     let offset = 0
     while (offset < contents.length) {
@@ -367,7 +468,8 @@ async function readImage(path: string, limitMiB: number) {
       if (bytesRead === 0) break
       offset += bytesRead
     }
-    return { url: 'data:' + type + ';base64,' + contents.subarray(0, offset).toString('base64'), size: offset }
+    if (offset !== contents.length) throw Error(label + '读取不完整，请重新选择。')
+    return contents
   } finally {
     await handle.close()
   }
@@ -791,6 +893,7 @@ type Confirmation = {
   confirmLabel: string
   cancelLabel: string
   icon?: 'trash'
+  primary?: boolean
 }
 
 function confirmAction(state: WindowState, confirmation: Confirmation): Promise<boolean> {
@@ -871,6 +974,9 @@ ipcMain.on('chert:sessionFlushed', (event, token: number, error: unknown) => {
 class StayInWindow extends Error {}
 
 async function requestSessionFlush(state: WindowState) {
+  if (assistant?.busy(state.win.id) && !await confirmAction(state, {
+    title: '停止 Chert Agent 并关闭窗口？', detail: '此窗口还有进行中的任务。', confirmLabel: '停止并关闭', cancelLabel: '继续任务',
+  })) throw new StayInWindow()
   if (!state.listening) {
     if (state.dirty && !state.session.record.snapshot && !(await confirmDiscard(state))) {
       throw new StayInWindow()
@@ -922,7 +1028,7 @@ async function closeWindow(state: WindowState) {
     ) {
       await state.session.remove()
     }
-    await state.terminals.shutdown()
+    await Promise.all([state.terminals.shutdown(), assistant?.shutdown(state.win.id)])
     state.allowClose = true
     state.win.close()
   } catch (error) {
@@ -951,6 +1057,7 @@ function makeWindow(record: SavedWindow, paths: string[]) {
   const state = new WindowState(win, record, paths)
   windows.set(win.webContents.id, state)
   const id = win.webContents.id
+  const windowId = win.id
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   const startupError = join(__dirname, '../dist/startup-error.html')
   const startupErrorUrl = pathToFileURL(startupError).href
@@ -960,6 +1067,7 @@ function makeWindow(record: SavedWindow, paths: string[]) {
       win.close()
   })
   win.webContents.on('render-process-gone', () => {
+    void assistant?.shutdown(win.id)
     void state.terminals.shutdown()
     state.dialogReady = false
     state.listening = false
@@ -984,6 +1092,7 @@ function makeWindow(record: SavedWindow, paths: string[]) {
   win.on('closed', () => {
     finishConfirmation(state, false)
     state.flush?.reject(Error('窗口已关闭。'))
+    void assistant?.shutdown(windowId)
     windows.delete(id)
     if (windows.size) checkWorkerUsage()
     void state.terminals.shutdown()
@@ -1055,6 +1164,7 @@ else {
     .whenReady()
     .then(async () => {
       Menu.setApplicationMenu(null)
+      assistantEnabled = !statSync(disabledFlag(), { throwIfNoEntry: false })
       await loadLanguageTools()
       languageWarning = await loadPackages()
       const supportWarning = await loadSupport()
@@ -1093,7 +1203,7 @@ else {
           for (const state of windows.values()) state.closing = false
           return
         }
-        await Promise.all(remaining.map((state) => state.terminals.shutdown()))
+        await Promise.all([assistant?.shutdown(), ...remaining.map((state) => state.terminals.shutdown())])
         for (const state of windows.values()) state.allowClose = true
         quitReady = true
         app.quit()

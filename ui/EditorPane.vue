@@ -533,6 +533,9 @@ function show(tab) {
       selection: EditorSelection.single(bound(memo.anchor), bound(memo.head)),
       extensions: [
         display.of(editorDisplay()),
+        EditorView.scrollMargins.of(view => ({
+          bottom: parseFloat(getComputedStyle(view.dom).getPropertyValue('--problems-height')) || 0,
+        })),
         EditorView.updateListener.of((update) => {
           if (props.mountMerge && update.view === view && update.transactions.length)
             recordTransactions(update.transactions, view)
@@ -877,6 +880,7 @@ onBeforeUnmount(() => {
 })
 defineExpose({
   focus: () => view?.focus(),
+  stateFor: (tab) => current === tab ? view?.state : undefined,
   cursorBounds() {
     return view?.coordsAtPos(view.state.selection.main.head)
   },
@@ -1100,6 +1104,7 @@ defineExpose({
   padding: 5px 7px 7px;
 }
 .diagnostic-overview {
+  margin-bottom: var(--problems-height, 0px);
   flex: 0 0 9px;
   position: relative;
   border-inline-start: 1px solid var(--fine);
@@ -1156,6 +1161,7 @@ defineExpose({
   font-weight: inherit;
 }
 .code-editor :deep(.editor-minimap) {
+  margin-bottom: var(--problems-height, 0px);
   background: var(--code-canvas);
   border-inline-start-color: var(--code-edge);
 }

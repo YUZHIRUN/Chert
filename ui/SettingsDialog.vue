@@ -84,6 +84,7 @@ const editorFont = defineModel('editorFont', { required: true })
 const interfaceFont = defineModel('interfaceFont', { required: true })
 const iconTheme = defineModel('iconTheme', { required: true })
 const panelSide = defineModel('panelSide', { required: true })
+const assistantEnabled = defineModel('assistantEnabled', { type: Boolean, required: true })
 const showProjectTitle = defineModel('showProjectTitle', { required: true })
 const showStatusBar = defineModel('showStatusBar', { required: true })
 const choiceRows = {
@@ -97,6 +98,7 @@ const choiceRows = {
 const layoutSwitches = [
   { id: 'project-title', label: '在标题栏显示工程名', model: showProjectTitle },
   { id: 'status-bar', label: '显示底部状态栏', model: showStatusBar },
+  { id: 'assistant', label: '启用 Chert Agent', model: assistantEnabled },
 ]
 const cppSwitches = [
   { id: 'cpp-highlighting', label: '语法着色', model: cppHighlighting },

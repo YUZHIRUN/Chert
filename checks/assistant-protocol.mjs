@@ -1,0 +1,610 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { createHash } from 'node:crypto'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import childProcess, { execFileSync } from 'node:child_process'
+import { mock } from 'node:test'
+import { readDocument } from '../dist-shell/assistantDocuments.cjs'
+import { AgentLink } from '../dist-shell/agentProtocol.cjs'
+import { TurnActivity } from '../dist-shell/assistantActivity.cjs'
+import { Assistant } from '../dist-shell/assistant.cjs'
+
+import { fileTarget, renderMessage } from '../ui/assistantMarkdown.js'
+import { messageParts } from '../ui/assistantAttachments.js'
+
+{
+  const root = 'C:/Demo Repo'
+  const expected = {path:'src/sensor.c',line:42,column:5}
+  for (const path of ['src/sensor.c:42:5','C:\\Demo Repo\\src\\sensor.c#L42C5','file:///c:/Demo%20Repo/src/sensor.c#L42C5'])
+    assert.deepEqual(fileTarget(path,root), expected)
+  const output = renderMessage('**进度** [源文件](file:///C:/Demo%20Repo/src/sensor.c#L42C5) 和 `src/sensor.c:2` 及 signal.txt:3',root)
+  assert.match(output, /<strong>进度<\/strong>/)
+  assert.equal(output.match(/class="source-link"/g).length,3)
+  assert.match(output,/data-line="42" data-column="5"/)
+  for (const command of ['node tests/telemetry.test.js', 'python -m pytest tests/file.py',
+    'git diff src/a.c', 'cat a.js&&cat b.js', 'x=src/a.c', 'npm test -- src/a.js', 'Get-Content .\\src\\a.js']) {
+    const html = renderMessage('`' + command + '`', root)
+    assert.doesNotMatch(html, /source-link/)
+    assert.ok(html.includes('<code>' + command.replaceAll('&','&amp;') + '</code>'))
+  }
+  assert.match(renderMessage('[测试](src/my%20test.js#L4)',root), /data-path="src\/my test.js" data-line="4"/)
+  assert.match(renderMessage('`./test files/run.js`',root), /data-path="test files\/run.js"/)
+  assert.match(renderMessage('`src/adc.js:5:4`',root), />src\/adc.js:5:4<\/button>/)
+  for (const source of ['../a.c','[跳出](file:///C:/Other/a.c)', '../%2e%2e/secret.c','[网址](https://test.org/file.c)',
+      'https://example.net/code.c', '<script>alert(2)</script>', '![图](https://bad.invalid/favicon.png)', '`C:/Demo Repo/.git/config.c`','```\nsrc/a.c:1\n```'])
+    assert.doesNotMatch(renderMessage(source,root), /source-link|href=|<img|<script/i, source)
+}
+
+{
+  const root = 'C:/Demo Repo'
+  const command = 'node tests/telemetry.test.js'
+  const activity = new TurnActivity(root, () => {})
+  const execute = (id,status,extra={}) => activity.codex(status === 'running' ? 'item/started' : 'item/completed',
+    {item:{id,type:'commandExecution',command,status,cwd:root,...extra}})
+  const steps = () => activity.record(1).steps
+  activity.start()
+  execute('a','failed',{aggregatedOutput:'Failed to create unified exec process: app runtime provisioning service is unavailable'})
+  execute('b','running')
+  assert.equal(steps()[0].recovered,undefined)
+  execute('b','failed',{command:undefined})
+  execute('c','completed')
+  assert.equal(steps()[0].launchFailed,true)
+  assert.deepEqual(steps().map(s=>s.recovered),[true,true,undefined])
+  assert.deepEqual(steps().map(s=>s.status),['failed','failed','completed'])
+  assert.ok(!JSON.stringify(steps()).includes(command))
+  for (const changed of [{command:'node tests/other.js'},{cwd:'C:/Demo Repo/src'},{exitCode:1}]) {
+    activity.start()
+    execute('a','failed')
+    execute('b','completed',changed)
+    assert.equal(steps()[0].recovered,undefined)
+  }
+  activity.start()
+  execute('a','failed',{command:'x'.repeat(1024)+'a'})
+  execute('b','completed',{command:'x'.repeat(1024)+'b'})
+  assert.equal(steps()[0].recovered,undefined)
+  activity.start()
+  execute('a','running')
+  execute('b','running')
+  execute('a','failed')
+  execute('b','completed')
+  assert.equal(steps()[0].recovered,undefined)
+  activity.start()
+  for(const [id,status] of [['first','failed'],['second','completed']]){
+    activity.acp({sessionUpdate:'tool_call',toolCallId:id,kind:'execute',title:'Run tests',rawInput:{command}})
+    activity.acp({sessionUpdate:'tool_call_update',toolCallId:id,status})
+  }
+  assert.equal(steps()[0].recovered,true)
+  activity.start()
+  for(const [id,status] of [['first','failed'],['second','completed']])
+    activity.acp({sessionUpdate:'tool_call',toolCallId:id,kind:'execute',title:'Run tests',status})
+  assert.equal(steps()[0].recovered,undefined)
+  activity.flush()
+}
+
+function fake(agent, access = 'ask') {
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
+  const calls = []
+  const events = []
+  const send = body => child.stdout.write(JSON.stringify(body) + '\n')
+  const answer = (id, result) => send({ id, result })
+  const update = (text, sessionId = 'session') => send({
+    method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+  })
+  const next = async method => {
+    for (let count = 0; count < 50; count++) {
+      const packet = calls.findLast(call => call.method === method)
+      if (packet) return packet
+      await wait(4)
+    }
+    throw Error('未收到 ' + method)
+  }
+  child.stdin.on('data', chunk => calls.push(JSON.parse(chunk)))
+  child.stdin.on('end', () => child.emit('close', 0))
+  const link = new AgentLink(agent, process.cwd(), '', event => events.push(event), () => child, access)
+  const connect = async () => {
+    const opening = link.connect('')
+    if (agent === 'codex') {
+      answer(1, { userAgent: 'Codex' })
+      answer((await next('account/read')).id, { account: { type: 'chatgpt' } })
+      const start = await next('thread/start')
+      const sandbox = {ask:['read-only','readOnly'],auto:['workspace-write','workspaceWrite'],full:['danger-full-access','dangerFullAccess']}[access]
+      assert.equal(start.params.sandbox, sandbox[0])
+      assert.equal(start.params.approvalsReviewer, access === 'auto' ? 'auto_review' : 'user')
+      assert.equal(start.params.approvalPolicy, access === 'full' ? 'never' : 'on-request')
+      answer(start.id, { thread: { id: 'session' }, cwd: process.cwd(), approvalPolicy:start.params.approvalPolicy,
+        approvalsReviewer:start.params.approvalsReviewer, sandbox: {type:sandbox[1]} })
+    } else {
+      answer(1, { protocolVersion: 1, agentCapabilities: { loadSession:true, promptCapabilities:{ image:true } } })
+      const start = await next('session/new')
+      assert.deepEqual(start.params.mcpServers, [])
+      answer(start.id, { sessionId:'session', configOptions:[{id:'mode',currentValue:'default',options:[{value:'auto'}]}] })
+      if (access === 'auto') {
+        const mode = await next('session/set_config_option')
+        assert.equal(mode.params.value, 'auto')
+        answer(mode.id,{configOptions:[{id:'mode',currentValue:'auto'}]})
+      }
+    }
+    await opening
+  }
+  return { link, child, calls, events, send, answer, next, connect, update }
+}
+
+{
+  for (const agent of ['antigravity','codex']) {
+    for (const access of ['auto','full']) {
+      const {link,connect} = fake(agent,access)
+      await connect()
+      await link.close()
+    }
+  }
+  const { link, child, events, calls, send, answer, next, connect, update } = fake('antigravity')
+  await connect()
+  const turn = link.prompt('test', [{mimeType:'image/png',data:'abc'}])
+  assert.deepEqual((await next('session/prompt')).params.prompt[1], {type:'image',mimeType:'image/png',data:'abc'})
+  update('错', 'other')
+  const fragment = Buffer.from(JSON.stringify({ method: 'session/update', params: {
+    sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '测试' } },
+  } }) + '\n')
+  const boundary = fragment.indexOf('测') + 1
+  child.stdout.write(fragment.subarray(0, boundary))
+  child.stdout.write(fragment.subarray(boundary))
+  const permission = id => send({ id, method: 'session/request_permission', params: {
+    sessionId: 'session', toolCall: { title: '读取测试文件' },
+    options: [{ optionId: 'all', kind: 'allow_always' }, { optionId: 'once', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }],
+  } })
+  permission(3)
+  permission(4)
+  const first = events.find(event => event.type === 'approval')
+  link.decide(first.token, false)
+  assert.equal(calls.at(-1).result.outcome.optionId, 'deny')
+  assert.throws(() => link.decide(first.token, true))
+  link.decide(events.at(-1).token, true)
+  assert.equal(calls.at(-1).result.outcome.optionId, 'once')
+  send({ id: 5, method: 'fs/write_text_file', params: { sessionId: 'session' } })
+  assert.equal(calls.at(-1).error.code, -32601)
+  update('完成')
+  answer((await next('session/prompt')).id, { stopReason: 'end_turn' })
+  await turn
+  update('迟到')
+  assert.equal(link.response, '测试完成')
+  assert.equal(events.filter(event => event.type === 'text').map(event => event.text).join(''), '测试完成')
+  const interrupted = link.prompt('cancel')
+  permission(8)
+  link.stop()
+  await next('session/cancel')
+  assert.equal(calls.find(call => call.id === 8).result.outcome.optionId, 'deny')
+  update('不该显示')
+  answer((await next('session/prompt')).id, { stopReason: 'cancelled' })
+  await interrupted
+  assert.equal(link.response, '')
+  assert.equal(link.stopped, true)
+  await link.close()
+}
+{
+  const { link, events, calls, send, answer, next, connect } = fake('codex')
+  await connect()
+  const input = link.prompt('first')
+  const params = { threadId: 'session', turnId: 't1' }
+  answer((await next('turn/start')).id, { turn: { id: 't1' } })
+  send({ method: 'item/agentMessage/delta', params: { ...params, itemId: 'item', delta: 'hello' } })
+  send({ method: 'item/agentMessage/delta', params: { ...params, turnId: 'stale', delta: 'bad' } })
+  send({ method: 'item/completed', params: { ...params, item: { type: 'agentMessage', id: 'item', text: 'hello!' } } })
+  const authorize = (id, extra) => send({ id, method: 'item/commandExecution/requestApproval', params: { ...params, command: 'echo test', ...extra } })
+  authorize(10)
+  link.decide(events.at(-1).token, false)
+  assert.equal(calls.at(-1).result.decision, 'decline')
+  authorize(11, { availableDecisions: ['acceptForSession', 'decline'] })
+  assert.equal(calls.at(-1).result.decision, 'decline')
+  authorize(12, { threadId: 'wrong' })
+  assert.equal(calls.at(-1).error.code, -32601)
+  send({ method: 'turn/completed', params: { ...params, turn: { id: 't1', status: 'completed' } } })
+  await input
+  assert.equal(link.response, 'hello!')
+  const cancelled = link.prompt('stop')
+  link.stop()
+  answer((await next('turn/start')).id, { turn: { id: 't2' } })
+  const stop = await next('turn/interrupt')
+  assert.equal(stop.params.turnId, 't2')
+  answer(stop.id, {})
+  send({ method: 'turn/completed', params: { threadId: 'session', turn: { id: 't2', status: 'interrupted' } } })
+  await cancelled
+  assert.ok(link.stopped)
+  await link.close()
+}
+{
+  const { link, send, calls, events, connect, answer, next } = fake('codex')
+  await connect()
+  const input = link.prompt('permissions')
+  const params = { threadId: 'session', turnId: 'current' }
+  send({ method: 'turn/started', params: { threadId: 'session', turn: { id: 'older' } } })
+  send({ method: 'item/agentMessage/delta', params: { ...params, turnId:'older', itemId:'done',delta:'上次会话' } })
+  send({ method: 'item/agentMessage/delta', params: { ...params, itemId:'fast',delta:'已找到配置。' } })
+  assert.equal(link.response,'')
+  answer((await next('turn/start')).id, { turn: { id: 'current' } })
+  assert.equal(link.response,'已找到配置。')
+  send({ method: 'item/permissions/requestApproval', id: 51, params })
+  assert.deepEqual(calls.at(-1).result, { permissions: {}, scope: 'turn' })
+  send({ method: 'item/commandExecution/requestApproval', id: 52, params: { ...params, command: 'echo ok' } })
+  const approval = events.at(-1)
+  link.decide(approval.token, true)
+  assert.equal(calls.at(-1).result.decision, 'accept')
+  send({ method: 'item/fileChange/requestApproval', id: 53, params })
+  assert.equal(calls.at(-1).result.decision, 'decline')
+  send({ method: 'item/commandExecution/requestApproval', id: 54, params: { ...params, command: 'echo other' } })
+  const expired = events.at(-1)
+  send({ method: 'serverRequest/resolved', params: { ...params, requestId: 54 } })
+  assert.throws(() => link.decide(expired.token, true))
+  send({ method: 'account/updated', params: { authMode: null } })
+  await assert.rejects(input, /账号状态/)
+  await link.close()
+}
+for (const scenario of ['malformed', 'size', 'crash', 'offline', 'protocol']) {
+  const { link, child, answer, connect, update } = fake('antigravity')
+  if (scenario === 'protocol') {
+    const pending = link.connect('')
+    answer(1, { protocolVersion: 99 })
+    await assert.rejects(pending, /协议/)
+  } else {
+    await connect()
+    const result = link.prompt('test')
+    if (scenario === 'malformed') child.stdout.write('bad\n')
+    if (scenario === 'size') update('x'.repeat(524289))
+    if (scenario === 'crash') child.emit('exit', 1)
+    if (scenario === 'offline') child.stdout.end()
+    await assert.rejects(result)
+  }
+  await link.close()
+}
+{
+  const { link, answer, next } = fake('codex')
+  const start = link.connect('')
+  answer(1, {})
+  answer((await next('account/read')).id, { account: null, requiresOpenaiAuth: true })
+  await assert.rejects(start, /登录/)
+  await link.close()
+}
+const directory = await mkdtemp(join(tmpdir(), 'chert-assistant-history-'))
+try {
+  const root = join(directory, '工程')
+  const host = new Assistant(directory)
+  await mkdir(root)
+  const client = { id: 1, roots: [root], current: () => true, send() {}, confirmFull: async () => false }
+  const key = process.platform === 'win32' ? root.toLowerCase() : root
+  const file = join(directory, createHash('sha256').update(key).digest('hex') + '-codex.jsonl')
+  const query = { agent: 'codex', root, action: 'history' }
+  const lines = Array.from({ length: 5000 }, (_, i) => JSON.stringify({ key: String(i), id: 'hidden', input: '第' + i, text: '回复'.repeat(60) }))
+  await writeFile(file, lines.join('\n') + '\n')
+  let remaining = lines.length
+  let before
+  do {
+    const result = await host.request(client, { ...query, before })
+    assert.ok(result.turns.length <= 50)
+    for (const turn of result.turns.reverse()) {
+      assert.equal(turn.input, '第' + --remaining)
+      assert.ok(!('id' in turn))
+    }
+    before = result.before
+  } while (before)
+  assert.equal(remaining, 0)
+  assert.deepEqual(await host.request(client, { ...query, revision: '4999' }), { unchanged: true, title:'第0' })
+  const sessions = await host.request(client, {...query,action:'sessions'})
+  assert.equal(sessions.length,1)
+  assert.equal(sessions[0].count,5000)
+  assert.ok(!JSON.stringify(sessions).includes('hidden'))
+  await host.request(client,{...query,action:'renameSession',session:sessions[0].key,title:'旧记录'})
+  assert.deepEqual(await host.request(client, { ...query, revision: '4999' }), { unchanged: true, title:'旧记录' })
+  assert.equal((await host.request(client,{ ...query, before:160 })).title,'旧记录')
+  assert.equal((await new Assistant(directory).request(client,{...query,action:'sessions'}))[0].title,'旧记录')
+  await assert.rejects(host.request(client,{...query,action:'deleteSession',session:'unknown'}),/会话/)
+  await assert.rejects(host.request(client,{...query,action:'renameSession',session:sessions[0].key,title:'  '}),/名称/)
+  await assert.rejects(host.request(client, { ...query, root: directory }))
+  await assert.rejects(host.request(client, { ...query, agent: '__proto__' }))
+  await assert.rejects(host.request(client, { ...query, action: 'send', revision: 'old', input: 'text' }), /更新/)
+  for (const attachment of [{name:'broken\nfile',text:'x'},{name:'file',text:'a'.repeat(24001)}])
+    await assert.rejects(host.request(client, { ...query, action:'send', input:'text', attachments:[attachment] }),/附件无效/)
+  const params = { ...query, action:'preferences' }
+  assert.equal((await host.request(client,params)).access,'auto')
+  await host.request(client,{...query, action:'setAccess', access:'ask'})
+  const reopened = new Assistant(directory)
+  assert.equal((await reopened.request(client,params)).access,'ask')
+  assert.equal((await reopened.request(client,{...params,agent:'antigravity'})).access,'auto')
+  await assert.rejects(host.request(client,{...query, action:'setAccess', access:'bypass'}))
+  await assert.rejects(host.request(client,{...query, action:'send',input:'x', attachments:[{name:'test.png',mimeType:'image/png',data:'YQ=='}]}),/图片格式无效/)
+  await assert.rejects(host.request(client,{...query, action:'send',input:'x', attachments:Array(9).fill({name:'x',text:'ok'})}),/8 个附件/)
+  await host.request(client,{...query,action:'setAccess',access:'auto'})
+  assert.equal((await reopened.request(client,params)).access,'auto')
+  assert.deepEqual((await host.request(client, { ...query, agent: 'antigravity' })).turns, [])
+} finally { await rm(directory, { recursive: true, force: true }) }
+console.log('双协议握手、消息分片、单次授权与拒绝、取消、越界、异常、隔离及 1 万条消息分页通过。')
+
+{
+  const { skillStatus } = await import('../dist-shell/assistant.cjs')
+  const home = await mkdtemp(join(tmpdir(), 'chert-setup-'))
+  try {
+    assert.equal((await skillStatus(home)).installed,false)
+    const installed = await skillStatus(home,true)
+    assert.ok(installed.installed)
+    assert.ok((await skillStatus(home,true)).installed)
+    await writeFile(installed.path,'已有技能')
+    assert.ok((await skillStatus(home,true)).conflict)
+    assert.equal(await (await import('node:fs/promises')).readFile(installed.path,'utf8'),'已有技能')
+  } finally { await rm(home,{recursive:true,force:true}) }
+}
+{
+  const { SessionControls, googleLimits } = await import('../dist-shell/assistantOptions.cjs')
+  const cli = {
+    accountId: 'test',
+    rateLimits: { limitId: 'codex', primary: { usedPercent: 23, windowDurationMins: 300, resetsAt: 1900000000 } },
+    rateLimitResetCredits: { availableCount: 1, credits: [{ id: 'sample-card', resetType: 'codexRateLimits', status: 'available' }] },
+  }
+  const spent = []
+  const provider = new SessionControls('codex','','',async (method,args) => {
+    if (method === 'account/rateLimits/read') return cli
+    assert.equal(method,'account/rateLimitResetCredit/consume')
+    spent.push(args)
+    return {outcome:'reset'}
+  })
+  const snapshot = await provider.usage()
+  assert.equal(snapshot.limits[0].left,77)
+  assert.equal(snapshot.count,1)
+  assert.ok(snapshot.canUse)
+  await provider.reset(async () => false)
+  assert.equal(spent.length,0)
+  await assert.rejects(provider.reset(async () => {cli.accountId = 'changed'; return true}),/额度已变化/)
+  assert.equal(spent.length,0)
+  await provider.usage()
+  await provider.reset(async () => true)
+  assert.equal(spent[0].creditId,'sample-card')
+  assert.match(spent[0].idempotencyKey,/^[a-z0-9-]{36}$/)
+  await assert.rejects(provider.reset(async () => true))
+  assert.equal(spent.length,1)
+  const quota = googleLimits({command:{data:{groups:[{name:'Gemini Models', buckets:[
+    {remaining_fraction:0, window:'weekly'}, {remaining_fraction:0.74,window:'rolling',name:'Five Hour Limit Remaining'}, {name:'unknown'},
+  ]}]}}})
+  assert.deepEqual(quota.map(v=>v.left),[0,74])
+  assert.equal(quota[1].name, 'Gemini · 5 小时')
+}
+{
+  const { link, connect, next, send, answer, events } = fake('codex')
+  await connect()
+  const list = link.controls.catalog()
+  answer((await next('model/list')).id, {data:[{
+    model:'sample',displayName:'Demo',inputModalities:['text','image'],supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}], defaultReasoningEffort:'low',
+  }]})
+  await list
+  await link.controls.select('session','sample')
+  await link.controls.select('session','sample','high')
+  await assert.rejects(link.controls.select('session','other'))
+  await assert.rejects(link.controls.select('session','sample','unsupported'))
+  const turn = link.prompt('test',[{mimeType:'image/png',data:'abc'}])
+  const start = await next('turn/start')
+  assert.deepEqual(start.params.input[1], {type:'image',url:'data:image/png;base64,abc'})
+  assert.equal(start.params.model,'sample')
+  assert.equal(start.params.effort,'high')
+  const ids = {threadId:'session',turnId:'example'}
+  answer(start.id,{turn:{id:'example'}})
+  send({method:'account/rateLimits/updated',params:{}})
+  send({method:'item/agentMessage/delta',params:{...ids,itemId:'first',delta:'我会检查调用点。'}})
+  send({method:'item/started',params:{...ids,item:{type:'commandExecution',id:'exec',command:'test command detail'}}})
+  send({method:'item/completed',params:{...ids,item:{type:'agentMessage',id:'first',text:'我会检查调用点。'}}})
+  send({method:'item/completed',params:{...ids,item:{type:'agentMessage',id:'second',text:'检查完成。'}}})
+  send({method:'item/completed',params:{...ids,item:{type:'commandExecution',id:'exec',status:'failed'}}})
+  send({method:'thread/tokenUsage/updated',params:{...ids,tokenUsage:{last:{totalTokens:401},modelContextWindow:3000}}})
+  send({method:'item/reasoning/summaryTextDelta',params:{...ids,delta:'公开摘要'}})
+  send({method:'item/reasoning/textDelta',params:{...ids,delta:'private'}})
+  send({method:'turn/diff/updated',params:{...ids,diff:'diff --git a/a.c b/a.c\n--- a/a.c\n+++ b/a.c\n@@ -1 +1,2 @@\n-one\n+two\n+three\ndiff --git a/../bad b/../bad\n+++ b/../bad\n+bad'}})
+  send({method:'turn/completed',params:{...ids,turn:{id:'example',status:'completed'}}})
+  await turn
+  assert.equal(link.response,'我会检查调用点。\n\n检查完成。')
+  assert.ok(events.some(event => event.type === 'quotaChanged'))
+  assert.deepEqual(link.activity.record(1).steps,[{label:'执行命令',at:'我会检查调用点。'.length,kind:'execute',status:'failed'}])
+  assert.equal(events.findLast(event=>event.type==='activity').activity.steps[0].detail,'test command detail')
+  assert.equal(link.activity.record(1).summary,'公开摘要')
+  assert.deepEqual(link.activity.record(1).context,{used:401,size:3000})
+  assert.deepEqual(link.activity.record(1).changes,[{path:'a.c',added:2,removed:1}])
+  const stream = events.filter(event => event.type === 'activity' || event.type === 'text')
+  assert.deepEqual(stream.map(event => event.type),['text','activity','text','activity'])
+  assert.equal(stream[1].activity.steps[0].status,'running')
+  assert.ok(stream.at(-1).activity.changes[0].preview.includes('+two'))
+  await link.close()
+}
+{
+  const { link, connect, next, send, answer } = fake('antigravity')
+  await connect()
+  const options = currentValue => [
+    {id:'model',category:'model',currentValue:'test',options:[{value:'test',name:'Demo'}]},
+    {id:'thought_level',category:'thought_level',currentValue,options:[{value:'medium'},{value:'high'}]},
+  ]
+  link.controls.config(options('medium'))
+  const change = link.controls.select('session','test','high')
+  const option = await next('session/set_config_option')
+  assert.deepEqual(option.params,{sessionId:'session',configId:'thought_level',value:'high'})
+  answer(option.id,{configOptions:options('high')})
+  assert.equal((await change).effort,'high')
+  const turn = link.prompt('update')
+  const update = data => send({method:'session/update',params:{sessionId:'session',update:data}})
+  update({sessionUpdate:'usage_update',used:150,size:600})
+  update({sessionUpdate:'agent_thought_chunk',content:{text:'private'}})
+  update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'准备更新文件。'}})
+  update({sessionUpdate:'tool_call',toolCallId:'file',kind:'edit',title:'更新文件',content:[{type:'diff',path:'hello.c',oldText:'a\nb',newText:'c\nd\nb'}]})
+  assert.deepEqual(link.activity.record(10).changes,[])
+  update({sessionUpdate:'tool_call_update',toolCallId:'file',status:'completed'})
+  answer((await next('session/prompt')).id,{stopReason:'end_turn'})
+  await turn
+  const record = link.activity.record(30)
+  assert.ok(!JSON.stringify(record).includes('private'))
+  assert.equal(record.context.used,150)
+  assert.equal(record.steps[0].at, '准备更新文件。'.length)
+  assert.equal(record.steps[0].kind,'edit')
+  assert.deepEqual(record.changes,[{path:'hello.c',added:2,removed:1}])
+  await link.close()
+}
+console.log('技能冲突保护、模型强度、上下文、模拟重置卡与差异归属通过。')
+
+function testPdf() {
+  const drawing = '0.1 0.3 0.6 rg 20 20 30 45 re f\n'
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /Resources <<>> /MediaBox [0 0 100 100] /Contents 4 0 R >>',
+    '<< /Length ' + drawing.length + ' >>\nstream\n' + drawing + 'endstream']
+  let pdf = '%PDF-1.4\n'
+  const offsets = objects.map((body,index) => {
+    const position = pdf.length
+    pdf += (index+1) + ' 0 obj\n' + body + '\nendobj\n'
+    return String(position).padStart(10,'0') + ' 00000 n \n'
+  })
+  const length = pdf.length
+  return Buffer.from(pdf + 'xref\n0 5\n0000000000 65535 f \n' + offsets.join('') +
+    'trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n' + length + '\n%%EOF\n').toString('base64')
+}
+async function checkDocuments() {
+  const source = [
+    'Add-Type -AssemblyName System.IO.Compression',
+    '$stream = [IO.MemoryStream]::new()',
+    '$archive = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$true)',
+    ...['word/document.xml','ppt/slides/slide1.xml','xl/worksheets/sheet1.xml','xl/sharedStrings.xml'].map((part,index) => {
+      const body = ['<w:p xmlns:w="test"><w:r><w:t>Reading</w:t></w:r></w:p>','<p><t>Slide</t></p>',
+        '<row><c r="A1" t="s"><v>0</v></c></row>','<sst><si><t>Column</t></si></sst>'][index]
+      return "$writer=[IO.StreamWriter]::new($archive.CreateEntry('" + part + "').Open());$writer.Write('" + body + "');$writer.Dispose()"
+    }),
+    '$archive.Dispose()',
+    '[Console]::Write([Convert]::ToBase64String($stream.ToArray()))'
+  ].join('\n')
+  const data = execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',source],{encoding:'utf8',windowsHide:true})
+  for(const [format,word] of [['docx','Reading'],['xlsx','A1=Column'],['pptx','Slide']]){
+    const {text} = await readDocument(format,data,8)
+    assert.ok(text.includes(word),text)
+  }
+  const {pages} = await readDocument('pdf',testPdf(),1)
+  assert.equal(pages.length,1)
+  assert.ok(pages[0].startsWith('iVBORw0KGgo'))
+  console.log('Windows PDF, DOCX, XLSX, PPTX OK')
+}
+if (process.platform === 'win32') await checkDocuments()
+
+async function checkRestore() {
+  const folder = await mkdtemp(join(tmpdir(),'chert-fake-cli-'))
+  const root = join(folder,'draft')
+  const executable = join(folder,process.platform === 'win32' ? 'codex.exe' : 'codex')
+  const originalPath = process.env.PATH
+  const requests = []
+  let complete, waitForUsage, releaseUsage
+  let nextThread = 'stored'
+  const spawn = mock.method(childProcess, 'spawn', (file) => {
+    assert.equal(file,executable)
+    const child = Object.assign(new EventEmitter(), { stdin:new PassThrough(), stdout:new PassThrough(), stderr:new PassThrough() })
+    const send = value => child.stdout.write(JSON.stringify(value)+'\n')
+    let threadId
+    child.stdin.on('end',()=>child.emit('close',0))
+    child.stdin.on('data', chunk => {
+      const {id,method,params} = JSON.parse(chunk)
+      requests.push({method,params})
+      const reply = result => send({id,result})
+      if (method === 'initialize') reply({})
+      if (method === 'account/read') reply({account:{type:'chatgpt'}})
+      if (method === 'thread/start' || method === 'thread/resume') {
+        threadId = method === 'thread/start' ? nextThread : params.threadId
+        reply({thread:{id:threadId},cwd:root,approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:{type:'workspaceWrite'},model:'base'})
+      }
+      if (method === 'model/list') reply({data:[{model:'fixture',inputModalities:['image','text'],defaultReasoningEffort:'low',
+        supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}]}]})
+      if (method === 'account/rateLimits/read') {
+        releaseUsage = () => reply({rateLimits:{primary:{usedPercent:20,windowDurationMins:300}}})
+        waitForUsage?.()
+      }
+      if (method === 'turn/start') {
+        reply({turn:{id:'step'}})
+        complete = () => send({method:'turn/completed',params:{threadId,turn:{id:'step',status:'completed'}}})
+        if (!waitForUsage) complete()
+      }
+    })
+    return child
+  })
+  const client = {id:1,roots:[root],current:()=>true,send(){},confirmFull(){throw Error('不应弹出连接确认')}}
+  const query = {agent:'codex',access:'auto',root,action:'send',revision:'',input:'',model:'fixture',effort:'high'}
+  const picture = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const attachments = [{name:'a.c#L2-L2',text:'int reading = 3;'},{name:'wave.png',mimeType:'image/png',data:picture}]
+  let host = new Assistant(folder)
+  try {
+    await mkdir(root)
+    await writeFile(executable,'')
+    process.env.PATH = folder
+    const stale = await host.request(client,{...query,attachments,model:'gone'})
+    assert.equal(stale.reselect,true)
+    assert.equal(requests.filter(r=>r.method==='turn/start').length,0)
+    const result = await host.request(client,{...query,attachments})
+    const first = requests.at(-1).params
+    assert.equal(first.model,'fixture')
+    assert.equal(first.effort,'high')
+    assert.ok(first.input[0].text.includes('int reading = 3;'))
+    assert.match(first.input[0].text,/briefly report concrete progress/)
+    assert.equal(first.input[1].url,'data:image/png;base64,'+picture)
+    await host.shutdown()
+    host = new Assistant(folder)
+    await host.request(client,{...query,revision:result.key,input:'next'})
+    assert.equal(requests.find(r=>r.method==='thread/resume').params.threadId,'stored')
+    assert.equal(requests.at(-1).params.model,'fixture')
+    assert.equal(requests.at(-1).params.input.length,1)
+    const started = new Promise(resolve => {waitForUsage=resolve})
+    complete = undefined
+    const pending = host.request(client,{...query,revision:result.key,input:'while running'})
+    for (let index=0; index<100 && !complete; index++) await wait(5)
+    assert.ok(complete)
+    assert.equal(requests.at(-1).params.input[0].text,'while running')
+    const usage = () => host.request(client,{...query,action:'usage'})
+    const reads = Promise.all([usage(),usage()])
+    await started
+    assert.equal(requests.filter(request => request.method==='account/rateLimits/read').length,1)
+    releaseUsage()
+    assert.equal((await reads)[0].limits[0].left,80)
+    complete()
+    await pending
+    const history = await host.request(client,{...query,action:'history'})
+    assert.deepEqual(history.turns[0].attachments,['a.c#L2-L2','wave.png'])
+    assert.ok(!JSON.stringify(history).includes('int reading = 3;'))
+    assert.ok(!JSON.stringify(history).includes(picture))
+    await host.shutdown()
+    waitForUsage = undefined
+    nextThread = 'independent'
+    const second = await host.request(client,{...query,fresh:true,input:'第二段会话',title:'  自定义会话名  '})
+    assert.equal(second.title,'自定义会话名')
+    assert.ok(!requests.at(-1).params.input[0].text.includes('自定义会话名'))
+    assert.notEqual(second.session,result.session)
+    await assert.rejects(host.request(client,{...query,session:result.session,input:'不允许串话'}),/会话/)
+    await host.shutdown()
+    const input = '检查名字，核对类型，再核对单位。'
+    const snippets = [4,9,15].map((offset,index)=>({offset,name:'data.h#L'+index+'-L'+index,text:'SOURCE'+index}))
+    const firstSession = {...query,input,session:result.session,revision:history.turns.at(-1).key}
+    await assert.rejects(host.request(client,{...firstSession,attachments:[...snippets].reverse()}),/引用位置/)
+    await host.request(client,{...firstSession,attachments:snippets})
+    assert.equal(requests.findLast(item=>item.method==='thread/resume').params.threadId,'stored')
+    assert.match(requests.at(-1).params.input[0].text,/检查名字.*SOURCE0.*，核对类型.*SOURCE1.*，再核对单位.*SOURCE2.*。/s)
+    await host.shutdown()
+    await host.request(client,{...query,action:'renameSession',session:result.session,title:'信号检查'})
+    host = new Assistant(folder)
+    const list = await host.request(client,{...query,action:'sessions'})
+    assert.deepEqual(list.map(item=>[item.title,item.count]),[['信号检查',4],['自定义会话名',1]])
+    const latest = await host.request(client,{...query,action:'history'})
+    assert.ok(!JSON.stringify(latest).includes('SOURCE0'))
+    assert.deepEqual(messageParts(latest.turns.at(-1)).map(part=>part.text || part.label),
+      ['检查名字','data.h:0','，核对类型','data.h:1','，再核对单位','data.h:2','。'])
+    await host.request(client,{...query,action:'deleteSession',session:result.session})
+    const reopened = new Assistant(folder)
+    await assert.rejects(reopened.request(client,{...query,action:'history',session:result.session}),/会话/)
+    const surviving = await reopened.request(client,{...query,action:'history'})
+    assert.deepEqual(surviving.turns.map(turn=>turn.input),['第二段会话'])
+    assert.equal(surviving.session,second.session)
+    assert.equal(surviving.title,'自定义会话名')
+    console.log('旧记录兼容、多会话续接、跨会话防串、三处行内引用顺序、改名与删除持久化通过。')
+    console.log('过期模型拦截、混合附件、自动恢复线程与模型、历史附件脱敏通过。')
+  } finally {
+    await host.shutdown()
+    process.env.PATH = originalPath
+    spawn.mock.restore()
+    await rm(folder,{recursive:true,force:true})
+  }
+}
+await checkRestore()

@@ -1,5 +1,6 @@
 <script setup>
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+import PaneDivider from './PaneDivider.vue'
 import { ChevronDown, ChevronRight, CircleAlert, TriangleAlert, Info, X } from '@lucide/vue'
 import { severityNames, severityLabels } from './diagnosticLevels.js'
 import FileGlyph from './FileGlyph.vue'
@@ -10,6 +11,33 @@ const props = defineProps({ groups: Array, errors: Number, warnings: Number, hin
 defineEmits(['hide', 'reveal'])
 const panel = ref(null)
 const collapsed = ref(new Set())
+const storageKey = 'chert.problemsRatio'
+const defaultRatio = 0.3
+const stored = Number(localStorage.getItem(storageKey))
+const ratio = ref(stored > 0 && stored < 1 ? stored : defaultRatio)
+const available = ref(0)
+const maximum = computed(() => Math.max(0, available.value - Math.min(108, available.value / 2)))
+const minimum = computed(() => Math.min(maximum.value, 112))
+const clamp = value => Math.max(minimum.value, Math.min(maximum.value, Math.round(value)))
+const height = computed(() => clamp(available.value * ratio.value))
+let observer
+
+function resize(value) {
+  if (!available.value) return
+  ratio.value = value === undefined ? defaultRatio : clamp(value) / available.value
+  localStorage.setItem(storageKey, String(ratio.value))
+}
+onMounted(() => {
+  const host = panel.value.parentElement
+  available.value = host.clientHeight
+  observer = new ResizeObserver(() => { available.value = host.clientHeight })
+  observer.observe(host)
+  watchEffect(() => host.style.setProperty('--problems-height', height.value + 'px'))
+})
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  panel.value?.parentElement?.style.removeProperty('--problems-height')
+})
 
 function toggle(path) {
   const next = new Set(collapsed.value)
@@ -34,6 +62,8 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
 
 <template>
   <section id="chert-problems" ref="panel" class="problems-panel" aria-labelledby="problems-heading" tabindex="-1">
+    <PaneDivider horizontal reverse controls="chert-problems" label="调整问题面板高度" hint="拖动调整高度，双击复位"
+      :minimum="minimum" :maximum="maximum" :value="height" @resize="resize" @reset="resize()" />
     <header class="problems-header">
       <h2 id="problems-heading">问题</h2>
       <div class="problems-counts" role="status">
@@ -81,8 +111,11 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
 
 <style scoped>
 .problems-panel {
-  flex: 0 0 auto;
-  height: clamp(148px, 27vh, 260px);
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 7;
+  height: var(--problems-height);
+  box-shadow: 0 -6px 18px rgb(0 0 0 / 8%);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -99,7 +132,7 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
   border-bottom: 1px solid var(--fine);
 }
 .problems-header h2 { margin: 0; color: var(--title); font-size: 13px; }
-.problems-counts { display: flex; flex: 1; gap: 12px; font-size: 12px; }
+.problems-counts { display: flex; flex: 1; min-width:0; overflow-x:auto; gap: 12px; font-size: 12px; }
 .problems-counts span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .problems-header button {
   display: grid;

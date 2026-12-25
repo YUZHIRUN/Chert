@@ -85,7 +85,7 @@ defineExpose({ show })
           </button>
           <button
             v-if="active.request.confirmLabel"
-            class="danger-action"
+            :class="active.request.primary ? 'primary' : 'danger-action'"
             type="button"
             @click="finish(true)"
           >
@@ -154,6 +154,8 @@ defineExpose({ show })
   font-weight: 650;
 }
 .dialog-text p {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   margin: 5px 0 0;
   color: var(--muted);
 }

@@ -32,6 +32,7 @@ import {
   Moon,
   Monitor,
   PanelsTopLeft,
+  BotMessageSquare,
   Columns2,
   Eye,
   Terminal as TerminalIcon,
@@ -80,6 +81,26 @@ const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue
 const ImagePreview = defineAsyncComponent(() => import('./ImagePreview.vue'))
 const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
 const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'))
+const AssistantPanel = defineAsyncComponent(() => import('./AssistantPanel.vue'))
+const assistantEnabled = ref(false)
+const assistantOpen = ref(false)
+const assistantPanel = ref(null)
+const assistantReference = shallowRef(null)
+const keepAssistant = ref(false)
+let releasePanel
+// Recreating a full page of messages on each toggle leaves a large detached DOM until Chromium collects it.
+watch(assistantOpen, visible => {
+  clearTimeout(releasePanel)
+  if (visible) keepAssistant.value = true
+  else if (assistantEnabled.value) releasePanel = setTimeout(() => { keepAssistant.value = false }, 30000)
+})
+let stopAssistantSettings
+
+function toggleAssistant() {
+  if (assistantOpen.value) assistantPanel.value?.hide()
+  else assistantOpen.value = true
+}
+
 const terminalVisible = ref(false)
 const terminalOpened = ref(false)
 const terminalTrigger = ref(null)
@@ -977,6 +998,25 @@ const codeMenuRows = computed(() => {
       if (view.dom.isConnected) openSearchPanel(view)
     } },
   ]
+  if (assistantEnabled.value && !empty) {
+    const tab = blameTab || documentFor(byId(group.activeId)) || byId(group.activeId)
+    const project = tab?.path && owningRoot(tab.path, roots.value)
+    if (project) items.push({
+      label: '添加到 Chert Agent', divider: true, action: () => {
+        const { selection, doc } = view.state
+        const selected = selection.ranges.filter(range => !range.empty)
+        if (!selected.length) return
+        if (selected.length > 8 || selected.some(range => range.to - range.from > 24000))
+          throw Error('请最多选择 8 个片段，每段不超过 24000 个字符。')
+        const path = tab.path.slice(project.length).replace(/^[\\/]+/, '').replaceAll('\\', '/')
+        assistantReference.value = { project, items: selected.map(({ from, to }) => ({
+          name: path + '#L' + doc.lineAt(from).number + '-L' + doc.lineAt(to - 1).number,
+          text: doc.sliceString(from, to), inline: true,
+        })) }
+        assistantOpen.value = true
+      },
+    })
+  }
   if (blameTab) {
     const symbolPosition = position == null ? pos.value : (() => {
       const row = view.state.doc.lineAt(position)
@@ -2486,6 +2526,7 @@ function hotkey(event) {
     return
   }
   if (event.target?.closest?.('.terminal-host')) return
+  if (event.target?.closest?.('#assistant-panel') && !(mod && key === ',')) return
   if (fragmentRequest.current && mod && !event.altKey && ['s', 'w'].includes(key)) {
     event.preventDefault()
     if (key === 's') fragmentView.value?.applyEdits()
@@ -2722,6 +2763,15 @@ function outside(e) {
   if (!e.target.closest('.menus, .theme-control')) menu.value = ''
 }
 onMounted(async () => {
+  stopAssistantSettings = api.onAssistantEnabled(enabled => {
+    assistantEnabled.value = enabled
+    if (!enabled) assistantReference.value = null
+    if (!enabled) {
+      assistantOpen.value = false
+      keepAssistant.value = false
+      clearTimeout(releasePanel)
+    }
+  })
   stopLanguages = api.onLanguagesChanged(state => { languageState.value = state })
   stopTools = api.onLanguageToolChanged(name => {
     if (name !== 'clangd') return
@@ -2740,6 +2790,7 @@ onMounted(async () => {
   media.addEventListener('change', systemChange)
   try {
     const initial = await api.initial()
+    assistantEnabled.value = initial.assistantEnabled
     languageState.value = initial.languageState
     roots.value = initial.roots || (initial.root ? [initial.root] : [])
     const warnings = [...(initial.warnings || [])]
@@ -2770,6 +2821,8 @@ onBeforeUnmount(() => {
   stopSessionFlush?.()
   clearTimeout(sessionTimer)
   clearTimeout(previewTimeout)
+  clearTimeout(releasePanel)
+  stopAssistantSettings?.()
   stopWatching?.()
   stopCodeHistory?.()
   window.removeEventListener('mouseup', codeHistoryMouse, true)
@@ -2823,10 +2876,14 @@ onBeforeUnmount(() => {
       </nav>
       <div class="drag" @dblclick="api.maximize()"></div>
       <span v-if="root && showProjectTitle" class="project-chip" :title="roots.join('\n')"
-        ><Folder :size="12" />{{
+        ><Folder :size="14" /><span>{{
           roots.length > 1 ? roots.length + ' 个文件夹' : fileName(root)
-        }}</span
+        }}</span></span
       >
+      <button v-if="assistantEnabled" class="theme-trigger assistant-toggle" title="Chert Agent"
+        aria-label="Chert Agent" :aria-pressed="assistantOpen" @click="toggleAssistant">
+        <BotMessageSquare :size="18" :stroke-width="1.7" />
+      </button>
       <div class="theme-control">
         <button
           ref="themeTrigger"
@@ -3261,6 +3318,13 @@ onBeforeUnmount(() => {
           @hide="toggleTerminal"
         />
       </main>
+      <AssistantPanel v-if="assistantEnabled && keepAssistant" ref="assistantPanel" :roots="roots"
+        :initial-project="owningRoot(active?.path, roots) || root" :visible="assistantOpen"
+        :reference="assistantReference" :open-document="editTabFor" @referenced="assistantReference = null"
+        :document="active?.sourceDocument || active" :editor-state="tab => pane?.stateFor(tab)"
+        @open-file="(path,line,column) => safe(() => line ? jumpSymbolLocation(focusedGroup, { path, line:line-1, column:column-1 }) : openPath(path))"
+        @open-project="safe(() => changeRoot())"
+        @hide="assistantReference = null; assistantOpen = false" />
     </div>
     <footer v-if="showStatusBar">
       <span
@@ -3437,11 +3501,20 @@ onBeforeUnmount(() => {
       v-model:panel-side="panelSide"
       v-model:show-project-title="showProjectTitle"
       v-model:show-status-bar="showStatusBar"
+      :assistant-enabled="assistantEnabled"
+      @update:assistant-enabled="value => safe(() => api.enableAssistant(value))"
     />
   </div>
 </template>
 
 <style>
+.theme-trigger.assistant-toggle { color:var(--muted); border-radius:8px; }
+.theme-trigger.assistant-toggle:hover { color:var(--title); }
+.assistant-toggle[aria-pressed='true'] {
+  color:var(--title);
+  background:color-mix(in srgb,var(--title) 8%,transparent);
+  box-shadow:inset 0 0 0 1px var(--fine);
+}
 .markdown-tools {
   display: flex;
   flex: none;

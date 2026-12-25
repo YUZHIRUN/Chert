@@ -1,0 +1,699 @@
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import {
+  ArrowDown, Check, CircleAlert, History, FileSearch, ListOrdered, Pause, Play, Undo2,
+  Plus, ShieldCheck, Settings2, BotMessageSquare, TextSelect, Pencil, X,
+} from '@lucide/vue'
+import { errorText } from './noticeMessage.js'
+import { within, workspaceRootLabels } from './workspacePaths.js'
+import AssistantSetup from './AssistantSetup.vue'
+import AssistantHistory from './AssistantHistory.vue'
+import AssistantComposer from './AssistantComposer.vue'
+import AssistantReply from './AssistantReply.vue'
+import PaneDivider from './PaneDivider.vue'
+
+const props = defineProps({ roots: Array, initialProject: String, visible: Boolean, reference: Object, openDocument: Function, document: Object, editorState: Function })
+const emit = defineEmits(['hide', 'open-project', 'open-file', 'referenced'])
+const api = window.chert
+const names = { antigravity: 'Antigravity', codex: 'Codex' }
+const agent = ref(localStorage.getItem('chert.assistant') === 'codex' ? 'codex' : 'antigravity')
+const configured = ref(localStorage.getItem('chert.assistant.setup') === '1')
+const wizard = ref(!configured.value)
+const project = ref(props.initialProject)
+const folders = computed(() => workspaceRootLabels(props.roots))
+const panel = ref(null)
+const feed = ref(null)
+const input = ref(null)
+const draft = ref('')
+const busy = ref(false)
+const connecting = ref(false)
+const loading = ref(false)
+const stopping = ref(false)
+const connected = ref('')
+const access = ref('auto')
+const alert = ref('')
+const needsSetup = computed(() => !connected.value && /^找不到 (?:codex|agy)\b/i.test(alert.value))
+const expandedError = ref(false)
+watch(alert, () => { expandedError.value = false })
+const queue = shallowRef([])
+const paused = ref(false)
+const following = ref(true)
+let nextId = 0, scrollFrame = 0
+const approval = shallowRef(null)
+const fresh = ref(false)
+const session = ref('')
+const sessionTitle = ref('')
+const titleInput = ref(null)
+const titleButton = ref(null)
+const editingTitle = ref(false)
+const titleDraft = ref('')
+const savingTitle = ref(false)
+const historyOpen = ref(false)
+const historyButton = ref(null)
+const turns = shallowRef([])
+const pending = ref(null)
+const displayTitle = computed(() => {
+  if (sessionTitle.value) return sessionTitle.value
+  const first = turns.value[0] || pending.value
+  return first?.input?.trim().replace(/\s+/g, ' ').slice(0,80) || first?.attachments?.[0] || '新对话'
+})
+const before = ref(0)
+const browsing = ref(false)
+const context = computed(() => pending.value?.context || turns.value.at(-1)?.context)
+const canCompose = computed(() => !!project.value && !loading.value && !savingTitle.value && !browsing.value)
+const ready = computed(() => canCompose.value && !busy.value && !input.value?.loading)
+const locked = computed(() => busy.value || !!queue.value.length)
+const disabled = computed(() => !!(locked.value || loading.value || savingTitle.value || input.value?.loading))
+const displayed = computed(() => pending.value ? [...turns.value,pending.value] : turns.value)
+const maximum = ref(480)
+const minimum = 260
+const preferred = ref(Number(localStorage.getItem('chert.assistantWidth')) || 360)
+const width = computed(() => Math.round(Math.min(Math.max(minimum, preferred.value), maximum.value)))
+let observer, dispose, generation = 0
+
+function resize(size) {
+  preferred.value = Math.round(Math.max(minimum, Math.min(maximum.value, size)))
+  localStorage.setItem('chert.assistantWidth', String(preferred.value))
+}
+
+function measure() {
+  const parent = panel.value.parentElement
+  maximum.value = Math.max(minimum, parent.clientWidth - 320 -
+    (parent.querySelector('.rail')?.offsetWidth || 0) - (parent.querySelector('.side')?.offsetWidth || 0))
+}
+
+function request(action, data) {
+  return api.assistant({ action, agent: agent.value, root: project.value, session:session.value, ...data })
+}
+
+async function editTitle() {
+  if (disabled.value) return
+  historyOpen.value = false
+  titleDraft.value = sessionTitle.value || (turns.value.length ? displayTitle.value : '')
+  editingTitle.value = true
+  await nextTick()
+  titleInput.value?.select()
+}
+
+function closeTitle(focus = true) {
+  if (savingTitle.value) return
+  editingTitle.value = false
+  if (focus) nextTick(() => titleButton.value?.focus())
+}
+
+async function saveTitle() {
+  const title = titleDraft.value.trim()
+  if (disabled.value || !title) return
+  if (sessionTitle.value === title) return closeTitle()
+  const root = project.value
+  const key = session.value
+  savingTitle.value = true
+  try {
+    if (key) await request('renameSession', { title })
+    if (project.value !== root || session.value !== key) return
+    sessionTitle.value = title
+    if (!key) fresh.value = true
+    editingTitle.value = false
+  } catch (error) {
+    if (project.value === root && session.value === key) alert.value = errorText(error)
+  } finally {
+    savingTitle.value = false
+    await nextTick()
+    if (!editingTitle.value && props.visible) titleButton.value?.focus()
+  }
+}
+
+function bottom(force = false) {
+  if (force) following.value = true
+  if (!following.value || scrollFrame) return
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0
+    if (feed.value && following.value) feed.value.scrollTop = feed.value.scrollHeight
+  })
+}
+
+function trackScroll() {
+  const node = feed.value
+  following.value = node.scrollHeight - node.scrollTop - node.clientHeight < 42
+}
+
+async function setup() {
+  if (disabled.value) return
+  try {
+    await disconnect()
+    alert.value = ''
+    wizard.value = true
+  } catch (error) { alert.value = errorText(error) }
+}
+
+async function finishSetup(selected) {
+  localStorage.setItem('chert.assistant.setup', '1')
+  configured.value = true
+  wizard.value = false
+  await change('agent', selected)
+}
+
+async function reveal(path, line = 0, column = 1) {
+  const root = project.value
+  if (!root || !path || /[\\:\x00-\x1f]/.test(path) ||
+      path.split('/').some(part => !part || part === '..' || part === '.' || /^\.git$/i.test(part) || /[ .]$/.test(part))) return
+  const separator = root.includes('\\') ? '\\' : '/'
+  let target = root.replace(/[\\/]$/, '') + separator + path.replaceAll('/', separator)
+  if (!path.includes('/') && !props.openDocument(target)) {
+    try {
+      const result = await api.findFile(path, true)
+      if (root !== project.value) return
+      const canonical = name => separator === '\\' ? name.toLowerCase() : name
+      const matches = (Array.isArray(result) ? result : result.paths).filter(name =>
+        within(name,root) && canonical(name.split(/[\\/]/).at(-1)) === canonical(path))
+      const exact = matches.find(name => canonical(name) === canonical(target))
+      if (!exact && matches.length > 1) {
+        alert.value = '工程中有多个同名文件，请使用相对路径。'
+        return
+      }
+      target = exact || matches[0] || target
+    } catch (error) { alert.value = errorText(error); return }
+  }
+  if (within(target,root)) emit('open-file', target, line, column)
+}
+
+async function history(offset, reuse = false) {
+  if (!project.value || !props.visible || wizard.value) return
+  const requestId = ++generation
+  loading.value = true
+  alert.value = ''
+  try {
+    const [result, settings] = await Promise.all([
+      request('history', { before: offset, revision: reuse && !browsing.value && !offset ? turns.value.at(-1)?.key : undefined }),
+      request('preferences'),
+    ])
+    if (generation !== requestId) return
+    access.value = settings.access
+    if (result.title !== undefined) sessionTitle.value = result.title
+    if (result.unchanged) return
+    session.value = result.session || ''
+    before.value = result.before
+    turns.value = result.turns
+    browsing.value = !!offset
+    fresh.value = false
+    bottom(true)
+  } catch (error) {
+    if (generation === requestId) alert.value = errorText(error)
+  } finally {
+    if (generation === requestId) loading.value = false
+  }
+}
+
+async function disconnect() {
+  if (connected.value) await request('disconnect')
+  connected.value = ''
+}
+
+async function change(type, value) {
+  if (disabled.value) return
+  historyOpen.value = false
+  if (type === 'session' && (draft.value || input.value?.hasAttachments)) {
+    alert.value = '请先处理输入框里的草稿，再切换会话。'
+    return
+  }
+  const activeProject = project.value
+  loading.value = true
+  try {
+    await disconnect()
+    if (activeProject !== project.value) return
+    if (type === 'agent' || type === 'session') {
+      agent.value = type === 'session' ? value.agent : value
+      localStorage.setItem('chert.assistant', agent.value)
+    } else if (type === 'project') project.value = value
+    if (type === 'project') { draft.value = ''; input.value?.clear() }
+    if (type !== 'latest') {
+      session.value = type === 'session' ? value.key : ''
+      sessionTitle.value = type === 'session' ? value.title : ''
+    }
+    pending.value = null
+    turns.value = []
+    before.value = 0
+    browsing.value = false
+    alert.value = ''
+    fresh.value = type === 'new'
+    if (!fresh.value) await history()
+  } catch (error) {
+    alert.value = errorText(error)
+  } finally {
+    loading.value = false
+    if (type !== 'agent') input.value?.focus()
+  }
+}
+
+async function setAccess(value) {
+  if (!ready.value || locked.value) return
+  loading.value = true
+  alert.value = ''
+  try {
+    const result = await request('setAccess', { access: value })
+    if (!result.cancelled) {
+      connected.value = ''
+      access.value = result.access
+    }
+  } catch (error) { alert.value = errorText(error) }
+  finally { loading.value = false }
+}
+
+async function connect(selected, refresh = false) {
+  if (selected && selected !== agent.value) await change('agent', selected)
+  if ((selected && selected !== agent.value) || !ready.value) return
+  await nextTick()
+  if (selected && !refresh && input.value?.hasModels) return
+  if (!connected.value) await run('connect', undefined, refresh)
+}
+
+function receive(event) {
+  if (event.root !== project.value) return
+  if (event.type === 'reset') {
+    connected.value = ''
+    return
+  }
+  if (event.agent !== agent.value) return
+  switch (event.type) {
+    case 'ready': connected.value = event.version; break
+    case 'activity':
+      if (pending.value) Object.assign(pending.value, event.activity)
+      bottom()
+      break
+    case 'text':
+      if (pending.value) pending.value.text += event.text
+      bottom()
+      break
+    case 'approval': approval.value = event.token ? event : null; break
+    case 'warning': alert.value = event.text; break
+    case 'quotaChanged': input.value?.scheduleUsage(); break
+    case 'closed':
+      connected.value = ''
+      if (!stopping.value) alert.value = event.text
+  }
+}
+
+function submit(content, attachments) {
+  if (!canCompose.value || connecting.value || stopping.value || input.value?.loading) return
+  if (queue.value.length >= 12) { alert.value = '最多排队 12 条消息。'; return }
+  const item = { id: ++nextId, content, attachments }
+  draft.value = ''
+  input.value?.clear()
+  if (busy.value || queue.value.length) queue.value = [...queue.value, item]
+  else run('send', item)
+}
+
+function withdraw(item, edit = false) {
+  if (edit) {
+    if (input.value?.loading || draft.value || input.value?.hasAttachments) {
+      alert.value = '请先处理输入框里的草稿。'
+      return
+    }
+    draft.value = item.content
+    input.value?.restore(item.attachments, item.content)
+  }
+  queue.value = queue.value.filter(message => message !== item)
+  if (!queue.value.length) paused.value = false
+}
+
+watch([ready, paused, queue], () => {
+  if (!ready.value || paused.value || !queue.value.length) return
+  const [item, ...others] = queue.value
+  queue.value = others
+  run('send', item)
+}, {flush:'post'})
+
+function recover(item) {
+  if (!queue.value.length && !draft.value && !input.value?.hasAttachments && !input.value?.loading) {
+    draft.value = item.content
+    input.value?.restore(item.attachments, item.content, false)
+  } else queue.value = [item, ...queue.value]
+  paused.value = !!queue.value.length
+}
+
+async function run(action, item, refresh = false) {
+  if (!ready.value) return
+  const { content: message, attachments = [] } = item || {}
+  const root = project.value
+  connecting.value = action === 'connect'
+  busy.value = true
+  alert.value = ''
+  try {
+    if (action === 'disconnect') return await disconnect()
+    if (action === 'send') {
+      pending.value = { localId:item.id, input:message, attachments:attachments.map(entry => entry.name),
+        offsets:attachments.map(entry => entry.offset ?? null), text:'' }
+      bottom(true)
+    }
+    const result = await request(action, {
+      fresh: fresh.value, revision: turns.value.at(-1)?.key ?? '',
+      title: !session.value && sessionTitle.value ? sessionTitle.value : undefined,
+      access: access.value, ...(!refresh && input.value?.selection()),
+      input: action === 'send' ? message : undefined, attachments,
+    })
+    if (project.value !== root || (item && pending.value?.localId !== item.id)) return
+    if (!result.connected) connected.value = ''
+    if (result.catalog) input.value?.remember(result.catalog)
+    else if (result.model) input.value?.remember({model:result.model, models:[]})
+    if (result.reselect) {
+      if (item) recover(item)
+      alert.value = '上次选择的模型或强度已不可用，请重新选择。消息尚未发送。'
+      return
+    }
+    if (action === 'send') {
+      if (result.stopped || stopping.value) paused.value = !!queue.value.length
+      input.value?.scheduleUsage()
+      const { catalog, ...summary } = result
+      if (result.title) sessionTitle.value = result.title
+      session.value = result.session || session.value
+      const turn = { ...pending.value, ...summary, steps:pending.value.steps ?? result.steps,
+        changes:pending.value.changes ?? result.changes }
+      pending.value = null
+      turns.value = [...turns.value, turn]
+      if (turns.value.length > 50 || turns.value.reduce((sum, item) => sum + item.text.length, 0) > 1024 * 1024)
+        await history()
+      fresh.value = false
+    }
+  } catch (error) {
+    if (root !== project.value) return
+    connected.value = ''
+    if (pending.value?.text || pending.value?.steps?.length || pending.value?.changes?.length)
+      turns.value = [...turns.value.slice(-49), { ...pending.value, stopped: true, key: turns.value.at(-1)?.key || '' }]
+    else if (item && !stopping.value) recover(item)
+    paused.value = !!queue.value.length
+    alert.value = stopping.value ? '已停止' : errorText(error)
+  } finally {
+    pending.value = null
+    approval.value = null
+    stopping.value = false
+    busy.value = false
+    connecting.value = false
+    bottom()
+  }
+}
+
+async function answer(allow) {
+  const token = approval.value?.token
+  if (!token) return
+  try { await request('decide', { token, allow }) }
+  catch (error) { alert.value = errorText(error) }
+}
+
+async function stop() {
+  if (!busy.value || stopping.value) return
+  stopping.value = true
+  paused.value = !!queue.value.length
+  try { await request('stop') }
+  catch (error) {
+    stopping.value = false
+    alert.value = errorText(error)
+  }
+}
+
+async function hide() {
+  if (locked.value) {
+    alert.value = busy.value ? '请先停止当前任务，再关闭面板。' : '请先处理排队的消息。'
+    return
+  }
+  if (loading.value || input.value?.loading) return
+  loading.value = true
+  try {
+    await disconnect()
+    if (turns.value.some(turn => turn.text.length > 4096 || turn.input.length > 4096 || turn.changes?.length)) turns.value = []
+    emit('hide')
+  } catch (error) {
+    alert.value = errorText(error)
+  } finally { loading.value = false }
+}
+defineExpose({ hide })
+
+watch([() => props.reference, () => props.visible, wizard, input, loading, savingTitle, () => input.value?.loading], async () => {
+  const reference = props.reference
+  if (!reference || !props.visible || wizard.value || !input.value || loading.value || savingTitle.value || input.value.loading) return
+  emit('referenced')
+  if (!props.roots.includes(reference.project)) { alert.value = '引用的工程已关闭。'; return }
+  if (project.value !== reference.project) {
+    if (locked.value || draft.value || input.value.hasAttachments) { alert.value = '当前草稿属于其他工程，请先处理草稿。'; return }
+    await change('project', reference.project)
+    await nextTick()
+  }
+  if (project.value === reference.project && canCompose.value) input.value?.addReferences(reference.items)
+  else alert.value = '请先返回当前工程的最近对话。'
+}, { flush: 'post', immediate: true })
+
+function suspend() {
+  historyOpen.value = false
+  editingTitle.value = false
+  cancelAnimationFrame(scrollFrame)
+  scrollFrame = 0
+  observer?.disconnect()
+  dispose?.()
+  dispose = undefined
+}
+
+function show() {
+  dispose = api.onAssistantEvent(receive)
+  const body = panel.value.parentElement
+  observer ??= new ResizeObserver(measure)
+  observer.observe(body)
+  const sidebar = body.querySelector('.side')
+  if (sidebar) observer.observe(sidebar)
+  observer.observe(body.querySelector('main'))
+  measure()
+  if (localStorage.getItem('chert.assistant.setup') === '1' && !configured.value) {
+    configured.value = true
+    wizard.value = false
+    agent.value = localStorage.getItem('chert.assistant') || agent.value
+  }
+  if (!fresh.value) history(undefined, true)
+  input.value?.focus()
+}
+
+watch(() => props.roots, roots => {
+  if (project.value && roots.includes(project.value)) return
+  generation++
+  pending.value = approval.value = null
+  queue.value = []
+  paused.value = false
+  loading.value = false
+  connected.value = ''
+  project.value = props.initialProject
+  session.value = ''
+  sessionTitle.value = ''
+  editingTitle.value = false
+  historyOpen.value = false
+  draft.value = ''
+  turns.value = []
+  fresh.value = browsing.value = false
+  before.value = 0
+  alert.value = ''
+  history()
+})
+watch(() => props.visible, visible => visible ? show() : suspend(), { flush: 'post' })
+onMounted(() => { if (props.visible) show() })
+onBeforeUnmount(suspend)
+</script>
+
+<template>
+  <PaneDivider v-show="visible" class="agent-divider" controls="assistant-panel" label="调整助手宽度" reverse
+    :minimum="minimum" :maximum="maximum" :value="width" @resize="resize" @reset="resize(360)" />
+  <aside :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" aria-label="助手面板" :style="{ width: width + 'px' }">
+    <div class="heading">
+      <BotMessageSquare :size="17" title="Chert Agent" />
+      <form v-if="editingTitle" class="title-editor" @submit.prevent="saveTitle"
+        @keydown.esc.prevent.stop="closeTitle()"
+        @focusout="!$event.currentTarget.contains($event.relatedTarget) && closeTitle(false)">
+        <input ref="titleInput" v-model="titleDraft" aria-label="当前会话名称" placeholder="会话名称"
+          :readonly="savingTitle" maxlength="80" autocomplete="off"/>
+        <button type="submit" title="保存名称" aria-label="保存当前会话名称" :disabled="!titleDraft.trim() || savingTitle" @mousedown.prevent><Check/></button>
+        <button type="button" title="取消" aria-label="取消修改会话名称" :disabled="savingTitle" @mousedown.prevent @click="closeTitle()"><X/></button>
+      </form>
+      <template v-else>
+        <strong v-if="wizard || !project">Chert Agent</strong>
+        <button v-else ref="titleButton" class="conversation-title" aria-label="重命名当前会话" :title="displayTitle + ' · 重命名'"
+          :disabled="disabled" @click="editTitle"><strong>{{ displayTitle }}</strong><Pencil/></button>
+        <button v-if="!wizard" :disabled="disabled" title="助手设置" aria-label="助手设置" @click="setup"><Settings2/></button>
+        <button v-if="!wizard" ref="historyButton" title="历史会话" aria-label="历史会话" :disabled="disabled || !project"
+          aria-controls="agent-history" :aria-expanded="historyOpen" @click="historyOpen=!historyOpen"><History /></button>
+        <button v-if="!wizard" title="新建对话" aria-label="新建对话" :disabled="disabled || !project"
+          @click="change('new')"><Plus /></button>
+        <button aria-label="关闭助手" title="关闭助手" @click="hide"><X /></button>
+      </template>
+    </div>
+    <AssistantSetup v-if="wizard" :agent="agent" :configured="configured" @finish="finishSetup" @cancel="wizard=false"/>
+    <template v-else>
+    <AssistantHistory v-if="historyOpen && !disabled" :key="project" :agent="agent" :session="session" :request="request"
+      @renamed="sessionTitle=$event"
+      @choose="change('session', $event)" @close="historyOpen=false; historyButton?.focus()"
+      @deleted="connected=''; change('new')" />
+    <div ref="feed" class="thread" role="log" aria-label="助手对话"
+      @scroll="trackScroll">
+      <button v-if="browsing" class="earlier" :disabled="disabled" @click="change('latest')">返回最近对话</button>
+      <button v-if="before" class="earlier" :disabled="disabled" @click="history(before)">查看更早的消息</button>
+      <div v-if="!turns.length && !pending && !loading" class="empty">
+        <BotMessageSquare :size="24" :stroke-width="1.5" />
+        <template v-if="project">
+          <button :disabled="!ready || !input?.canAttach" @click="input.suggest(true)"><TextSelect/>解释选中代码</button>
+          <button :disabled="!ready || !input?.canAttach" @click="input.suggest(false)"><FileSearch/>检查当前文件</button>
+        </template>
+        <button v-else @click="emit('open-project')">打开工程</button>
+      </div>
+      <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="names[agent]"
+        :project="project" :live="turn === pending" @open-file="reveal" @error="alert=$event"/>
+    </div>
+    <div v-if="!following" class="latest">
+      <button aria-label="跳到最新消息" title="跳到最新消息" @click="bottom(true)"><ArrowDown/></button>
+    </div>
+    <div v-if="stopping" class="status" role="status">正在停止…</div>
+    <div v-if="approval" class="permission">
+      <strong><ShieldCheck :size="16" />允许这次操作？</strong>
+      <pre>{{ approval.details }}</pre>
+      <div><button @click="answer(false)">拒绝</button><button class="once" @click="answer(true)"><Check />仅本次允许</button></div>
+    </div>
+    <section v-if="queue.length" class="queued" aria-label="待发送消息">
+      <header><ListOrdered :size="14"/>{{ paused ? '已暂停' : '排队中' }} · {{ queue.length }}
+        <button :aria-label="paused ? '继续发送' : '暂停队列'" :title="paused ? '继续发送' : '暂停队列'" @click="paused=!paused">
+          <Play v-if="paused"/><Pause v-else/>
+        </button>
+      </header>
+      <div v-for="item in queue" :key="item.id">
+        <span :title="item.content">{{ item.content || item.attachments[0]?.name }}</span>
+        <small v-if="item.attachments.length">{{ item.attachments.length }} 个附件</small>
+        <button title="撤回到输入框" aria-label="撤回到输入框" @click="withdraw(item,true)"><Undo2/></button>
+        <button title="取消排队" aria-label="取消排队" @click="withdraw(item)"><X/></button>
+      </div>
+    </section>
+    </template>
+    <AssistantComposer v-if="project && configured" v-show="!wizard" ref="input" v-model="draft" :document="document" :editor-state="editorState" :open-document="openDocument" :connecting="connecting" :project="project" :agent="agent"
+      :visible="visible && !wizard" :context="context" :browsing="browsing" :busy="busy" :ready="canCompose" :locked="locked" :stopping="stopping"
+      :access="access" @access="setAccess" :connected="connected" :connect="connect" :folders="folders" @send="submit"
+      @disconnect="run('disconnect')" @project="change('project', $event)"
+      @stop="stop" @setup="setup" @error="alert=$event">
+      <template #notice>
+        <div v-if="alert" role="alert" class="error">
+          <CircleAlert :size="15" aria-hidden="true" />
+          <div class="error-content">
+            <div class="error-message" :class="{ expanded:expandedError }">{{ alert }}</div>
+            <button v-if="alert.length > 96 || alert.includes('\n')" class="error-action" :aria-expanded="expandedError"
+              @click="expandedError=!expandedError">{{ expandedError ? '收起' : '展开详情' }}</button>
+            <button v-if="needsSetup" class="error-action" :disabled="disabled" @click="setup">打开助手设置</button>
+          </div>
+          <button class="dismiss" aria-label="关闭提示" title="关闭提示" @click="alert=''"><X/></button>
+        </div>
+      </template>
+    </AssistantComposer>
+  </aside>
+</template>
+
+<style scoped>
+#assistant-panel {
+  position: relative;
+  container-type: size;
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  color: var(--text);
+  font-size: 13px;
+}
+#assistant-panel.parked {
+  position: fixed;
+  visibility: hidden;
+  pointer-events: none;
+  height: calc(100% - 64px);
+}
+:global(.body.sidebar-right #assistant-panel) { order: -2; }
+:global(.body.sidebar-right .agent-divider) { order: -1; }
+.heading, button, .permission > div, .permission strong, .status, .error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+button {
+  flex: none;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+button:disabled { opacity: .5; cursor: default; }
+button:hover:not(:disabled) { color: var(--accent-text); background: var(--hover); }
+button :deep(svg) { width: 15px; height: 15px; }
+.heading {
+  flex: 0 0 39px;
+  padding: 0 8px 0 14px;
+  color: var(--title);
+  border-bottom: 1px solid var(--fine);
+}
+.latest { height:0; flex:none; position:relative; display:flex; justify-content:center; z-index:1; }
+.latest button { position:absolute; bottom:8px; background:var(--canvas); color:var(--title); border-radius:50%; border:1px solid var(--fine); box-shadow:0 2px 8px #0002; }
+.queued { margin:6px 12px 0; padding:3px 8px 4px 10px; background:var(--canvas); border:1px solid var(--fine); border-radius:11px; max-height:22%; overflow:auto; font-size:12px; }
+.queued header, .queued > div { display:flex; align-items:center; gap:5px; min-width:0; }
+.queued header,.queued small { color:var(--muted); flex:none; }
+.queued header button { margin-left:auto; }
+.queued button { padding:4px; }
+.queued span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; flex:1; }
+.heading > strong { margin-right: auto; }
+.heading > svg { color:var(--muted); }
+#assistant-panel :deep(.agent-reference) {
+  display:inline-flex; vertical-align:baseline; align-items:baseline;
+  margin:0 2px; max-width:calc(100% - 4px); font-size:12px; line-height:17px; font-weight:500;
+  color:color-mix(in srgb,var(--accent-text) 64%,var(--title));
+  background:color-mix(in srgb,var(--primary) 6%,var(--canvas));
+  border:1px solid color-mix(in srgb,var(--primary) 18%,var(--canvas));
+  border-radius:5px;
+}
+/* The Latin x-height sits below the CJK visual centre. Keep the hit area and close icon on the original line. */
+#assistant-panel :deep(.agent-reference .reference-label) {
+  display:block; min-width:0; position:relative; bottom:.12em;
+}
+.heading .conversation-title { min-width:0; flex:1; justify-content:start; padding:4px 5px; margin-left:-3px; color:var(--title); }
+.heading .conversation-title:disabled { opacity:1; }
+.conversation-title strong { text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.heading .conversation-title svg { width:12px; height:12px; color:var(--muted); visibility:hidden; }
+.heading .conversation-title:is(:hover,:focus-visible):enabled svg { visibility:visible; }
+.title-editor { display:flex; align-items:center; flex:1; min-width:0; gap:3px; }
+.title-editor input { font:inherit; color:var(--title); min-width:0; flex:1; padding:4px 7px; height:28px; border-radius:6px; }
+.title-editor input:focus { box-shadow:none; }
+.title-editor button[type=submit] { color:var(--accent-text); }
+.permission strong svg { color: var(--accent-text); }
+.thread {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 30px;
+  overflow: auto;
+  padding: 14px 15px 4px;
+  user-select: text;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
+.thread > * { flex: none; }
+.earlier { align-self: center; margin-bottom: 14px; color: var(--muted); font-size: 12px; }
+.empty { margin: auto 0; padding-bottom: 20px; display: grid; justify-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.empty button { border: 1px solid var(--fine); background: var(--panel); color: var(--text); padding: 7px 12px; }
+.empty > svg { margin-bottom: 7px; }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.status { display: block; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; color: var(--muted); margin: 6px 16px 0; font-size: 12px; }
+.error {
+  margin:0 0 8px; padding:7px 7px 7px 10px; gap:8px; align-items:flex-start;
+  border-radius:10px; border:1px solid color-mix(in srgb,var(--diagnostic-error) 18%,var(--fine));
+  background:color-mix(in srgb,var(--diagnostic-error) 5%,var(--canvas));
+  color:var(--text); font-size:12px; line-height:20px;
+}
+.error > svg { color:var(--diagnostic-error); margin-top:3px; }
+.error-content { flex:1; min-width:0; user-select:text; }
+.error-message { white-space:pre-wrap; overflow-wrap:anywhere; max-height:min(20cqh,140px); overflow:auto; }
+.error-message:not(.expanded):has(+ button[aria-expanded]) { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; }
+.error .dismiss { padding:3px; }
+.error .error-action { display:inline-flex; padding:0 2px; margin:3px 8px 0 -2px; color:var(--accent-text); font-size:12px; }
+.permission { background: var(--canvas); border: 1px solid var(--line); border-radius: 11px; margin: 10px 11px 12px; padding: 10px; }
+.permission .once { background: var(--action-background); color: var(--action-color); border-radius: 7px; }
+.permission .once:hover { color: var(--action-color); background: var(--action-background-hover); }
+.permission { margin-bottom: 0; max-height: 44%; overflow: auto; }
+.permission pre { background: var(--panel); padding: 8px; border-radius: 6px; font: 12px/1.6 'JetBrains Mono', monospace; user-select: text; }
+.permission > div { justify-content: flex-end; }
+</style>

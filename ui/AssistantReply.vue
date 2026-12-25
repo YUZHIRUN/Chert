@@ -1,0 +1,289 @@
+<script setup>
+import codex from './chatgpt.svg'
+import antigravity from './antigravity.svg'
+import { computed, h, ref, watch } from 'vue'
+import { Check, ChevronRight, Copy, FileCode, LoaderCircle, CircleAlert, FileText, SquareTerminal, ListChecks, Wrench, RotateCw, Search, BookOpen } from '@lucide/vue'
+import { renderMessage } from './assistantMarkdown.js'
+import { messageParts } from './assistantAttachments.js'
+
+const props = defineProps({ turn: Object, live: Boolean, agent: String, project: String })
+const emit = defineEmits(['open-file','error'])
+const copied = ref(false)
+const expanded = ref(new Set())
+function toggle(key, event) {
+  if (event.target.open) expanded.value.add(key)
+  else expanded.value.delete(key)
+}
+const files = computed(() => props.turn.changes || [])
+const question = computed(() => messageParts(props.turn))
+const fileLimit = 8
+const showAll = ref(false)
+const visibleFiles = computed(() => showAll.value ? files.value : files.value.slice(0, fileLimit))
+const rawSteps = ref(new Set())
+const total = key => files.value.reduce((count, file) => count + (file[key] ?? 0), 0)
+const active = step => props.live && !['completed','failed','pending'].includes(step.status)
+const running = steps => steps.findLast(active)
+function label(step) {
+  if (!step.detail || step.kind !== 'execute') return step.detail || step.label
+  const text = step.detail.replace(/^(?:"(?:[^"]*[/\\])?(?:pwsh|powershell)(?:\.exe)?"|(?:\S*[/\\])?(?:pwsh|powershell)(?:\.exe)?)\s+(?:-NoProfile\s+)?-Command\s+/i, '')
+  const body = text !== step.detail ? text.replace(/^(['"])([\s\S]*)\1$/, '$2') : text
+  return body.replace(/\s+/g, ' ').trim() || step.label
+}
+function actionIcon(steps) {
+  if (!steps.length) return ListChecks
+  if (steps.some(step => step.kind === 'edit')) return Wrench
+  if (steps.every(step => step.kind === 'read')) return BookOpen
+  if (steps.every(step => step.kind === 'search')) return Search
+  return SquareTerminal
+}
+function toggleRaw(key) {
+  if (rawSteps.value.has(key)) rawSteps.value.delete(key)
+  else rawSteps.value.add(key)
+}
+const directory = path => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+async function copy() {
+  try { await window.chert.writeClipboardText(props.turn.text); copied.value = true }
+  catch { emit('error', '无法复制回复。') }
+}
+watch(() => props.turn, () => { copied.value = false })
+
+function follow(event) {
+  const target = event.target.closest('.source-link')?.dataset
+  if (target) emit('open-file', target.path, Number(target.line), Number(target.column))
+}
+
+const Prose = ({ text, project }) => {
+  try { return h('div', {class:'reply formatted', innerHTML:renderMessage(text, project)}) }
+  catch { return h('div', {class:'reply plain'}, text) }
+}
+
+function describe(steps) {
+  const commands = steps.filter(step => step.kind === 'execute').length
+  const started = commands - steps.filter(step => step.launchFailed).length
+  const edits = steps.filter(step => step.kind === 'edit')
+  const reads = steps.filter(step => step.kind === 'read').length
+  const searches = steps.filter(step => step.kind === 'search').length
+  const others = steps.length - commands - edits.length - reads - searches
+  const parts = []
+  const prefix = running(steps) ? '正在' : props.turn.stopped ? '已停止 · ' : '已'
+  if (started) parts.push('运行 ' + started + ' 条命令')
+  if (reads) parts.push('读取文件 ' + reads + ' 次')
+  if (searches) parts.push('搜索 ' + searches + ' 次')
+  if (edits.length === 1 && edits[0].fileCount) parts.push('编辑 ' + edits[0].fileCount + ' 个文件')
+  else if (edits.length) parts.push('编辑 ' + edits.length + ' 次')
+  if (others) parts.push('调用工具 ' + others + ' 次')
+  return parts.length ? prefix + parts.join(' · ') : '执行命令'
+}
+
+const timeline = computed(() => {
+  const text = props.turn.text
+  const blocks = []
+  let offset = 0
+  function prose(end) {
+    const content = text.slice(offset, end)
+    if (content.trim()) blocks.push({ key:'message-' + offset, text:content })
+    offset = end
+  }
+  for (const step of props.turn.steps || []) {
+    const at = Number.isInteger(step.at) ? Math.max(offset, Math.min(step.at, text.length)) : offset
+    if (at > offset) prose(at)
+    if (!blocks.at(-1)?.steps) blocks.push({ key:'tools-' + offset, steps:[], plan:[], failed:0, retried:0, blocked:0 })
+    const group = blocks.at(-1)
+    if (step.kind === 'plan') group.plan.push(step)
+    else group.steps.push(step)
+    if (step.status === 'failed') {
+      if (step.recovered) group.retried++
+      else if (step.launchFailed) group.blocked++
+      else group.failed++
+    }
+  }
+  prose(text.length)
+  return blocks
+})
+</script>
+
+<template>
+  <article>
+    <div v-if="turn.first && !live" class="separator">新对话</div>
+    <div class="question">
+      <template v-for="(part,index) in question" :key="index">
+        <span v-if="part.inline" class="inline agent-reference" :title="part.name"><span class="reference-label">{{ part.label }}</span></span>
+        <span v-else-if="part.name" :title="part.name"><FileText/>{{ part.label }}</span>
+        <template v-else>{{ part.text }}</template>
+      </template>
+    </div>
+    <div class="author"><img :src="agent === 'Codex' ? codex : antigravity" alt="">{{ agent }}
+      <small v-if="turn.model">{{ turn.model }}</small>
+      <span v-if="live" class="typing" role="status" aria-label="正在回复"><i/><i/><i/></span>
+      <small v-if="turn.stopped">已停止</small>
+      <button v-if="!live && turn.text" title="复制回复" aria-label="复制回复" @click="copy"><Check v-if="copied"/><Copy v-else /></button>
+    </div>
+    <details class="outline" v-if="turn.summary">
+      <summary><ChevronRight/>分析摘要</summary>
+      <div>{{ turn.summary }}</div>
+    </details>
+    <div class="timeline" @click="follow">
+      <template v-for="block in timeline" :key="block.key">
+        <Prose v-if="block.text" v-memo="[block.text, project]" :text="block.text" :project="project"/>
+        <details v-else class="trace" @toggle="toggle(block.key,$event)">
+          <summary>
+            <LoaderCircle v-if="running(block.steps) || running(block.plan)" class="spin"/>
+            <component v-else :is="actionIcon(block.steps)"/>
+            <span class="summary">{{ block.steps.length ? describe(block.steps) : running(block.plan)?.label || '任务计划' }}</span>
+            <span v-if="block.failed" class="outcome failure">{{ block.failed }} 次失败</span>
+            <span v-if="block.blocked" class="outcome">{{ block.blocked }} 次未启动</span>
+            <span v-if="block.retried" class="outcome">重试成功</span>
+            <span v-if="running(block.steps)" class="detail">{{ label(running(block.steps)) }}</span>
+            <ChevronRight class="disclose"/>
+          </summary>
+          <div v-if="expanded.has(block.key)" class="trace-body">
+            <div v-for="(step,i) in [...block.plan,...block.steps]" :key="i" class="step">
+              <RotateCw v-if="step.recovered" aria-label="重试成功"/>
+              <CircleAlert v-else-if="step.status === 'failed'" :class="{failure:!step.launchFailed}" :aria-label="step.launchFailed ? '未启动' : '失败'"/>
+              <Check v-else-if="step.status === 'completed'" aria-label="已完成"/>
+              <LoaderCircle v-else-if="active(step)" class="spin"/><span v-else>·</span>
+              <div class="step-body">
+                <button v-if="step.kind === 'execute' && step.detail" class="command"
+                  :aria-expanded="rawSteps.has(block.key + ':' + i)" title="查看命令原文" @click="toggleRaw(block.key + ':' + i)">
+                  <span>{{ label(step) }}</span><ChevronRight class="disclose"/>
+                </button>
+                <span v-else>{{ label(step) }}</span>
+                <pre v-if="rawSteps.has(block.key + ':' + i)">{{ step.detail }}</pre>
+              </div>
+              <small v-if="step.status === 'failed'" :class="{failure:!step.recovered && !step.launchFailed}">{{ step.launchFailed ? '未启动' : '失败' }}{{ step.recovered ? '，重试成功' : '' }}</small>
+            </div>
+          </div>
+        </details>
+      </template>
+    </div>
+    <div v-if="live && !timeline.length" class="waiting"><LoaderCircle class="spin" />等待回复</div>
+    <small v-if="!live && !turn.stopped && !turn.text && !files.length && !timeline.length">任务结束，未返回文字。</small>
+    <details class="files" v-if="files.length" open>
+      <summary>{{ files.length }} 个已更改的文件
+        <span class="stats" v-if="files.some(file => file.added != null || file.removed != null)">
+          <span class="plus" v-if="total('added')">+{{ total('added') }}</span><span class="minus" v-if="total('removed')">−{{ total('removed') }}</span>
+        </span>
+        <ChevronRight class="disclose"/>
+      </summary>
+      <div v-for="file in visibleFiles" :key="file.path" class="file">
+        <div class="file-row">
+          <button :title="'打开 ' + file.path" @click="emit('open-file',file.path)">
+            <FileCode/><span>{{ file.path.split('/').at(-1) }}</span><small v-if="directory(file.path)">{{ directory(file.path) }}</small>
+          </button>
+          <span v-if="file.added != null || file.removed != null" class="stats"><span class="plus" v-if="file.added">+{{ file.added }}</span><span class="minus" v-if="file.removed">−{{ file.removed }}</span></span>
+          <small v-else>行数未知</small>
+        </div>
+        <details v-if="file.preview" class="patch" @toggle="toggle('patch-'+file.path,$event)">
+          <summary :aria-label="'查看差异 ' + file.path" title="查看差异"><ChevronRight class="disclose"/></summary>
+          <pre v-if="expanded.has('patch-'+file.path)"><span v-for="(line,i) in file.preview.split('\n')" :key="i" :class="line.startsWith('+') ? 'added' : line.startsWith('-') ? 'deleted' : 'hunk'"><b v-if="/^[+-]/.test(line)">{{ line[0] }}</b>{{ /^[+-]/.test(line) ? line.slice(1) : line }}</span></pre>
+        </details>
+      </div>
+      <button v-if="files.length > fileLimit" class="show-files" :aria-expanded="showAll" @click="showAll=!showAll">
+        {{ showAll ? '收起列表' : '显示其余 ' + (files.length - fileLimit) + ' 个文件' }}<ChevronRight class="disclose"/>
+      </button>
+    </details>
+    <small v-if="turn.incomplete"><FileText/> 仅展示可确认的部分差异</small>
+  </article>
+</template>
+
+<style scoped>
+article { flex:none; min-width:0; overflow-wrap:anywhere; margin-bottom:16px; line-height:1.62; color:var(--text); }
+article:first-of-type .separator { display:none; }
+.separator { font-size:11px; text-align:center; color:var(--muted); margin:0 0 14px; }
+.question { margin:0 0 10px auto; padding:9px 12px; background:color-mix(in srgb,var(--selected) 66%,transparent); border-radius:12px 12px 4px 12px; width:fit-content; max-width:94%; white-space:pre-wrap; max-height:205px; overflow:auto; }
+.question > span:not(.inline) { display:flex; gap:5px; align-items:center; font-size:11px; color:var(--accent-text); margin-top:5px; }
+.question:has(.inline) { text-wrap:balance; }
+.question span.inline { padding:0 5px; overflow-wrap:anywhere; }
+.author,button,.step,.waiting,summary,.file-row { display:flex; align-items:center; gap:7px; min-width:0; }
+.author { font-size:12px; color:var(--title); font-weight:600; min-height:24px; margin-bottom:5px; }
+.typing { display:flex; gap:3px; margin-left:2px; }
+.typing i { height:4px; width:4px; background:var(--accent-text); border-radius:50%; }
+@media(prefers-reduced-motion:no-preference) {
+  .typing i { animation:pulse 1.2s ease-in-out infinite; }
+  .typing i:nth-child(2) { animation-delay:.15s; }
+  .typing i:last-child { animation-delay:.3s; }
+  @keyframes pulse { 0%,80%,100% {opacity:.25} 40% {opacity:1} }
+}
+.author img { height:16px; width:16px; }
+.author button { margin-left:auto; }
+.author small,.trace .detail,.file-row button span,.file-row button small,.summary,.command span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+svg { width:14px; height:14px; flex:none; }
+small,button,.trace,.waiting,.patch { font-size:12px; color:var(--muted); font-weight:400; }
+button { padding:4px; border-radius:5px; }
+button:hover { background:var(--hover); color:var(--accent-text); }
+summary { cursor:pointer; list-style:none; padding:4px 0; }
+summary::-webkit-details-marker { display:none; }
+details[open] > summary .disclose,.outline[open] > summary svg,button[aria-expanded=true] .disclose { transform:rotate(90deg); }
+summary:hover { color:var(--accent-text); }
+.timeline { display:grid; gap:6px; grid-template-columns:minmax(0,1fr); }
+.outline { margin-bottom:6px; font-size:12px; color:var(--muted); }
+.outline div { padding:4px 9px; border-left:2px solid var(--fine); white-space:pre-wrap; }
+.trace { min-width:0; }
+.trace summary { padding:3px 5px 3px 0; gap:6px; min-height:26px; border-radius:6px; }
+.trace summary:hover,.files > summary:hover { background:var(--hover); color:var(--text); }
+.trace summary > svg:first-child { width:16px; }
+.trace .disclose { opacity:.52; margin-left:auto; }
+.trace summary:hover .disclose,.trace[open] > summary .disclose,summary:focus-visible .disclose { opacity:1; }
+.trace .detail { flex:1; opacity:.8; }
+.trace .outcome { white-space:nowrap; font-size:11px; }
+@container (max-width:350px) {
+  .trace summary { gap:4px; }
+  .trace .detail { display:none; }
+  .trace .outcome { white-space:normal; }
+}
+.outcome::before { content:'·'; margin-right:6px; color:var(--muted); }
+.failure { color:var(--diagnostic-error); }
+.trace-body { margin:4px 0 4px 7px; border-left:1px solid var(--line); padding:0 4px 0 10px; max-height:222px; overflow:auto; }
+.step { min-height:24px; gap:6px; align-items:flex-start; }
+.step svg { margin-top:4px; }
+.step small { margin-top:2px; }
+.step small { flex:none; font-size:11px; }
+.step-body { flex:1; min-width:0; white-space:pre-wrap; }
+.command { width:100%; font:11px/1.6 'JetBrains Mono',Consolas,monospace; padding:3px 4px; text-align:left; }
+.command svg { margin-top:0; }
+.step-body pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:7px; font-size:11px; max-height:145px; }
+.reply { min-width:0; }
+.plain { white-space:pre-wrap; }
+.timeline :deep(.source-link) { display:inline; padding:0 3px; background:color-mix(in srgb,var(--selected) 55%,transparent); border-radius:4px; color:var(--accent-text); font:inherit; font-size:.94em; vertical-align:baseline; overflow-wrap:anywhere; text-align:left; }
+.timeline :deep(.source-link:hover) { background:var(--selected); text-decoration:underline; }
+.timeline :deep(.formatted > :last-child) { margin-bottom:0; }
+.timeline :deep(blockquote) { margin:5px 0; border-left:2px solid var(--line); padding-left:10px; color:var(--muted); }
+.timeline :deep(p),.timeline :deep(ul),.timeline :deep(ol) { margin:0 0 .55em; }
+.timeline :deep(ul),.timeline :deep(ol) { padding-left:1.6em; }
+.timeline :deep(:is(h1,h2,h3,h4,h5,h6)) { font-size:14px; margin:12px 0 4px; color:var(--title); }
+.timeline :deep(code),pre { font:12px/1.6 'JetBrains Mono',Consolas,monospace; }
+.timeline :deep(code) { background:var(--hover); padding:1px 3px; border-radius:4px; }
+.timeline :deep(pre code) { padding:0; background:none; }
+.timeline :deep(pre),pre { background:var(--canvas); border:1px solid var(--fine); padding:10px; border-radius:7px; overflow:auto; max-height:300px; }
+.timeline :deep(table) { display:block; overflow:auto; border-collapse:collapse; }
+.timeline :deep(:is(th,td)) { padding:4px 7px; border:1px solid var(--line); }
+.files { margin-top:12px; padding:5px; border:1px solid var(--fine); border-radius:9px; background:color-mix(in srgb,var(--canvas) 22%,transparent); }
+.files > summary { font-size:12px; color:var(--muted); padding:3px 6px; border-radius:5px; }
+.files[open] > summary { margin-bottom:3px; }
+.files > summary .disclose { margin-left:auto; }
+.file { position:relative; }
+.file-row { padding:0 26px 0 6px; gap:6px; height:25px; border-radius:5px; }
+.file-row:hover,.file-row:has(+ .patch summary:hover) { background:var(--hover); }
+.file-row button { color:var(--text); padding:0; height:100%; flex:1; justify-content:flex-start; }
+.file-row button:hover { color:var(--accent-text); background:transparent; }
+.file-row button svg { color:var(--muted); }
+.file-row button span { flex-shrink:0; max-width:calc(100% - 26px); }
+.file-row button small { font-size:11px; }
+.stats { display:inline-flex; gap:5px; align-items:baseline; flex:none; font:11px/1.3 'JetBrains Mono',Consolas,monospace; }
+.show-files { padding:4px 7px; margin:3px 0 0; }
+.show-files svg { transform:rotate(90deg); }
+.show-files[aria-expanded=true] svg { transform:rotate(-90deg); }
+.plus { color:light-dark(#0c7743,#59d395); }
+.minus { color:var(--diagnostic-error); }
+.patch summary { position:absolute; top:0; right:0; width:24px; height:25px; justify-content:center; border-radius:5px; color:var(--muted); }
+.patch summary:hover { background:var(--selected); }
+pre { padding:0; margin:4px 0 6px; }
+pre span { display:block; min-width:100%; width:max-content; padding:0 8px; color:var(--text); }
+.hunk { font-size:11px; color:var(--muted); padding-block:2px; }
+.added { background:rgba(30,180,99,.13); }
+.deleted { background:rgba(225,62,80,.13); }
+.patch b { display:inline-block; width:1.8em; font-weight:500; }
+.added b { color:light-dark(#0c7743,#59d395); }
+.deleted b { color:var(--diagnostic-error); }
+@media(prefers-reduced-motion:no-preference){.spin {animation:rotate 1.5s linear infinite} @keyframes rotate{to{transform:rotate(360deg)}}}
+</style>

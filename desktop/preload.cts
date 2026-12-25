@@ -3,6 +3,8 @@ const methods = [
   'git',
   'gitFile',
   'openGitWorktree',
+  'assistant',
+  'enableAssistant',
   'openTerminal',
   'writeTerminal',
   'resizeTerminal',
@@ -83,6 +85,16 @@ const bridge = Object.fromEntries(
 )
 contextBridge.exposeInMainWorld('chert', {
   ...bridge,
+  onAssistantEnabled(listener: (enabled: boolean) => void) {
+    const receive = (_event: Electron.IpcRendererEvent, enabled: boolean) => listener(enabled)
+    ipcRenderer.on('chert:assistantEnabled', receive)
+    return () => ipcRenderer.removeListener('chert:assistantEnabled', receive)
+  },
+  onAssistantEvent(listener: (event: unknown) => void) {
+    const receive = (_event: Electron.IpcRendererEvent, event: unknown) => listener(event)
+    ipcRenderer.on('chert:assistantEvent', receive)
+    return () => ipcRenderer.removeListener('chert:assistantEvent', receive)
+  },
   onLanguagesChanged(listener: (settings: unknown) => void) {
     const receive = (_event: Electron.IpcRendererEvent, settings: unknown) => listener(settings)
     ipcRenderer.on('chert:languagesChanged', receive)

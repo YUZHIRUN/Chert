@@ -1,0 +1,1102 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { createInterface } from 'node:readline'
+import executablePath from 'electron'
+import { _electron as electron } from 'playwright-core'
+import { AgentLink, executable } from '../dist-shell/agentProtocol.cjs'
+
+const live = process.argv.includes('--live')
+const temp = await mkdtemp(join(tmpdir(), 'chert-assistant-'))
+const root = join(temp, 'SignalLab')
+const output = resolve('artifacts/r13/chat')
+const file = join(root, 'signal.txt')
+const source = 'SignalLab\n\n  signal     channel_id\n  type       uint8_t\n  unit       bit\n'
+const prompt = '请用一句简短的中文解释 C 语言 uint8_t 的取值范围和原因。只回复纯文本，无需工具或文件。'
+await mkdir(root)
+await mkdir(output, { recursive: true })
+await writeFile(file, source)
+const env = { ...process.env }
+delete env.ELECTRON_RUN_AS_NODE
+const records = []
+const observer = spawn('powershell.exe', [
+  '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve('checks/windows-processes.ps1'), '-Stream',
+], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
+const rows = createInterface({ input: observer.stdout })[Symbol.asyncIterator]()
+const sum = entries => +(entries.reduce((total, item) => total + item.privateWorkingSetBytes, 0) / 1048576).toFixed(2)
+async function sample(pid) {
+  observer.stdin.write(pid + '\n')
+  const items = JSON.parse((await rows.next()).value)
+  const cli = items.filter(item => /^(agy|codex)$/i.test(item.name))
+  const family = new Set(cli.map(item => item.pid))
+  for (let count = -1; count !== family.size;) {
+    count = family.size
+    for (const item of items) if (family.has(item.parent)) family.add(item.pid)
+  }
+  return {
+    chert: sum(items.filter(item => !family.has(item.pid))), cli: sum(cli),
+    tools: sum(items.filter(item => family.has(item.pid) && !cli.includes(item))), total: sum(items),
+    pids: [...family], items,
+  }
+}
+
+const now = () => Math.round(performance.now())
+const timer = () => { const start = now(); return () => now() - start }
+async function monitor(record, pid, run) {
+  record.samples = []
+  let done = false
+  const sampling = (async () => {
+    while (!done) {
+      record.samples.push(await sample(pid))
+      await wait(120)
+    }
+  })()
+  try { await run() }
+  finally { done = true; await sampling }
+}
+function save(record) {
+  records.push(record)
+  console.log(record.agent, record.mode, 'connect', record.connect, 'first', record.first, 'close', record.close,
+    'steady', [record.steady.chert, record.steady.cli, record.steady.tools, record.steady.total], 'peak', Math.max(...record.samples.map(row => row.total)))
+  return writeFile(join(output, 'live.json'), JSON.stringify(records, null, 2))
+}
+function checkExited(record) {
+  const pids = new Set([record.steady, ...record.samples].flatMap(row => row.pids))
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, '仍有助手进程 ' + pid)
+}
+async function standalone(agent) {
+  const record = { agent, mode: 'standalone' }
+  let pid, first
+  const connecting = timer()
+  const link = new AgentLink(agent, root, await executable(agent, [root]), event => {
+    if (event.type === 'approval') link.decide(event.token, false)
+    if (event.type === 'text') record.first ??= first()
+  }, (program, args) => {
+    const child = spawn(program, args, { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+    pid = child.pid
+    return child
+  })
+  const timeout = setTimeout(() => link.close(), 90000)
+  try {
+    await link.connect('')
+    record.connect = connecting()
+    await wait(900)
+    record.steady = await sample(pid)
+    assert.ok(record.steady.cli > 0)
+    await monitor(record, pid, async () => {
+      first = timer()
+      await link.prompt(prompt)
+      assert.match(link.response, /255/)
+    })
+  } finally {
+    const close = timer()
+    await link.close()
+    record.close = close()
+    clearTimeout(timeout)
+  }
+  await wait(600)
+  checkExited(record)
+  await save(record)
+}
+
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+async function launch(suffix, extra = {}) {
+  const app = await electron.launch({ executablePath, env: { ...env, ...extra }, args: [
+    resolve('.'), '--user-data-dir=' + join(temp, 'profile-' + suffix), root, file,
+  ] })
+  const page = await app.firstWindow()
+  await app.evaluate(({BrowserWindow}) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    if (win.isMaximized()) win.unmaximize()
+    win.setSize(1200, 780)
+  })
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', error => console.error('page error', error.message))
+  await page.getByLabel('代码编辑区', { exact: true }).waitFor()
+  return { app, page }
+}
+async function open(page, agent) {
+  await button(page, 'Chert Agent').click()
+  const picker = button(page, '选择模型和强度')
+  const setup = button(page,'下一步')
+  await picker.or(setup).waitFor()
+  if (await setup.count()) {
+    const wizard = page.locator('.wizard')
+    await wizard.getByRole('button', { name: new RegExp(agent === 'codex' ? 'Codex' : 'Antigravity') }).click()
+    await page.screenshot({path:join(output,'setup.png')})
+    await setup.click()
+    const skip = button(page,'跳过，直接使用')
+    await skip.or(button(page,'开始使用')).waitFor()
+    await page.screenshot({path:join(output,'skill.png')})
+    await skip.or(button(page,'开始使用')).click()
+  }
+  await picker.waitFor()
+  assert.equal(await page.locator('#assistant-panel .options, #assistant-panel select').count(), 0)
+  await page.locator('#assistant-panel .agent-input[contenteditable=true]').waitFor()
+}
+async function connect(page, agent) {
+  const picker = button(page,'选择模型和强度')
+  const current = await picker.getAttribute('data-agent')
+  if (!await page.getByRole('dialog',{name:'模型与强度'}).count()) {
+    await picker.click()
+    if (agent === current) return
+  }
+  await button(page, agent === 'codex' ? '选择 Codex' : '选择 Antigravity').click()
+}
+async function captureComposer(page, name) {
+  const dock = await page.locator('#assistant-panel .dock').boundingBox()
+  const popup = await page.locator('#assistant-panel .popup').first().boundingBox({timeout:1000}).catch(() => null)
+  if (popup) assert.ok(popup.y + popup.height <= dock.y, '浮层不得盖住草稿')
+  const y = Math.max(0,Math.floor((popup || dock).y - 18))
+  await page.screenshot({path:join(output,name+'.png'),clip:{
+    x: Math.floor(dock.x-10), y, width:Math.round(dock.width+20), height:Math.floor(dock.y+dock.height-y),
+  }})
+}
+
+async function checkReferenceAlignment(container) {
+  // A Range measures the font box, so it can miss a visibly lower Latin filename beside CJK text.
+  const screenshot = await container.screenshot({ caret:'hide' })
+  const metrics = await container.evaluate(async (node,bytes) => {
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:'image/png'}))
+    const canvas = new OffscreenCanvas(bitmap.width,bitmap.height)
+    const context = canvas.getContext('2d')
+    context.drawImage(bitmap,0,0)
+    bitmap.close()
+    const {data,width} = context.getImageData(0,0,canvas.width,canvas.height)
+    const bounds = node.getBoundingClientRect()
+    const scale = devicePixelRatio
+    const dark = document.documentElement.dataset.theme === 'dark'
+    function inkCenter(box) {
+      const left = Math.round((box.left-bounds.left)*scale)
+      const right = Math.round((box.right-bounds.left)*scale)
+      const start = Math.floor((box.top-bounds.top)*scale)
+      const end = Math.ceil((box.bottom-bounds.top)*scale)
+      let top = Infinity, bottom = -Infinity
+      for (let y=start; y<end; y++) {
+        for (let x=left; x<right; x++) {
+          const green = data[(y*width+x)*4+1]
+          if (dark ? green > 112 : green < 168) {
+            top = Math.min(top,y)
+            bottom = y
+            break
+          }
+        }
+      }
+      return (top+bottom+1)/(2*scale)
+    }
+    const text = document.createRange()
+    text.selectNodeContents([...node.childNodes].find(child=>child.nodeType===Node.TEXT_NODE && child.textContent.trim()))
+    const chip = node.querySelector('.agent-reference')
+    const box = chip.getBoundingClientRect()
+    const label = inkCenter(chip.querySelector('.reference-label').getBoundingClientRect())
+    const close = chip.querySelector('[data-action="移除"]')
+    return {
+      textOffset:label-inkCenter(text.getBoundingClientRect()),
+      chipOffset:label-((box.top+box.bottom)/2-bounds.top),
+      closeOffset:close ? label-inkCenter(close.getBoundingClientRect()) : 0,
+      overflow:node.scrollWidth-node.clientWidth,
+    }
+  },Array.from(screenshot))
+  console.log('引用字形位置', metrics)
+  assert.ok(Math.abs(metrics.textOffset) <= 1 && Math.abs(metrics.chipOffset) <= 1 &&
+    Math.abs(metrics.closeOffset) <= 1 && metrics.overflow <= 1)
+}
+
+async function pastePicture(page) {
+  await page.getByLabel('给助手发送消息').evaluate(async input => {
+    const canvas = document.createElement('canvas')
+    canvas.width=96
+    canvas.height=72
+    const context=canvas.getContext('2d')
+    context.fillStyle='#e1ecfa'
+    context.fillRect(0,0,96,72)
+    context.strokeStyle='#196ac3'
+    context.lineWidth=5
+    context.stroke(new Path2D('M0 54 L16 54 L28 22 L50 22 L58 54 L70 54 L84 22 L96 22'))
+    const picture = await new Promise(resolve=>canvas.toBlob(resolve))
+    const clipboardData = new DataTransfer()
+    clipboardData.items.add(new File([picture],'波形.png',{type:'image/png'}))
+    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}))
+  })
+  await page.locator('.attachment img').waitFor()
+}
+
+async function exercise() {
+  const { app, page } = await launch('ui', { PATH: process.env.SystemRoot + '\\System32', LOCALAPPDATA:temp })
+  try {
+    await button(page, 'Chert Agent').click()
+    await button(page, '打开官方安装指南').waitFor()
+    await button(page, '我已安装，重新检测').click()
+    await page.locator('.choice:not([disabled])').first().waitFor()
+    await page.screenshot({path:join(output,'missing.png')})
+    assert.equal((await sample(app.process().pid)).cli, 0)
+    await button(page,'关闭助手').click()
+    await page.evaluate(() => localStorage.setItem('chert.assistant.setup', '1'))
+    await open(page, 'codex')
+    const panel = page.locator('#assistant-panel')
+    const divider = page.getByRole('separator', { name: '调整助手宽度' })
+    const start = await panel.boundingBox()
+    await divider.press('ArrowLeft')
+    assert.ok((await panel.boundingBox()).width > start.width)
+    await connect(page,'codex')
+    await panel.getByText(/找不到 codex/).waitFor()
+    await button(panel,'打开助手设置').waitFor()
+    await button(panel,'关闭提示').click()
+    assert.equal(await panel.locator('.error').count(),0)
+    assert.equal((await sample(app.process().pid)).cli, 0)
+    await button(page, '关闭助手').click()
+    await button(page, '工作台设置').click()
+    await page.locator('#tab-layout').click()
+    const toggle = page.locator('#prefs-assistant')
+    const created = app.waitForEvent('window')
+    await page.evaluate(() => window.chert.newWindow())
+    const second = await created
+    await button(second, 'Chert Agent').waitFor()
+    await toggle.click()
+    await button(second, 'Chert Agent').waitFor({ state: 'detached' })
+    await button(page, 'Chert Agent').waitFor({ state: 'detached' })
+    await assert.rejects(page.evaluate(root => window.chert.assistant({ root, agent: 'codex', action: 'history' }), root))
+    await toggle.click()
+    await button(second, 'Chert Agent').waitFor()
+    await second.close()
+    await button(page, '完成').click()
+    await button(page, 'Chert Agent').waitFor()
+    await assert.rejects(page.evaluate(root => window.chert.assistant({ root, agent: 'codex', action: 'connect' }), temp))
+    await open(page, 'antigravity')
+    await connect(page,'antigravity')
+    await panel.getByText(/找不到 agy/).waitFor()
+    await button(page,'添加上下文').click()
+    assert.equal(await page.getByLabel('助手工程').count(),0)
+    await page.keyboard.press('Escape')
+    const other = join(temp,'SecondProject')
+    await writeFile(join(root,'reference.h'), 'extern unsigned channel_id;')
+    await mkdir(other)
+    await app.evaluate(({dialog},path)=>{
+      dialog.showOpenDialog = async () => ({canceled:false,filePaths:[path]})
+    },other)
+    await page.locator('nav.menus').getByRole('button',{name:'文件',exact:true}).click()
+    await page.getByRole('menuitem',{name:/将文件夹添加到工作区/}).click()
+    await page.locator('.tree-row').getByText('SecondProject',{exact:true}).waitFor()
+    await button(page,'添加上下文').click()
+    const target = page.getByLabel('助手工程',{exact:true})
+    await target.selectOption(other)
+    await button(page,'添加上下文').click()
+    assert.equal(await target.inputValue(),other)
+    assert.ok(await page.getByRole('button',{name:/当前文件/}).and(panel.locator('.option')).isDisabled())
+    await target.selectOption(root)
+    await panel.locator('.agent-input[contenteditable=true]').waitFor()
+    await page.locator('.cm-content').first().focus()
+    await page.keyboard.press('Control+Home')
+    await page.keyboard.press('Shift+End')
+    assert.equal(await page.evaluate(()=>window.getSelection()?.toString()),'SignalLab')
+    await button(page,'添加上下文').click()
+    await button(page,'编辑器选区').click()
+    await button(page,'预览 signal.txt#L1-L1').waitFor()
+    await button(page,'移除 signal.txt#L1-L1').click()
+    const draft = page.getByLabel('给助手发送消息')
+    await draft.fill('检查通道名')
+    await button(page,'关闭助手').click()
+    await panel.waitFor({ state:'hidden' })
+    await page.locator('.cm-content').first().focus()
+    await page.keyboard.press('Control+Home')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Shift+End')
+    await page.locator('.cm-content .cm-line').nth(2).click({button:'right',position:{x:50,y:6}})
+    await page.getByText('添加到 Chert Agent',{exact:true}).click()
+    await button(page,'预览 signal.txt#L3-L3').waitFor()
+    const selectLine = async line => {
+      await page.locator('main .cm-content').first().focus()
+      await page.keyboard.press('Control+Home')
+      for (let current=1;current<line;current++) await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Shift+End')
+      await page.locator('main .cm-content .cm-line').nth(line-1).click({button:'right',position:{x:40,y:6}})
+      await page.getByText('添加到 Chert Agent',{exact:true}).click()
+      await button(page,'预览 signal.txt#L'+line+'-L'+line).waitFor({timeout:2500})
+    }
+    await page.keyboard.insertText('，核对类型，最后确认单位')
+    for (let i=0;i<7;i++) await draft.press('ArrowLeft')
+    await selectLine(4)
+    await draft.press('Control+End')
+    await draft.evaluate(() => {
+      const command = document.execCommand.bind(document)
+      document.execCommand = (name,...args) => {
+        if (name !== 'insertHTML') return command(name,...args)
+        delete document.execCommand
+        return true
+      }
+    })
+    await selectLine(5)
+    await page.keyboard.insertText('。')
+    const parts = await draft.evaluate(node=>Array.from(node.childNodes,child=>child.title || child.textContent).filter(Boolean))
+    assert.deepEqual(parts,['检查通道名','signal.txt#L3-L3','，核对类型','signal.txt#L4-L4','，最后确认单位','signal.txt#L5-L5','。'])
+    await captureComposer(page,'inline-selections')
+    await checkReferenceAlignment(draft)
+    assert.equal(await panel.locator('.error').count(),0)
+    await draft.press('ArrowLeft')
+    await draft.press('Backspace')
+    await button(page,'预览 signal.txt#L5-L5').waitFor({state:'detached'})
+    await button(page,'移除 signal.txt#L4-L4').click()
+    await pastePicture(page)
+    await button(page,'添加上下文').click()
+    const upload = page.waitForEvent('filechooser')
+    await button(page,'添加图片或文件…').click()
+    await (await upload).setFiles([
+      {name:'采样说明.md', mimeType:'text/markdown', buffer:Buffer.from('# 采样说明')},
+      {name:'signal.h', mimeType:'text/plain', buffer:Buffer.from('int channel_id;')},
+    ])
+    await button(page,'移除 signal.h').waitFor()
+    await button(page,'移除 signal.h').click()
+    await captureComposer(page,'references')
+    await button(page,'预览 signal.txt#L3-L3').click()
+    assert.match(await panel.locator('.preview pre').textContent(),/channel_id/)
+    await button(page,'预览 波形.png').click()
+    await panel.locator('.preview img').waitFor()
+    await captureComposer(page,'image-preview')
+    await button(page,'关闭附件预览').click()
+    await page.screenshot({path:join(output,'reference-desktop.png')})
+    await button(page,'移除 signal.txt#L3-L3').click()
+    await draft.fill('结合波形和采样说明，检查通道定义。 @reference')
+    await panel.getByRole('option',{name:'reference.h'}).waitFor()
+    await draft.press('Enter')
+    await button(page,'移除 reference.h').waitFor()
+    assert.equal(await draft.textContent(),'结合波形和采样说明，检查通道定义。 ')
+    await button(page,'预览 reference.h').click()
+    assert.equal(await panel.locator('.preview pre').textContent(),'extern unsigned channel_id;')
+    await captureComposer(page,'file-preview')
+    await button(page,'移除 reference.h').click()
+    assert.equal(await panel.locator('.preview').count(),0)
+    await draft.fill('结合波形和采样说明，检查通道定义。')
+    await assert.rejects(page.evaluate(({root,path})=>window.chert.assistant({action:'reference',root,path}),{root,path:join(other,'other.h')}))
+    await panel.locator('.composer').evaluate(el => {
+      const dataTransfer=new DataTransfer()
+      dataTransfer.items.add(new File(['signal_id,value'],'data.csv',{type:'text/csv'}))
+      el.dispatchEvent(new DragEvent('drop',{dataTransfer,bubbles:true,cancelable:true}))
+    })
+    await button(page,'移除 data.csv').waitFor()
+    assert.equal(await panel.locator('.attachment').count(),3)
+    assert.equal(await page.getByLabel('给助手发送消息').textContent(),'结合波形和采样说明，检查通道定义。')
+    assert.equal((await sample(app.process().pid)).cli,0)
+    await draft.fill('')
+    assert.equal(await button(page,'发送消息').isEnabled(),true)
+    console.log('双窗口、缺少 CLI、多工程、右键片段、粘贴图片、拖放、多选上传、@ 文件、预览、单独移除和仅附件可发送通过。')
+  } catch (error) {
+    await page.screenshot({path:join(output,'reference-error.png')})
+    throw error
+  } finally { await app.close() }
+}
+
+async function typing(page) {
+  const editor = page.locator('.cm-content').first()
+  await editor.focus()
+  await page.keyboard.press('Control+End')
+  await page.evaluate(() => {
+    const delays = []
+    const tasks = []
+    const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(entry => entry.duration)))
+    observer.observe({ type: 'longtask' })
+    const keydown = event => {
+      if (event.key !== 'a') return
+      const start = performance.now()
+      requestAnimationFrame(() => delays.push(performance.now() - start))
+    }
+    window.addEventListener('keydown', keydown, true)
+    window.finishKeys = () => {
+      window.removeEventListener('keydown', keydown, true)
+      observer.disconnect()
+      delays.sort((a, b) => a - b)
+      return { keys: delays.length, p95: +delays[Math.ceil(delays.length * .95) - 1].toFixed(2), tasks }
+    }
+  })
+  await page.keyboard.type('a'.repeat(100), { delay: 10 })
+  await wait(120)
+  const results = await page.evaluate(() => window.finishKeys())
+  assert.equal(results.keys, 100)
+  await page.keyboard.press('Control+a')
+  await page.keyboard.insertText(source)
+  return results
+}
+
+async function desktop(agent) {
+  const record = { agent, mode: 'desktop' }
+  const { app, page } = await launch(agent)
+  const pid = app.process().pid
+  const error = page.locator('#assistant-panel .error')
+  const confirm = page.getByRole('alertdialog')
+  const chat = page.getByLabel('给助手发送消息')
+  try {
+    if (agent === 'codex') {
+      await button(page, '切换主题').click()
+      await page.getByRole('menuitemradio', { name: /深色/ }).click()
+    }
+    record.idleTyping = await typing(page)
+    await open(page, agent)
+    record.before = await sample(pid)
+    assert.equal(record.before.cli, 0)
+    const connecting = timer()
+    await connect(page,agent)
+    await page.locator('.model[data-connected=true]').or(error).waitFor({ timeout: 45000 })
+    if (await error.count()) throw Error(await error.textContent())
+    assert.equal(await confirm.count(),0)
+    record.connect = connecting()
+    await wait(900)
+    record.steady = await sample(pid)
+    assert.ok(record.steady.cli > 0)
+    await page.locator('#assistant-panel .agent-input[contenteditable=true]').waitFor()
+    const picker = page.getByRole('dialog',{name:'模型与强度'})
+    if (!await picker.count()) await button(page, '选择模型和强度').click()
+    await picker.locator('.option').first().waitFor()
+    assert.ok(await picker.locator('.option').count() > 1)
+    assert.equal(await picker.locator('.agents button').count(), 2)
+    assert.equal(await picker.locator('.option[aria-pressed=true]').count(), 1)
+    await page.screenshot({path:join(output,agent+'-models.png')})
+    const strength = picker.getByRole('slider',{name:'思考强度'})
+    if (await strength.count()) {
+      const initial = await strength.inputValue()
+      await strength.press(initial === '0' ? 'ArrowRight' : 'ArrowLeft')
+      await page.locator('.scale input:enabled').waitFor()
+      assert.notEqual(await strength.inputValue(), initial)
+      await strength.press(initial === '0' ? 'ArrowLeft' : 'ArrowRight')
+      await page.locator('.scale input:enabled').waitFor()
+      assert.equal(await strength.inputValue(), initial)
+    }
+    await picker.getByLabel('搜索模型').fill('no-such-model')
+    await picker.getByText('无匹配模型').waitFor()
+    await page.keyboard.press('Escape')
+    await button(page,'查看使用量').click()
+    await page.locator('.quota').first().waitFor({timeout:20000})
+    await page.screenshot({path:join(output,agent+'-quota.png')})
+    await button(page,'查看使用量').click()
+    await chat.fill(prompt)
+    await page.evaluate(() => {
+      window.chert.onAssistantEvent(event => {
+        if (event.type === 'text') window.firstText ??= performance.now() - window.sentAt
+      })
+      document.querySelector('#assistant-panel .agent-input').addEventListener('keydown', () => { window.sentAt = performance.now() }, { once: true })
+    })
+    await monitor(record, pid, async () => {
+      await chat.press('Enter')
+      record.activeTyping = await typing(page)
+      await page.locator('#assistant-panel[data-busy=false]').or(error).waitFor({ timeout: 90000 })
+      if (await error.count()) throw Error(await error.textContent())
+      assert.match(await page.locator('.thread .reply').first().textContent(), /255/)
+      assert.equal(await page.evaluate(() => !!document.activeElement?.closest('.cm-content')), true, '回复时不应抢走编辑焦点')
+      record.first = Math.round(await page.evaluate(() => window.firstText))
+    })
+    await chat.focus()
+    await wait(200)
+    await page.screenshot({ path: join(output, agent + '.png') })
+    await button(page,'查看上下文用量').click()
+    const context = page.getByRole('dialog',{name:'上下文用量'})
+    console.log(agent, 'context', await context.textContent())
+    await page.screenshot({path:join(output,agent+'-context.png')})
+    await button(page,'查看上下文用量').click()
+    const closing = timer()
+    await button(page, '关闭助手').click()
+    await page.locator('#assistant-panel').waitFor({ state: 'hidden' })
+    record.close = closing()
+    await wait(1200)
+    record.after = await sample(pid)
+    assert.equal(record.after.cli, 0)
+    checkExited(record)
+    await save(record)
+    await open(page, agent)
+    await page.locator('.thread .reply').first().waitFor()
+    console.log('100 keys, idle and active', record.idleTyping, record.activeTyping)
+    assert.equal((await sample(pid)).cli, 0)
+    assert.equal(await confirm.count(),0)
+    await button(page,'选择模型和强度').click()
+    await picker.locator('.option[aria-pressed=true]').waitFor()
+    assert.equal(await confirm.count(),0)
+    await page.keyboard.press('Escape')
+    await chat.fill('上一条问的类型有多少位？只回数字，不使用工具。')
+    await button(page, '发送消息').click()
+    await page.locator('#assistant-panel[data-busy=false]').or(error).waitFor({ timeout: 90000 })
+    if (await error.count()) throw Error(await error.textContent())
+    assert.match(await page.locator('.thread .reply').nth(1).textContent(), /8/)
+    await page.screenshot({ path: join(output, agent + '-resume.png') })
+    await chat.fill('仅回复一个 OK，不使用任何工具。')
+    await button(page, '发送消息').click()
+    await button(page, '停止回复').click()
+    await page.locator('#assistant-panel .agent-input[contenteditable=true]').waitFor()
+    await page.locator('#assistant-panel').getByText(/已停止/).first().waitFor()
+    await page.evaluate(() => window.chert.enableAssistant(false))
+    await page.locator('#assistant-panel').waitFor({ state: 'detached' })
+    assert.equal((await sample(pid)).cli, 0)
+    console.log(agent, '真实桌面流式对话、关闭后恢复追问、停止、全局回收通过。')
+  } catch (failure) {
+    await page.screenshot({ path: join(output, agent + '-failure.png') })
+    console.error('助手状态', await error.allTextContents(), await page.evaluate(() => [document.activeElement?.tagName,document.activeElement?.className]))
+    throw failure
+  } finally { await app.close() }
+}
+
+async function switchAgents() {
+  const {app,page} = await launch('switch')
+  const model = button(page,'选择模型和强度')
+  const picker = page.getByRole('dialog',{name:'模型与强度'})
+  const chat = page.getByLabel('给助手发送消息')
+  const confirm = page.getByRole('alertdialog')
+  try {
+    await open(page, 'antigravity')
+    const draft = '检查采样范围，说明边界条件。'
+    await chat.fill(draft)
+    for (const agent of ['antigravity','codex']) {
+      if (agent === 'codex') {
+        await button(page, '切换主题').click()
+        await page.getByRole('menuitemradio', { name: /深色/ }).click()
+      }
+      await connect(page,agent)
+      const error = page.locator('#assistant-panel .error')
+      await picker.locator('.option[aria-pressed=true]').first().or(error).or(confirm).waitFor({timeout:40000})
+      assert.equal(await confirm.count(),0,'首次选模型不应显示连接确认框')
+      if (await error.count()) throw Error(await error.textContent())
+      assert.equal(await model.getAttribute('data-agent'),agent)
+      assert.equal(await chat.textContent(), draft)
+      assert.equal(await picker.locator('.agents img').count(),2)
+      const bounds = await picker.boundingBox()
+      assert.ok(bounds.width <= 294 && bounds.height <= 246)
+      await page.screenshot({path:join(output,agent+'-models.png')})
+      await page.locator('#assistant-panel').screenshot({path:join(output,agent+'-picker-panel.png')})
+      await captureComposer(page,agent+'-picker')
+      const original = await picker.locator('.option[aria-pressed=true]').first().getAttribute('title')
+      const other = picker.locator('.option[aria-pressed=false]').first()
+      const target = await other.getAttribute('title')
+      await other.click()
+      await picker.locator('.option[aria-pressed=true]:enabled').first().waitFor()
+      assert.equal(await model.locator('span').textContent(), target)
+      await picker.getByRole('button',{name:original,exact:true}).click()
+      await picker.locator('.option[aria-pressed=true]:enabled').first().waitFor()
+      assert.equal(await model.locator('span').textContent(),original)
+      await page.keyboard.press('Escape')
+      await button(page,'查看使用量').click()
+      await page.locator('.quota').first().waitFor({timeout:20000})
+      if(agent==='codex')await page.locator('.previous').waitFor()
+      await page.screenshot({path:join(output,agent+'-quota.png')})
+      await page.locator('#assistant-panel').screenshot({path:join(output,agent+'-usage-panel.png')})
+      await captureComposer(page,agent+'-usage')
+      await page.keyboard.press('Escape')
+      const processes = (await sample(app.process().pid)).items.filter(item=>/^(agy|codex)$/i.test(item.name))
+      assert.ok(processes.length && processes.every(item=>item.name.toLowerCase()===(agent==='codex'?'codex':'agy')))
+    }
+    await button(page,'关闭助手').click()
+    await page.locator('#assistant-panel').waitFor({state:'hidden'})
+    assert.equal((await sample(app.process().pid)).cli,0)
+    await open(page,'codex')
+    await model.click()
+    await picker.locator('.option[aria-pressed=true]').waitFor()
+    await button(page,'选择 Antigravity').click()
+    await picker.locator('.option[aria-pressed=true]').waitFor()
+    assert.equal(await confirm.count(),0)
+    assert.equal(await model.getAttribute('data-agent'),'antigravity')
+    assert.equal((await sample(app.process().pid)).cli,0)
+    await button(page,'刷新模型').click()
+    await page.locator('.model[data-connected=true]').waitFor({ timeout:40000 })
+    assert.equal(await confirm.count(),0)
+    await picker.waitFor()
+    await page.keyboard.press('Escape')
+    const permissions = button(page, '权限模式')
+    await permissions.click()
+    await page.getByRole('dialog',{name:'权限模式'}).getByText('替我批准').waitFor()
+    assert.equal(await button(page,'替我批准').getAttribute('aria-pressed'),'true')
+    await page.locator('#assistant-panel').screenshot({path:join(output,'permission-panel.png')})
+    await captureComposer(page,'permission')
+    await button(page,'完全访问').click()
+    await confirm.getByText('取消', {exact:true}).click()
+    await page.locator('.policy.auto:enabled').waitFor()
+    await permissions.click()
+    await button(page,'请求批准').click()
+    await page.locator('.policy.ask:enabled').waitFor()
+    await button(page,'关闭助手').click()
+    await page.reload()
+    await page.getByLabel('代码编辑区', { exact:true }).waitFor()
+    await open(page,'antigravity')
+    await page.locator('.policy.ask:enabled').waitFor()
+    await model.click()
+    await picker.locator('.option[aria-pressed=true]').waitFor()
+    await button(page,'选择 Codex').click()
+    await page.locator('.policy.auto:enabled').waitFor()
+    assert.equal(await confirm.count(),0)
+    await button(page,'刷新模型').click()
+    await page.locator('.model[data-connected=true]').waitFor({ timeout:40000 })
+    assert.equal(await confirm.count(),0)
+    console.log('真实双 CLI 模型切换、刷新免重复授权、草稿保留、用量快照、完全访问取消、按助手记住权限、窗口重载与回收通过。')
+  } catch (error) {
+    await page.screenshot({path:join(output,'switch-error.png')})
+    throw error
+  } finally { await app.close() }
+}
+
+async function replayEdits() {
+  const { TurnActivity } = await import('../dist-shell/assistantActivity.cjs')
+  const {app,page} = await launch('sample')
+  try {
+    await writeFile(join(root,'sensor.c'), 'unsigned scale(unsigned channel) {\n    return channel * 2;\n}\n')
+    let payload
+    const activity = new TurnActivity(root, state => { payload = state })
+    activity.start()
+    activity.codex('turn/plan/updated',{plan:[
+      {step:'检查调用点和数据范围',status:'completed'},
+      {step:'更新采样函数与通道定义',status:'completed'},
+    ]})
+    activity.codex('turn/diff/updated',{diff:[
+      'diff --git a/sensor.c b/sensor.c','--- a/sensor.c','+++ b/sensor.c','@@ -1 +1,3 @@',
+      '-unsigned scale(unsigned channel) { return channel; }',
+      '+unsigned scale(unsigned channel) {','+    return channel * 2;','+}',
+      'diff --git a/signal.txt b/signal.txt','--- a/signal.txt','+++ b/signal.txt','@@ -3 +3 @@',
+      '-  signal     id','+  signal     channel_id',
+    ].join('\n')})
+    activity.codex('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:38420},modelContextWindow:256000}})
+    activity.flush()
+    await page.evaluate(()=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+    })
+    await app.evaluate(({ipcMain},activity)=>{
+      ipcMain.removeHandler('chert:assistant')
+      ipcMain.handle('chert:assistant',async ({sender},query)=>{
+        const event=data=>sender.send('chert:assistantEvent',{root:query.root,agent:query.agent,...data})
+        if(query.action==='history')return {turns:[],before:0}
+        if(query.action==='preferences')return {access:'auto'}
+        if(query.action==='disconnect')return
+        if(query.action==='catalog')return {models:[{id:'sample',label:'示例模型',efforts:['medium','high']}],model:'sample',effort:'high'}
+        if(query.action!=='send' || query.attachments?.[0]?.name!=='signal.txt' || !query.attachments[0].text.includes('channel_id'))throw Error('未收到编辑器内容')
+        if (query.attachments.length !== 2 || query.attachments[1].mimeType !== 'image/png' || !query.attachments[1].data.startsWith('iVBOR'))
+          throw Error('图片和文件没有同时送达')
+        event({type:'ready',version:'示例'})
+        event({type:'activity',activity})
+        await new Promise(resolve=>setTimeout(resolve,4300))
+        event({type:'text',text:'已更新 **采样倍率**，通道名统一为 `channel_id`。\n\n- `sensor.c` 返回输入值的两倍\n- 保留原有类型和单位'})
+        const {changes,...state}=activity
+        return {...state,connected:true,key:'demo',duration:2400,model:'交互示例'}
+      })
+    },payload)
+    await button(page,'Chert Agent').click()
+    assert.equal(await button(page,'选择模型和强度').getAttribute('data-agent'),'codex')
+    await button(page,'添加上下文').click()
+    await page.getByRole('button',{name:/当前文件.*signal.txt/}).click()
+    await pastePicture(page)
+    await page.getByLabel('给助手发送消息').fill('采样值改为两倍，同时统一通道名称。')
+    await page.getByLabel('给助手发送消息').press('Enter')
+    await typing(page)
+    await page.locator('article .formatted strong').first().waitFor()
+    assert.ok(await page.evaluate(()=>!!document.activeElement?.closest('.cm-content')), '编辑器在回复结束后保持焦点')
+    assert.deepEqual(await page.locator('article .question span').allTextContents(),['signal.txt','波形.png'])
+    assert.equal(await page.locator('.attachment').count(),0)
+    await page.locator('.trace summary').click()
+    await page.locator('.patch summary').first().click()
+    await page.locator('.patch pre').first().waitFor()
+    await page.locator('article .files').getByText('+4',{exact:true}).waitFor()
+    await page.locator('article .files').getByText('−2',{exact:true}).waitFor()
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(1200,840))
+    await page.locator('article .files').evaluate(el=>el.scrollIntoView({block:'end'}))
+    await page.screenshot({path:join(output,'changes-demo.png')})
+    await page.locator('.file button').first().click()
+    await page.waitForFunction(()=>document.querySelector('.cm-content')?.textContent.includes('unsigned scale'))
+    await button(page,'查看上下文用量').click()
+    await page.getByText(/38\.4K.*256K/).first().waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByRole('separator',{name:'调整助手宽度'}).press('Home')
+    assert.ok(await page.locator('.dock').evaluate(el=>el.scrollWidth <= el.clientWidth+1))
+    await button(page,'选择模型和强度').click()
+    await page.locator('.scale').waitFor()
+    assert.ok(await page.locator('.popup').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await page.getByLabel('搜索模型').fill('antig')
+    await button(page,'切换到 Antigravity').waitFor()
+    await page.keyboard.press('Escape')
+    await button(page,'添加上下文').click()
+    await button(page,'断开连接').click()
+    await page.locator('.model[data-connected=false]').waitFor()
+    console.log('模拟文件改动、Markdown、附件、编辑器焦点与跳转、上下文、窄面板和断开连接通过。')
+  } catch (err) {
+    await page.screenshot({path:join(output,'replay-error.png')})
+    throw err
+  } finally { await app.close() }
+}
+
+async function exerciseConversation() {
+  await mkdir(join(root,'tests'),{recursive:true})
+  await mkdir(join(root,'include'),{recursive:true})
+  const files = [
+    {path:'sensor.c',added:8,removed:3,preview:'@@ -2 +2 @@\n-    return channel;\n+    return channel * 2;'},
+    {path:'include/sensor.h',added:2,removed:1,preview:'-#define SCALE 1\n+#define SCALE 2'},
+    {path:'tests/sample_test.c',added:12,removed:0,preview:'+assert(scale(4) == 8);'},
+    {path:'signal.txt',added:1,removed:1,preview:'-signal id\n+signal channel_id'},
+  ]
+  await writeFile(join(root,'sensor.c'), 'unsigned scale(unsigned channel) {\n    return channel * 2;\n}\n')
+  await writeFile(join(root,'include','sensor.h'),'#define SCALE 2\n')
+  await writeFile(join(root,'tests','sample_test.c'),'void test(void) { assert(scale(4) == 8); }\n')
+  const suite = ['zero','maximum','minimum','rounding','signed','limits','voltage','speed','current','offset','gain','resolution',
+    'saturation','temperature','overflow','unit','channel_map','conversion','lookup','timeout','buffer','timestamp','cycle']
+  const batch = suite.map((name,index) => ({
+    path:'tests/test_'+name+'.c',added:4+index,removed:index%3,preview:'+    assert(scale(0) == 0);',
+  }))
+  for (const item of batch) await writeFile(join(root,item.path),item.preview.slice(1)+'\n')
+  const {app,page} = await launch('stream')
+  const panel = page.locator('#assistant-panel')
+  const chat = page.getByLabel('给助手发送消息')
+  const errors = []
+  page.on('pageerror', error=>errors.push(error.message))
+  try {
+    await app.evaluate(({BrowserWindow,ipcMain},changes)=>{
+      BrowserWindow.getAllWindows()[0].setSize(1280,872)
+      globalThis.prompts = []
+      let reads = 0, active = false
+      ipcMain.removeHandler('chert:assistant')
+      ipcMain.handle('chert:assistant',async ({sender},query)=>{
+        const emit = data => sender.send('chert:assistantEvent',{root:query.root,agent:query.agent,...data})
+        if(query.action==='history') return {turns:[],before:0}
+        if(query.action==='preferences') return {access:'auto'}
+        if(query.action==='disconnect') return
+        if(query.action==='stop') return globalThis.releaseReply(true)
+        if(query.action==='usage') {
+          reads++
+          return {at:Date.now(),plan:'Pro Lite',limits:[
+            {name:'5 小时',reset:Date.now()+7200000,left:94-reads},
+            {name:'每周',reset:Date.now()+360000000,left:99},
+          ]}
+        }
+        if(query.action!=='send'||active) throw Error('不允许并发发送')
+        active = true
+        globalThis.prompts.push([query.input,query.attachments.map(item=>item.name),query.revision])
+        const id = globalThis.prompts.length
+        const catalog = {models:[{id:'fixture',label:'测试模型',efforts:['high']}],model:'fixture',effort:'high'}
+        emit({type:'ready',version:'测试服务'})
+        let stopped = false
+        if (id===1) {
+          const first = '我会先核对 **采样倍率** 和通道定义，再检查调用方用的是哪一种单位。'
+          const second = '\n\n在 `sensor.c:2` 找到了倍率换算。通道号来自 [信号表](signal.txt#L3)，我会保留它的原始值，只调整采样结果。'
+          const third = '\n\n倍率和头文件已经同步更新。现在运行 `node tests/check.js`，确认最大输入值不会溢出。'
+          const steps = []
+          const commands = (at,count,failed) => {
+            for(let i=0;i<count;i++)steps.push({at,kind:'execute',label:'执行命令',
+              detail:i===0?'rg -n scale tests':'ctest -R sample_'+i,status:failed&&i===0?'failed':'completed'})
+          }
+          emit({type:'text',text:first})
+          commands(first.length,18,true)
+          emit({type:'activity',activity:{steps}})
+          emit({type:'text',text:second})
+          commands(first.length+second.length,7,false)
+          for (const change of changes.slice(0,2))
+            steps.push({at:first.length+second.length,kind:'edit',status:'completed',label:'编辑文件',detail:change.path})
+          emit({type:'text',text:third})
+          const finalOffset = first.length+second.length+third.length
+          commands(finalOffset,3,false)
+          Object.assign(steps.at(-2), {status:'failed', recovered:true, launchFailed:true, detail:steps.at(-1).detail})
+          steps.push({at:finalOffset,kind:'execute',status:'running',label:'执行命令',detail:'ctest --test-dir build -R sample_boundary --output-on-failure'})
+          const activity = {steps,changes,context:{used:18642,size:128000}}
+          emit({type:'activity',activity})
+          globalThis.pushUsage = () => emit({type:'quotaChanged'})
+          globalThis.moreFiles = files => {
+            activity.changes = [...activity.changes,...files]
+            emit({type:'activity',activity})
+          }
+          stopped = await new Promise(resolve => {globalThis.releaseReply=resolve})
+          steps.at(-1).status = 'completed'
+          emit({type:'activity',activity})
+          emit({type:'text',text:'\n\n所有 **边界用例** 已通过。'})
+        } else if (id===3) {
+          emit({type:'text',text:'这条消息用于验证停止。'})
+          stopped = await new Promise(resolve => {globalThis.releaseReply=resolve})
+        } else emit({type:'text',text:'已补充示例。'})
+        active = false
+        return {catalog,model:'测试模型',key:'turn-'+id,connected:true,stopped}
+      })
+    },files)
+    await page.evaluate(()=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+      localStorage.setItem('chert.assistantWidth','504')
+    })
+    await button(page,'Chert Agent').click()
+    const send = async message => { await chat.fill(message); await chat.press('Enter') }
+    await send('采样值改成两倍，检查一下边界情况。')
+    await panel.locator('.formatted strong').first().waitFor()
+    assert.equal(await panel.getAttribute('data-busy'),'true')
+    assert.equal(await chat.isEditable(),true)
+    assert.deepEqual(await panel.locator('.timeline > *').evaluateAll(nodes => nodes.map(n=>n.tagName)),
+      ['DIV','DETAILS','DIV','DETAILS','DIV','DETAILS'])
+    assert.equal(await panel.locator('.trace[open],.trace .step,.patch pre').count(),0)
+    assert.match(await panel.locator('.trace summary').first().textContent(),/18 条命令.*1 次失败/)
+    assert.match(await panel.locator('.trace summary').last().textContent(),/正在运行 3 条命令/)
+    assert.match(await panel.locator('.trace summary').last().textContent(),/重试成功/)
+    assert.doesNotMatch(await panel.locator('.trace summary').last().textContent(),/次失败/)
+    assert.equal(await panel.locator('.timeline code').first().textContent(),'node tests/check.js')
+    assert.equal(await panel.locator('.source-link[data-path^="node "]').count(),0)
+    assert.match(await panel.locator('.files > summary').textContent(),/4 个已更改的文件.*\+23.*−5/)
+    await panel.locator('.source-link[data-line="2"]').click()
+    await page.waitForFunction(()=>[...document.querySelectorAll('.cm-activeLine')].some(line=>line.textContent.includes('return channel * 2')))
+    await page.screenshot({path:join(output,'stream-jump.png')})
+    await panel.locator('.source-link[data-line="3"]').click()
+    await page.waitForFunction(()=>[...document.querySelectorAll('.cm-activeLine')].some(line=>line.textContent.includes('channel_id')))
+    await panel.locator('.foot .usage').filter({hasText:'93%'}).waitFor()
+    await app.evaluate(()=>globalThis.pushUsage())
+    await panel.locator('.foot .usage').filter({hasText:'92%'}).waitFor()
+    await send('补一个输入为 0 的用例。')
+    await send('这条先不发。')
+    await button(page,'撤回到输入框').last().click()
+    assert.equal(await chat.textContent(),'这条先不发。')
+    await chat.fill('')
+    await chat.fill('检查通道名')
+    const selectSource = async line => {
+      await page.locator('main .cm-content').first().focus()
+      await page.keyboard.press('Control+Home')
+      for (let current=1;current<line;current++) await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Shift+End')
+      await button(page,'添加上下文').click()
+      await button(page,'编辑器选区').click()
+      await button(page,'预览 signal.txt#L'+line+'-L'+line).waitFor()
+    }
+    await selectSource(3)
+    await chat.press('Shift+Enter')
+    await page.keyboard.insertText('核对类型')
+    await selectSource(4)
+    await page.keyboard.insertText('，最后确认单位')
+    await selectSource(5)
+    await chat.press('Enter')
+    await button(page,'撤回到输入框').last().click()
+    await button(page,'预览 signal.txt#L5-L5').waitFor()
+    assert.deepEqual(await chat.evaluate(node=>Array.from(node.childNodes,child=>child.title || child.textContent).filter(Boolean)),
+      ['检查通道名','signal.txt#L3-L3','\n核对类型','signal.txt#L4-L4','，最后确认单位','signal.txt#L5-L5'])
+    await button(page,'预览 signal.txt#L4-L4').click()
+    assert.match(await panel.locator('.preview pre').textContent(),/uint8_t/)
+    await button(page,'关闭附件预览').click()
+    await chat.fill('')
+    await button(page,'查看使用量').click()
+    await button(page,'刷新用量').click()
+    await panel.locator('.quota b').filter({hasText:'91%'}).waitFor()
+    await captureComposer(page,'stream-usage')
+    await page.keyboard.press('Escape')
+    await page.mouse.move(100,200)
+    await panel.screenshot({path:join(output,'stream-light.png')})
+    await button(page,'切换主题').click()
+    await page.getByRole('menuitemradio',{name:/深色/}).click()
+    await page.mouse.move(100,200)
+    await panel.screenshot({path:join(output,'stream-dark.png')})
+    await app.evaluate((_,batch)=>globalThis.moreFiles(batch),batch)
+    const list = panel.locator('article .files')
+    await button(page,'显示其余 19 个文件').waitFor()
+    assert.equal(await list.locator('.file').count(),8)
+    await list.evaluate(node=>node.scrollIntoView({block:'end'}))
+    await panel.screenshot({path:join(output,'stream-folded.png')})
+    await button(page,'显示其余 19 个文件').click()
+    await list.locator('.file').nth(26).waitFor()
+    assert.match(await list.locator(':scope > summary').textContent(),/27 个已更改的文件.*\+368.*−27/)
+    await list.evaluate(node=>node.scrollIntoView({block:'start'}))
+    await button(page,'跳到最新消息').waitFor()
+    await panel.screenshot({path:join(output,'stream-batch.png')})
+    await button(page,'收起列表').click()
+    assert.equal(await list.locator('.file').count(),8)
+    await list.locator(':scope > summary').click()
+    assert.equal(await list.locator('.file').first().isVisible(),false)
+    await panel.locator('.trace summary').first().click()
+    await panel.locator('.trace[open] .step').first().waitFor()
+    assert.equal(await panel.locator('.trace .step').count(),18)
+    await panel.locator('.step .command').first().click()
+    assert.equal(await panel.locator('.step pre').first().textContent(),'rg -n scale tests')
+    await panel.locator('.step .command').first().click()
+    await panel.locator('.trace summary').first().click()
+    await page.getByRole('separator',{name:'调整助手宽度'}).press('Home')
+    assert.ok(await panel.locator('.timeline,.trace summary,.file-row,.thread').evaluateAll(nodes=>
+      nodes.every(node=>node.scrollWidth<=node.clientWidth+1)))
+    await button(page,'添加上下文').click()
+    await page.getByRole('button',{name:/当前文件.*signal.txt/}).click()
+    await send('对照这个文件。')
+    await send('取消这条排队消息。')
+    await button(page,'取消排队').last().click()
+    await chat.fill('这里是未发送的草稿')
+    await button(page,'暂停队列').click()
+    await app.evaluate(()=>globalThis.releaseReply(false))
+    await page.locator('#assistant-panel[data-busy=false]').waitFor()
+    assert.equal(await panel.locator('article').count(),1)
+    await panel.locator('.foot .usage').filter({hasText:'90%'}).waitFor()
+    await button(page,'继续发送').click()
+    await panel.getByText('这条消息用于验证停止。').waitFor()
+    assert.equal(await chat.textContent(),'这里是未发送的草稿')
+    assert.deepEqual(await app.evaluate(()=>globalThis.prompts),[
+      ['采样值改成两倍，检查一下边界情况。',[],''],['补一个输入为 0 的用例。',[],'turn-1'],['对照这个文件。',['signal.txt'],'turn-2'],
+    ])
+    await send('稍后处理。')
+    await button(page,'停止回复').click()
+    await button(page,'继续发送').waitFor()
+    assert.equal(await app.evaluate(()=>globalThis.prompts.length),3)
+    await button(page,'取消排队').click()
+    await panel.locator('article .files > summary').first().click()
+    await panel.locator('.thread').evaluate(el=>{el.scrollTop=0})
+    await button(page,'跳到最新消息').click()
+    await page.waitForFunction(()=>{const el=document.querySelector('.thread');return el.scrollTop+el.clientHeight>=el.scrollHeight-2})
+    assert.deepEqual(errors,[])
+    console.log('流式 Markdown、命令分组、行号定位、用量自动与手动刷新、队列暂停与撤回、连续发送与停止保护、回到底部通过。')
+  } catch (error) {
+    await page.screenshot({path:join(output,'stream-error.png')})
+    throw error
+  } finally {await app.close()}
+}
+
+async function exerciseHistory() {
+  const directory = join(temp,'profile-history','assistant-v1')
+  await mkdir(directory,{recursive:true})
+  const digest = createHash('sha256').update(process.platform === 'win32' ? root.toLowerCase() : root).digest('hex')
+  const now = Date.now()
+  const records = [
+    {key:'a',id:'first-thread',first:true,input:'检查采样范围',text:'采样范围上限为 255。'},
+    {key:'b',id:'second-thread',first:true,input:'检查通道名，核对类型，最后确认单位。',text:'已核对 channel_id、uint8_t 和 bit。',updated:now,
+      attachments:['signal.txt#L3-L3','signal.txt#L4-L4','signal.txt#L5-L5'],offsets:[5,10,17]},
+    {key:'c',id:'first-thread',session:'a',first:false,input:'补充边界检查',text:'边界检查完成。',updated:now-1200000},
+  ]
+  await writeFile(join(directory,digest+'-codex.jsonl'),records.map(item=>JSON.stringify(item)+'\n').join(''))
+  await writeFile(join(directory,digest+'-antigravity.jsonl'),JSON.stringify({
+    key:'d',id:'another',first:true,input:'整理信号表和注释',text:'信号表已整理。',updated:now-3600000,
+  })+'\n')
+  const {app,page} = await launch('history')
+  const errors = []
+  page.on('pageerror', error=>errors.push(error.message))
+  try {
+    await page.evaluate(()=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+      localStorage.setItem('chert.assistantWidth','392')
+    })
+    await open(page,'codex')
+    const panel = page.locator('#assistant-panel')
+    const card = page.getByRole('dialog',{name:'历史会话'})
+    const title = button(panel,'重命名当前会话')
+    const name = panel.getByLabel('当前会话名称',{exact:true})
+    await panel.getByText('边界检查完成。').waitFor()
+    assert.equal(await panel.locator('article').count(),2)
+    assert.equal(await title.textContent(),'检查采样范围')
+    await title.click()
+    await name.fill('未保存的修改')
+    await name.press('Escape')
+    assert.equal(await title.textContent(),'检查采样范围')
+    await button(page,'历史会话').click()
+    await button(page,'重命名 检查采样范围').click()
+    await page.getByLabel('会话名称').fill('采样范围与边界测试')
+    await button(page,'保存名称').click()
+    await button(page,'重命名 采样范围与边界测试').waitFor()
+    assert.equal(await title.textContent(),'采样范围与边界测试')
+    await card.getByLabel('搜索历史会话').fill('检查通道名')
+    assert.equal(await card.locator('.entry').count(),1)
+    await card.getByLabel('搜索历史会话').press('Enter')
+    await panel.getByText('已核对 channel_id、uint8_t 和 bit。').waitFor()
+    assert.equal(await panel.locator('.question .inline').count(),3)
+    await title.click()
+    await name.fill('检查通道名与信号类型')
+    await panel.locator('.heading').screenshot({path:join(output,'title-edit.png')})
+    await name.press('Enter')
+    await title.waitFor()
+    assert.equal(await title.textContent(),'检查通道名与信号类型')
+    await button(page,'关闭助手').click()
+    await open(page,'codex')
+    assert.equal(await title.textContent(),'检查通道名与信号类型')
+    await page.mouse.move(50,50)
+    await page.screenshot({path:join(output,'inline-history.png')})
+    await checkReferenceAlignment(panel.locator('.question'))
+    await panel.locator('.question').screenshot({path:join(output,'inline-sent.png')})
+    await panel.locator('.heading').screenshot({path:join(output,'title-saved.png')})
+    await button(page,'历史会话').click()
+    await card.getByText('检查通道名与信号类型',{exact:true}).waitFor()
+    await card.getByText('采样范围与边界测试',{exact:true}).waitFor()
+    await card.locator('.entry').nth(1).hover()
+    assert.equal(await card.locator('.open').nth(1).evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)')
+    await button(page,'重命名 采样范围与边界测试').focus()
+    await panel.screenshot({path:join(output,'session-list.png')})
+    await card.screenshot({path:join(output,'session-card.png')})
+    await button(page,'删除 采样范围与边界测试').click()
+    await button(page,'取消').click()
+    await button(page,'删除 采样范围与边界测试').click()
+    await button(page,'确认删除').click()
+    await card.getByText('采样范围与边界测试',{exact:true}).waitFor({state:'detached'})
+    await card.getByText('整理信号表和注释',{exact:true}).click()
+    await panel.getByText('信号表已整理。').waitFor()
+    assert.equal(await title.textContent(),'整理信号表和注释')
+    await button(page,'切换主题').click()
+    await page.getByRole('menuitemradio',{name:'深色',exact:true}).click()
+    await button(page,'历史会话').click()
+    await card.getByText('整理信号表和注释',{exact:true}).hover()
+    assert.equal(await page.evaluate(()=>document.documentElement.dataset.theme),'dark')
+    assert.equal(await page.evaluate(()=>getComputedStyle(document.documentElement).filter),'none')
+    await page.screenshot({path:join(output,'session-dark.png')})
+    await button(page,'删除 整理信号表和注释').click()
+    await card.screenshot({path:join(output,'session-delete.png')})
+    await button(page,'确认删除').click()
+    await panel.getByText('解释选中代码').waitFor()
+    assert.equal(await title.textContent(),'新对话')
+    await title.click()
+    await name.fill('信号接口检查')
+    await button(panel,'保存当前会话名称').click()
+    assert.equal(await title.textContent(),'信号接口检查')
+    await button(page,'历史会话').click()
+    await card.getByText(/检查通道名/).waitFor()
+    assert.equal(await card.locator('.entry').count(),1)
+    await button(card,'关闭会话列表').click()
+    await app.evaluate(({BrowserWindow},root)=>{
+      BrowserWindow.getAllWindows()[0].webContents.send('chert:assistantEvent',{
+        root,agent:'antigravity',type:'warning',text:'无法插入代码引用，请重新选择。',
+      })
+    },root)
+    const notice = panel.getByRole('alert')
+    await notice.waitFor()
+    assert.equal(await notice.locator('button').count(),1)
+    await panel.screenshot({path:join(output,'agent-notice.png')})
+    await notice.screenshot({path:join(output,'short-notice.png')})
+    await button(panel,'关闭提示').click()
+    await notice.waitFor({state:'detached'})
+    await button(page,'切换主题').click()
+    await page.getByRole('menuitemradio',{name:'浅色',exact:true}).click()
+    const divider = page.getByRole('separator',{name:'调整助手宽度'})
+    await divider.press('Home')
+    assert.equal((await panel.boundingBox()).width,260)
+    await app.evaluate(({BrowserWindow},root)=>{
+      BrowserWindow.getAllWindows()[0].webContents.send('chert:assistantEvent',{
+        root,agent:'antigravity',type:'warning',
+        text:'无法读取以下引用的文件，请检查路径或重新选择。\n' +
+          Array.from({length:12},(_,index)=>'src/controllers/SignalController/GeneratedSignalChannel'+(index+1)+'.cpp').join('\n'),
+      })
+    },root)
+    const message = notice.locator('.error-message')
+    await button(notice,'展开详情').waitFor()
+    const collapsed = await message.boundingBox()
+    await button(notice,'展开详情').click()
+    assert.ok((await message.boundingBox()).height > collapsed.height)
+    assert.ok(await message.evaluate(node=>node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth+1))
+    await page.mouse.move(50,50)
+    await captureComposer(page,'long-notice')
+    await button(notice,'收起').click()
+    assert.equal((await message.boundingBox()).height,collapsed.height)
+    await button(notice,'关闭提示').click()
+    await notice.waitFor({state:'detached'})
+    assert.equal((await sample(app.process().pid)).cli,0)
+    assert.deepEqual(errors,[])
+    console.log('本机会话列表、跨服务切换、搜索、重命名、确认删除、回看行内片段通过。')
+  } catch (error) {
+    await page.screenshot({path:join(output,'history-error.png')})
+    throw error
+  } finally {await app.close()}
+}
+
+try {
+  if (process.argv.includes('--history')) await exerciseHistory()
+  else if (process.argv.includes('--switch')) await switchAgents()
+  else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
+  if (!process.argv.includes('--switch') && !process.argv.includes('--history') && (!live || process.argv.includes('--sample'))) {
+    if (!process.argv.includes('--stream')) await exerciseHistory()
+    if (!process.argv.includes('--stream')) await replayEdits()
+    await exerciseConversation()
+  }
+  if (live && !process.argv.includes('--switch')) {
+    for (const agent of ['antigravity', 'codex']) {
+      if (process.argv.includes('--only-codex') && agent !== 'codex') continue
+      if (!process.argv.includes('--ui-only')) await standalone(agent)
+      await desktop(agent)
+    }
+  }
+  assert.equal(await readFile(file, 'utf8'), source)
+} finally {
+  observer.stdin.end('quit\n')
+  await rm(temp, { recursive: true, force: true, maxRetries: 6 })
+}

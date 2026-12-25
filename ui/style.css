@@ -338,12 +338,25 @@ kbd,
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
-  padding: 4px 9px;
+  height: 24px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--title);
+  padding: 0 10px;
   border-radius: 8px;
-  background: var(--canvas);
-  box-shadow: 0 2px 9px #142d4815;
+  border: 1px solid rgb(255 255 255 / 86%);
+  background: linear-gradient(#fffffff2, #ffffffba);
+  backdrop-filter: blur(12px) saturate(145%);
+  box-shadow: 0 1px 2px #162a4212, 0 3px 10px #162a4217, inset 0 1px #fff;
   max-width: 190px;
+}
+:root[data-theme='dark'] .project-chip {
+  border-color: rgb(255 255 255 / 10%);
+  background: linear-gradient(#ffffff1a, #ffffff0b);
+  box-shadow: inset 0 1px #ffffff0d, 0 1px 2px #0003, 0 3px 10px #0002;
+}
+.project-chip svg { flex: none; color: var(--muted); }
+.project-chip span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -578,6 +591,7 @@ kbd,
   color: var(--primary);
 }
 main {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -777,6 +791,9 @@ main {
 .cm-editor .cm-content {
   caret-color: var(--primary);
   padding: 8px 0;
+}
+main .code-host .cm-content {
+  padding-bottom: calc(8px + var(--problems-height, 0px));
 }
 .cm-editor .cm-line {
   padding: 0 8px;

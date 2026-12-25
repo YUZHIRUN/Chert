@@ -18,7 +18,7 @@ if ($Stream) {
             }
         } while ($count -ne $known.Count)
         $rows = @(foreach ($item in $known.Values) {
-            [pscustomobject]@{name=($item.Name -replace '#\d+$','');pid=$item.IDProcess;started=[string]$item.ElapsedTime
+            [pscustomobject]@{name=($item.Name -replace '#\d+$','');pid=$item.IDProcess;parent=$item.CreatingProcessID;started=[string]$item.ElapsedTime
                 privateWorkingSetBytes=$item.WorkingSetPrivate;cpuMs=$item.PercentProcessorTime/10000;sampledMs=$item.Timestamp_Sys100NS/10000}
         })
         [Console]::WriteLine((ConvertTo-Json -InputObject $rows -Compress))
