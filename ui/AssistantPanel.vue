@@ -6,6 +6,7 @@ import {
 } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 import { within, workspaceRootLabels } from './workspacePaths.js'
+import { names } from './assistantAgents.js'
 import AssistantSetup from './AssistantSetup.vue'
 import AssistantHistory from './AssistantHistory.vue'
 import AssistantComposer from './AssistantComposer.vue'
@@ -16,8 +17,8 @@ import PaneDivider from './PaneDivider.vue'
 const props = defineProps({ roots: Array, initialProject: String, visible: Boolean, reference: Object, openDocument: Function, document: Object, editorState: Function })
 const emit = defineEmits(['hide', 'open-project', 'open-file', 'referenced', 'review', 'forget'])
 const api = window.chert
-const names = { antigravity: 'Antigravity', codex: 'Codex' }
-const agent = ref(localStorage.getItem('chert.assistant') === 'codex' ? 'codex' : 'antigravity')
+const savedAgent = localStorage.getItem('chert.assistant')
+const agent = ref(Object.hasOwn(names, savedAgent) ? savedAgent : 'antigravity')
 const configured = ref(localStorage.getItem('chert.assistant.setup') === '1')
 const wizard = ref(!configured.value)
 const project = ref(props.initialProject)
@@ -33,7 +34,7 @@ const stopping = ref(false)
 const connected = ref('')
 const access = ref('auto')
 const alert = ref('')
-const needsSetup = computed(() => !connected.value && /^找不到 (?:codex|agy)\b/i.test(alert.value))
+const needsSetup = computed(() => !connected.value && /^(?:找不到 (?:codex|agy|Cursor)\b|请先登录 Cursor|Chert 管理的 CLI|请先在本机终端登录)/i.test(alert.value))
 const expandedError = ref(false)
 watch(alert, () => { expandedError.value = false })
 const queue = shallowRef([])
@@ -354,11 +355,16 @@ async function run(action, item, refresh = false) {
     })
     if (project.value !== root || (item && pending.value?.localId !== item.id)) return
     if (!result.connected) connected.value = ''
+    if (result.cancelled) {
+      if (item) recover(item)
+      paused.value = !!queue.value.length
+      return
+    }
     if (result.catalog) input.value?.remember(result.catalog)
     else if (result.model) input.value?.remember({model:result.model, models:[]})
     if (result.reselect) {
       if (item) recover(item)
-      alert.value = '上次选择的模型或强度已不可用，请重新选择。消息尚未发送。'
+      alert.value = '上次选择的模型或参数已不可用，请重新选择。消息尚未发送。'
       return
     }
     if (action === 'send') {
@@ -547,7 +553,7 @@ onBeforeUnmount(suspend)
         </template>
         <button v-else @click="emit('open-project')">打开工程</button>
       </div>
-      <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="names[agent]"
+      <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="agent"
         :project="project" :live="turn === pending" @open-file="reveal" @review="file => review(turn, file)" @error="alert=$event"/>
     </div>
     <div v-if="!following" class="latest">

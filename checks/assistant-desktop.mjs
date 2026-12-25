@@ -11,6 +11,7 @@ import { _electron as electron } from 'playwright-core'
 import { AgentLink, executable } from '../dist-shell/agentProtocol.cjs'
 
 const live = process.argv.includes('--live')
+const agentLabels = { codex:'Codex', antigravity:'Antigravity', cursor:'Cursor' }
 const temp = await mkdtemp(join(tmpdir(), 'chert-assistant-'))
 const root = join(temp, 'SignalLab')
 const output = resolve('artifacts/r13/chat')
@@ -126,8 +127,9 @@ async function open(page, agent) {
   await picker.or(setup).waitFor()
   if (await setup.count()) {
     const wizard = page.locator('.wizard')
-    await wizard.getByRole('button', { name: new RegExp(agent === 'codex' ? 'Codex' : 'Antigravity') }).click()
-    await page.screenshot({path:join(output,'setup.png')})
+    await wizard.getByRole('button', { name: new RegExp('^'+agentLabels[agent]+' ') }).click()
+    await page.screenshot({path:join(output,agent+'-setup.png')})
+    if (agent === 'cursor') await page.locator('#assistant-panel').screenshot({path:join(output,'cursor-setup-panel.png')})
     await setup.click()
     const skip = button(page,'跳过，直接使用')
     await skip.or(button(page,'开始使用')).waitFor()
@@ -145,7 +147,7 @@ async function connect(page, agent) {
     await picker.click()
     if (agent === current) return
   }
-  await button(page, agent === 'codex' ? '选择 Codex' : '选择 Antigravity').click()
+  await button(page, '选择 ' + agentLabels[agent]).click()
 }
 async function captureComposer(page, name) {
   const dock = await page.locator('#assistant-panel .dock').boundingBox()
@@ -226,11 +228,31 @@ async function pastePicture(page) {
 }
 
 async function exercise() {
-  const { app, page } = await launch('ui', { PATH: process.env.SystemRoot + '\\System32', LOCALAPPDATA:temp })
+  const { app, page } = await launch('ui', { PATH: process.env.SystemRoot + '\\System32', LOCALAPPDATA:temp, APPDATA:temp })
   try {
     await button(page, 'Chert Agent').click()
-    await button(page, '打开官方安装指南').waitFor()
-    await button(page, '我已安装，重新检测').click()
+    await button(page, '安装 Antigravity CLI').waitFor()
+    const wizard = page.locator('.wizard')
+    assert.equal(await wizard.locator('.choice').count(), 5)
+    const sources = await wizard.locator('.choice img.avatar').evaluateAll(async images => {
+      await Promise.all(images.map(image => image.decode()))
+      return images.map(image => image.currentSrc)
+    })
+    assert.equal(new Set(sources).size, 5)
+    assert.ok(sources.every(source => /^(data:image\/svg\+xml|file:)/.test(source)))
+    for (const name of ['DeepSeek Harness', 'Kimi Code', 'Cursor']) {
+      await wizard.locator('.choice').filter({ hasText: name }).click()
+      await button(wizard, '安装 ' + name + ' CLI').waitFor()
+      assert.equal(await button(wizard, '下一步').count(), 0)
+      if (name === 'Cursor') continue
+      const dark = name === 'DeepSeek Harness'
+      await button(page, '切换主题').click()
+      await page.locator('.theme-menu').getByText(dark ? '深色' : '浅色', { exact:true }).click()
+      const theme = dark ? 'dark' : 'light'
+      await page.locator('html[data-theme=' + theme + ']').waitFor()
+      await wizard.locator('.choices').screenshot({ path:join(output, 'agent-icons-' + theme + '.png'), animations:'disabled' })
+    }
+    await button(wizard,'重新检测').click()
     await page.locator('.choice:not([disabled])').first().waitFor()
     await page.screenshot({path:join(output,'missing.png')})
     assert.equal((await sample(app.process().pid)).cli, 0)
@@ -451,7 +473,7 @@ async function desktop(agent) {
     if (!await picker.count()) await button(page, '选择模型和强度').click()
     await picker.locator('.option').first().waitFor()
     assert.ok(await picker.locator('.option').count() > 1)
-    assert.equal(await picker.locator('.agents button').count(), 2)
+    assert.equal(await picker.locator('.agents button').count(), 3)
     assert.equal(await picker.locator('.option[aria-pressed=true]').count(), 1)
     await page.screenshot({path:join(output,agent+'-models.png')})
     const strength = picker.getByRole('slider',{name:'思考强度'})
@@ -557,7 +579,7 @@ async function switchAgents() {
       if (await error.count()) throw Error(await error.textContent())
       assert.equal(await model.getAttribute('data-agent'),agent)
       assert.equal(await chat.textContent(), draft)
-      assert.equal(await picker.locator('.agents img').count(),2)
+      assert.equal(await picker.locator('.agents img').count(),3)
       const bounds = await picker.boundingBox()
       assert.ok(bounds.width <= 294 && bounds.height <= 246)
       await page.screenshot({path:join(output,agent+'-models.png')})
@@ -725,6 +747,7 @@ async function exerciseContext() {
     { directory:root, file:diagnostic, arguments:['clang', '-c', diagnostic] },
   ]))
   execFileSync('git', ['init','--quiet'], { cwd:root, windowsHide:true })
+  execFileSync('git', ['config','--local','core.autocrlf','false'], { cwd:root, windowsHide:true })
   execFileSync('git', ['add','--','signal.txt'], { cwd:root, windowsHide:true })
   await writeFile(file,source.replace('uint8_t','uint16_t'))
   const { app, page } = await launch('context')
@@ -774,6 +797,416 @@ async function exerciseContext() {
     await app.close()
     await writeFile(file,source)
   }
+}
+
+async function cursorProcesses(app) {
+  return (await sample(app.process().pid)).items.filter(item => /^(node|cursor-agent|agent)$/i.test(item.name))
+}
+
+async function closeCursor(app, page, runtime) {
+  const elapsed = timer()
+  await button(page,'关闭助手').click()
+  await page.locator('#assistant-panel').waitFor({state:'hidden',timeout:6000})
+  const closed = elapsed()
+  const running = child => {
+    try { return process.kill(child.pid,0) }
+    catch (error) { if (error.code === 'ESRCH') return false; throw error }
+  }
+  while (runtime.some(running) && elapsed() < 6000) await wait(100)
+  assert.deepEqual(runtime.filter(running),[])
+  const exited = elapsed()
+  // Windows performance counters can still list an exited PID for a sampling interval.
+  let remaining = await cursorProcesses(app)
+  while (remaining.length && elapsed() < 6000) {
+    await wait(200)
+    remaining = await cursorProcesses(app)
+  }
+  assert.deepEqual(remaining,[])
+  console.log('Cursor 关闭耗时',closed,'ms，PID 退出',exited,'ms，进程计数归零',elapsed(),'ms')
+}
+
+async function checkSpeedLayout(page, name) {
+  const picker = page.getByRole('dialog',{ name:'模型与强度' })
+  const controls = picker.locator('.model-controls')
+  const other = await controls.locator('.modes,.strength').last().boundingBox()
+  const fast = await controls.locator('.fast').boundingBox()
+  assert.ok(fast.width <= 44 && fast.height >= 22 && fast.x > other.x + other.width)
+  assert.ok(Math.abs(fast.y + fast.height / 2 - other.y - other.height / 2) < 1)
+  assert.ok(await controls.evaluate(node => node.scrollWidth <= node.clientWidth))
+  await page.mouse.move(20,80)
+  await picker.screenshot({path:join(output,name+'-menu.png')})
+  await captureComposer(page,name)
+}
+
+async function cleanCursor() {
+  const signedIn = process.argv.includes('--reuse-cursor-login')
+  const home = join(temp, 'new-user')
+  const profile = join(temp, 'profile-clean')
+  const packages = join(profile, 'agent-cli')
+  const roaming = join(home, 'Roaming')
+  const local = join(home, 'Local')
+  const settings = join(home, 'cursor-settings')
+  for (const path of [roaming, local, settings]) await mkdir(path, { recursive:true })
+  for (const key of Object.keys(env)) {
+    if (/^(?:CURSOR|OPENAI|ANTHROPIC|AGENT|NODE_|CODEX|ORCA|GITHUB|XDG_|ELECTRON_RUN_AS_NODE|PATH$)/i.test(key)) delete env[key]
+  }
+  const isolated = { HOME:home, USERPROFILE:home, APPDATA:roaming, LOCALAPPDATA:local, CURSOR_CONFIG_DIR:settings,
+    PATH:[join(env.SystemRoot,'System32'),env.SystemRoot,join(env.SystemRoot,'System32','WindowsPowerShell','v1.0')].join(';') }
+  const environment = signedIn ? { PATH:isolated.PATH } : isolated
+  const {app,page} = await launch('clean', environment)
+  const panel = page.locator('#assistant-panel')
+  const shot = name => panel.screenshot({path:join(output,(signedIn ? 'managed-cursor-' : 'clean-cursor-')+name+'.png')})
+  const problems = panel.locator('.warning[role=alert], .error').first()
+  async function expectControl(control, timeout = 40000) {
+    await control.or(problems).first().waitFor({ timeout })
+    if (await problems.isVisible()) throw Error(await problems.innerText())
+  }
+  try {
+    await button(page,'Chert Agent').click()
+    const wizard = panel.locator('.wizard')
+    const cursor = wizard.locator('.choice').filter({hasText:'Cursor'})
+    await cursor.click()
+    if (!signedIn) assert.match(await cursor.innerText(), /未安装/)
+    assert.equal((await cursorProcesses(app)).length,0)
+    await shot('empty')
+    const install = signedIn ? button(wizard,'改用 Chert 管理').or(button(wizard,'安装 Cursor CLI')) : button(wizard,'安装 Cursor CLI')
+    await install.click()
+    await expectControl(button(page,'确认安装'))
+    await button(page,'确认安装').click()
+    await wizard.locator('.transfer').waitFor()
+    await shot('install')
+    const login = button(wizard,'登录 Cursor')
+    await expectControl(login, 300000)
+    const state = await page.evaluate(() => window.chert.assistant({action:'setup'}))
+    const managed = state.choices.find(item => item.agent === 'cursor')
+    assert.ok(managed.managed && managed.path.startsWith(join(packages,'cursor') + '\\'))
+    assert.equal(state.choices.filter(item => item.managed).length,1)
+    assert.ok(!managed.path.toLowerCase().includes('\\orca\\'))
+    await button(wizard,'检查更新').click()
+    await expectControl(button(wizard,'已是最新版本'))
+    await shot('installed')
+    console.log('Cursor installed',managed.version, signedIn ? 'using existing account' : 'in clean profile, no external runtime')
+    const status = () => {
+      try {
+        const result = execFileSync(managed.launch.program,[...managed.launch.args,'status'], {
+          env:{...env,...environment,NO_OPEN_BROWSER:'1'},cwd:home,windowsHide:true,encoding:'utf8',
+          timeout:20000,stdio:['ignore','pipe','pipe'],
+        })
+        return /logged in|authenticated as/i.test(result) && !/not logged in|not authenticated/i.test(result)
+      } catch (error) {
+        if (error.status !== 1) throw Error('Cursor status unavailable')
+        return false
+      }
+    }
+    const prior = status()
+    console.log('Cursor signed in before login?', prior)
+    if (signedIn) {
+      assert.equal(prior,true,'This test requires an existing signed-in Cursor account')
+      await button(wizard,'使用已有登录').click()
+    } else {
+      assert.equal(prior,false,'Isolated profile unexpectedly has access to credentials')
+      await login.click()
+      await expectControl(wizard.getByText('等待浏览器授权…'))
+      console.log('Awaiting browser approval')
+      await shot('login')
+      await expectControl(button(wizard,'已登录'),13 * 60 * 1000)
+      await shot('authorized')
+      await button(wizard,'下一步').click()
+    }
+    await button(wizard,'跳过，直接使用').or(button(wizard,'开始使用')).click()
+    const input = page.getByLabel('给助手发送消息')
+    assert.equal(await button(page,'选择模型和强度').getAttribute('data-agent'),'cursor')
+    await input.fill('只用一句中文说明 C 语言 uint8_t 的取值范围和原因。不要读取文件或使用工具。')
+    await button(page,'发送消息').click()
+    await button(page,'信任并继续').click()
+    const response = panel.locator('.thread .reply').last()
+    await expectControl(response,120000)
+    await page.locator('#assistant-panel[data-busy=false]').waitFor({timeout:90000})
+    const reply = await response.innerText()
+    assert.match(reply,/255/)
+    assert.equal(await problems.count(),0)
+    await shot('reply')
+    const runtime = await cursorProcesses(app)
+    assert.ok(runtime.length > 0)
+    await button(page,'关闭助手').click()
+    const start = now()
+    while ((await cursorProcesses(app)).length && now() - start < 12000) await wait(200)
+    assert.equal((await cursorProcesses(app)).length,0)
+    console.log('Cursor live reply', reply.slice(0,140), 'cleanup ms', now()-start)
+  } catch (error) {
+    await shot('failure').catch(() => {})
+    throw error
+  } finally { await app.close() }
+}
+
+async function cursorCatalog(app, page, testSpeed = false) {
+  const picker = page.getByRole('dialog',{ name:'模型与强度' })
+  const input = page.getByLabel('给助手发送消息')
+  const error = page.locator('#assistant-panel .error-message')
+  const trust = page.getByRole('alertdialog')
+  const shot = name => page.screenshot({path:join(output,'cursor-live-'+name+'.png')})
+  assert.equal((await cursorProcesses(app)).length,0)
+  await input.fill('检查传感器的校准值。')
+  await button(page,'选择模型和强度').click()
+  await trust.waitFor()
+  await shot('trust')
+  await button(trust,'取消').click()
+  await page.locator('#assistant-panel[data-busy=false]').waitFor()
+  assert.equal(await error.count(),0)
+  assert.equal(await input.textContent(),'检查传感器的校准值。')
+  assert.equal((await cursorProcesses(app)).length,0)
+  await page.keyboard.press('Escape')
+  if (await picker.count()) await button(page,'选择模型和强度').click()
+  await button(page,'发送消息').click()
+  await button(trust,'取消').click()
+  await page.locator('#assistant-panel[data-busy=false]').waitFor()
+  assert.equal(await error.count(),0)
+  assert.equal(await input.textContent(),'检查传感器的校准值。')
+  assert.equal((await cursorProcesses(app)).length,0)
+  await button(page,'选择模型和强度').click()
+  await button(trust,'信任并继续').click()
+  const active = picker.locator('.catalog .option[aria-pressed=true]:enabled').first()
+  await page.locator('.model[data-connected=true]:enabled').or(error).waitFor({timeout:50000})
+  if (!await picker.count() && !await error.count()) await button(page,'选择模型和强度').click()
+  await active.or(error).waitFor()
+  if (await error.count()) throw Error(await error.innerText())
+  assert.equal(await picker.locator('.agents button').count(),3)
+  assert.equal(await button(page,'查看使用量').count(),0)
+  const original = await active.getAttribute('title')
+  const chooseModel = async (pattern, name) => {
+    const option = picker.locator('.catalog .option').filter({hasText:pattern}).first()
+    const target = await option.getAttribute('title')
+    await option.click()
+    await active.waitFor()
+    assert.equal(await active.getAttribute('title'),target)
+    const speed = button(picker,'Fast')
+    const start = await speed.getAttribute('aria-pressed') === 'true'
+    const toggle = async fast => {
+      await speed.click()
+      await picker.locator('.fast[aria-pressed='+fast+']:enabled').waitFor()
+      assert.equal(await page.locator('.model .fast-on').count(),Number(fast))
+    }
+    if (!start) await toggle(true)
+    await checkSpeedLayout(page,name)
+    const strength = picker.locator('.scale input')
+    if (await strength.count()) {
+      const initial = await strength.inputValue()
+      await strength.press(initial === '0' ? 'ArrowRight' : 'ArrowLeft')
+      await active.waitFor()
+      assert.notEqual(await strength.inputValue(),initial)
+      assert.equal(await speed.getAttribute('aria-pressed'),'true')
+      await strength.press(initial === '0' ? 'ArrowLeft' : 'ArrowRight')
+      await active.waitFor()
+      assert.equal(await strength.inputValue(),initial)
+    }
+    await toggle(false)
+    if (start) await toggle(true)
+    return target
+  }
+  if (testSpeed) {
+    const composer = await chooseModel(/^Composer 2\.5$/i,'cursor-composer-fast')
+    const gpt = await chooseModel(/^GPT-6\.3 Astra$/i,'cursor-fast')
+    await picker.getByRole('button',{name:original,exact:true}).first().click()
+    await active.waitFor()
+    assert.equal(await active.getAttribute('title'),original)
+    console.log('Cursor Fast 实测',original,'→',composer,'→',gpt,'→',original)
+  }
+  if (original === 'Auto') {
+    assert.equal(await picker.locator('.strength').count(),0)
+    assert.equal(await page.locator('.model .fast-on').count(),0)
+  }
+  const choose = async label => {
+    const choice = button(picker,label)
+    await choice.click()
+    await picker.locator('.modes [aria-pressed=true]:enabled').filter({hasText:label}).waitFor()
+  }
+  await choose('Plan')
+  await choose('Ask')
+  await choose('Agent')
+  await picker.locator('.catalog .list').evaluate(list => {list.scrollTop=0})
+  await shot('models')
+  await page.locator('#assistant-panel').screenshot({path:join(output,'cursor-live-panel.png')})
+  const runtime = await cursorProcesses(app)
+  assert.ok(runtime.length)
+  console.log('Cursor 目录与模式通过',await picker.locator('.catalog .option').count(),original,'运行进程',runtime.map(item=>[item.name,item.pid]),'MiB',sum(runtime))
+  await page.keyboard.press('Escape')
+  await input.fill('')
+  return runtime
+}
+
+async function resumeCursor(app, page) {
+  await open(page,'cursor')
+  const panel = page.locator('#assistant-panel')
+  await button(page,'历史会话').click()
+  const previous = panel.locator('#agent-history .entry .open').filter({hasText:'Cursor'})
+  await previous.click()
+  await panel.locator('.thread .reply').first().waitFor()
+  assert.equal((await cursorProcesses(app)).length,0)
+  const input = page.getByLabel('给助手发送消息')
+  const idle = page.locator('#assistant-panel[data-busy=false]')
+  await input.fill('上次我让你把哪个宏改到了什么值？只回复宏名称和值，不读取文件，不用工具。')
+  await button(page,'发送消息').click()
+  await idle.or(page.getByRole('alertdialog')).waitFor({timeout:90000})
+  assert.equal(await page.getByRole('alertdialog').count(),0)
+  const issue = panel.locator('.error-message')
+  if (await issue.count()) throw Error(await issue.innerText())
+  assert.match(await panel.locator('.thread .reply').last().innerText(), /SENSOR_GAIN[^\d]*4/)
+  await panel.screenshot({path:join(output,'cursor-live-resume.png')})
+  const runtime = await cursorProcesses(app)
+  assert.ok(runtime.length)
+  await input.fill('只回一句中文问候，不使用工具。')
+  await button(page,'发送消息').click()
+  await button(page,'停止回复').click()
+  await idle.waitFor()
+  await panel.getByText(/已停止/).first().waitFor()
+  await closeCursor(app,page,runtime)
+  console.log('Cursor 历史读取、跨进程恢复、追问、停止与二次回收通过')
+}
+
+async function liveModels() {
+  const {app,page} = await launch('live-models')
+  try {
+    await open(page,'cursor')
+    const runtime = await cursorCatalog(app,page,true)
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText('深色',{exact:true}).click()
+    await page.getByRole('separator',{name:'调整助手宽度'}).press('Home')
+    await button(page,'选择模型和强度').click()
+    const catalog = page.getByRole('dialog',{ name:'模型与强度' })
+    const original = await catalog.locator('.option[aria-pressed=true]').first().getAttribute('title')
+    for (const [pattern,name] of [[/^Composer 2\.5$/i,'cursor-composer-narrow'],[/^GPT-6\.3 Astra$/i,'cursor-gpt-narrow']]) {
+      await catalog.locator('.option').filter({hasText:pattern}).first().click()
+      await catalog.locator('.fast:enabled').waitFor()
+      await checkSpeedLayout(page,name)
+    }
+    await button(catalog,original).click()
+    await catalog.locator('.option[aria-pressed=true]:enabled').waitFor()
+    await page.keyboard.press('Escape')
+    await closeCursor(app,page,runtime)
+    await open(page,'cursor')
+    await page.getByRole('separator',{name:'调整助手宽度'}).press('End')
+    await connect(page,'codex')
+    const panel = page.locator('#assistant-panel')
+    const picker = page.getByRole('dialog',{name:'模型与强度'})
+    const toggle = button(picker,'Fast')
+    const issue = panel.locator('.error-message')
+    await toggle.or(issue).waitFor({timeout:40000})
+    if (await issue.count()) throw Error(await issue.innerText())
+    const start = await toggle.getAttribute('aria-pressed') === 'true'
+    const change = async fast => {
+      await toggle.click()
+      await picker.locator('.fast[aria-pressed='+fast+']:enabled').waitFor()
+      assert.equal(await panel.locator('.model .fast-on').count(),Number(fast))
+    }
+    if (!start) await change(true)
+    await checkSpeedLayout(page,'codex-fast')
+    await change(false)
+    if (start) await change(true)
+    await page.keyboard.press('Escape')
+    await button(page,'关闭助手').click()
+    await panel.waitFor({state:'hidden'})
+    console.log('真实模型列表、Cursor Fast 状态及 Codex Fast 切换通过，未发消息')
+  } catch (error) {
+    await page.screenshot({path:join(output,'models-failure.png')})
+    throw error
+  } finally { await app.close() }
+}
+
+async function liveReview(agent) {
+  if (!['codex','antigravity','cursor'].includes(agent)) throw Error('Specify an assistant for --live-review')
+  const code = join(root, 'sensor.c')
+  const header = join(root, 'sensor.h')
+  const original = [
+    '#include "sensor.h"', '', '/* Bench calibration */', 'static const int offset = 12;', '',
+    'int read_sensor(int raw)', '{', '    int sample = raw - offset;', '    return sample * 2;', '}', '',
+  ].join('\n')
+  const settings = '#pragma once\n#define SENSOR_GAIN 2\n'
+  const edited = original.replace('sample * 2;', 'sample * SENSOR_GAIN;')
+  const git = (...args) => execFileSync('git', ['-c','core.autocrlf=false',...args], { cwd:root, windowsHide:true, encoding:'utf8' })
+  git('init','--quiet')
+  await writeFile(header,settings)
+  await writeFile(code,original.replace('offset = 12','offset = 8'))
+  git('add','--','sensor.c','sensor.h')
+  const staged = git('show',':sensor.c')
+  await writeFile(code, original)
+  const {app,page} = await launch('live-review-'+agent)
+  const errors = []
+  const shot = name => page.screenshot({path:join(output,agent+'-live-'+name+'.png')})
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1390,828))
+    await page.evaluate(async ({agent,code,header}) => {
+      for (const path of [code,header]) await window.chert.open(path)
+      if (agent !== 'cursor') localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant',agent)
+    },{agent,code,header})
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText(agent === 'antigravity' ? '深色':'浅色',{exact:true}).click()
+    await open(page,agent)
+    const runtime = agent === 'cursor' ? await cursorCatalog(app,page) : []
+    const chat = page.getByLabel('给助手发送消息')
+    await chat.fill('只用内置文件编辑工具修改两个现有文件。在 sensor.h 把 SENSOR_GAIN 的值从 2 改为 4，sensor.c 把 return sample * 2; 改成 return sample * SENSOR_GAIN;。保留我的偏移量和其他内容，不执行命令。完成后简短说明。')
+    await button(page,'发送消息').click()
+    const idle = page.locator('#assistant-panel[data-busy=false]')
+    await idle.or(page.locator('.permission')).waitFor({timeout:150000})
+    if (await page.locator('.permission').count()) {
+      console.log('Approval type', (await page.locator('.permission pre').innerText()).slice(0,180))
+      throw Error('Manual permission requested, no automatic approval')
+    }
+    const issue = page.locator('#assistant-panel .error-message')
+    if (await issue.count()) throw Error(await issue.innerText())
+    const updated = await readFile(code,'utf8')
+    const newHeader = await readFile(header,'utf8')
+    assert.equal(updated.replaceAll('\r\n','\n'),edited)
+    assert.equal(newHeader.replaceAll('\r\n','\n'),settings.replace('GAIN 2','GAIN 4'))
+    const review = page.locator('.agent-review')
+    const undo = button(review,'撤销修改')
+    const confirm = page.getByRole('alertdialog').getByText('撤销修改',{exact:true})
+    for (const path of ['sensor.c','sensor.h']) {
+      await button(page,'审阅变更 '+path).click()
+      await review.getByText(path,{exact:true}).first().waitFor()
+      await review.locator('.cm-merge-b .cm-line').first().waitFor()
+      await wait(400)
+      assert.ok(await undo.isEnabled(),path+' not verified')
+      if (path === 'sensor.c') {
+        await shot('review')
+        await undo.click()
+        await confirm.click()
+        await review.getByText('已撤销').waitFor()
+        assert.equal(await readFile(code,'utf8'),original)
+        assert.equal(await readFile(header,'utf8'),newHeader)
+        assert.equal(git('show',':sensor.c'),staged)
+        console.log(agent,'撤销通过，用户工作区偏移量 12、暂存版本 8 和另一文件均保留')
+      } else {
+        await undo.click()
+        const userEdit = newHeader.replace('GAIN 4','GAIN 9')
+        await writeFile(header,userEdit)
+        await confirm.click()
+        await button(review,'对照当前').click()
+        await review.locator('.cm-merge-b').getByText(/SENSOR_GAIN 9/).waitFor()
+        assert.ok(await undo.isDisabled())
+        assert.equal(await readFile(header,'utf8'),userEdit)
+        assert.equal(git('show',':sensor.h'),settings)
+        await page.locator('.notification-toast').first().waitFor({state:'hidden'})
+        await shot('protected')
+      }
+    }
+    if (agent === 'cursor') {
+      await closeCursor(app,page,runtime)
+      await resumeCursor(app,page)
+    } else {
+      await button(page,'关闭助手').click()
+      await page.locator('#assistant-panel').waitFor({state:'hidden'})
+      await wait(1500)
+      assert.equal((await sample(app.process().pid)).cli,0)
+    }
+    assert.deepEqual(errors,[])
+    console.log(agent,'实机双文件审阅、确认期间同一行改动保护、关闭回收通过')
+  } catch(error) {
+    await shot('failure')
+    console.log('review state',await page.locator('.agent-review header,.agent-review .notice,.thread .changes,.error-message').allTextContents())
+    throw error
+  } finally { await app.close() }
 }
 
 async function exerciseReview() {
@@ -1293,12 +1726,15 @@ async function exerciseHistory() {
 }
 
 try {
-  if (process.argv.includes('--context')) await exerciseContext()
+  if (process.argv.includes('--clean-cursor')) await cleanCursor()
+  else if (process.argv.includes('--live-models')) await liveModels()
+  else if (process.argv.includes('--live-review')) await liveReview(process.argv[process.argv.indexOf('--live-review') + 1])
+  else if (process.argv.includes('--context')) await exerciseContext()
   else if (process.argv.includes('--review')) await exerciseReview()
   else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!['--context','--review','--switch','--history'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+  if (!['--context','--review','--switch','--history','--live-review','--live-models','--clean-cursor'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
     if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exerciseReview()
     if (!process.argv.includes('--stream')) await exerciseHistory()
     if (!process.argv.includes('--stream')) await replayEdits()

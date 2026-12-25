@@ -5,10 +5,15 @@ import { ConversationLog, conversationTitle, type Turn } from './assistantHistor
 import { ReviewBook, TurnReview, type ReviewClient } from './assistantReview.cjs'
 import { join, relative } from 'node:path'
 import { AgentLink, agents, executable, type Agent, type AgentEvent, type Access, type ImageInput } from './agentProtocol.cjs'
+import { providers, type Provider } from './agentReleases.cjs'
+import { AgentPackages } from './agentPackages.cjs'
+export { AgentPackages, providers }
+export { isProvider } from './agentReleases.cjs'
 
-export const assistantGuides = {
-  codex: 'https://developers.openai.com/codex/cli/',
-  antigravity: 'https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli',
+export function supportsChat(agent: Provider): agent is Agent { return Object.hasOwn(agents, agent) }
+
+export async function locate(agent: Agent, roots: string[], packages?: AgentPackages) {
+  return await packages?.resolve(agent, roots) ?? executable(agent, roots)
 }
 
 const skill = `---
@@ -48,15 +53,21 @@ export async function skillStatus(home = homedir(), install = false) {
   return { path, installed, conflict: !!file && !installed, preview: skill }
 }
 
-export async function setupInfo(roots: string[]) {
-  const choices = await Promise.all((Object.keys(agents) as Agent[]).map(async agent => {
-    try { return { agent, path: await executable(agent, roots) } }
-    catch (error) { return { agent, error: (error as Error).message } }
+export async function setupInfo(roots: string[], packages: AgentPackages) {
+  const choices = await Promise.all((Object.keys(providers) as Provider[]).map(async agent => {
+    const info = { agent, ...providers[agent], chat: supportsChat(agent) }
+    try {
+      const installed = await packages.installed(agent, roots)
+      if (installed) return { ...info, managed: true, ...installed }
+      if (supportsChat(agent)) return { ...info, path: await executable(agent, roots) }
+      return info
+    } catch (error) { return { ...info, error: (error as Error).message } }
   }))
-  return { choices, skill: await skillStatus(homedir()).catch((error: Error) => ({ error: error.message })) }
+  return { choices, supported: packages.supported, skill: await skillStatus(homedir()).catch((error: Error) => ({ error: error.message })) }
 }
 
 type Client = ReviewClient & {
+  confirmCursor: (identity: string, file: string) => Promise<boolean>
   confirmReset: () => Promise<boolean>
   id: number
   roots: string[]
@@ -66,14 +77,14 @@ type Client = ReviewClient & {
 }
 type Query = {
   access?: Access
-  action: 'preferences' | 'setAccess' | 'history' | 'connect' | 'send' | 'stop' | 'decide' | 'disconnect' | 'catalog' | 'select' | 'usage' | 'resetCredit'
+  action: 'preferences' | 'setAccess' | 'history' | 'connect' | 'send' | 'stop' | 'decide' | 'disconnect' | 'catalog' | 'select' | 'selectMode' | 'usage' | 'resetCredit'
     | 'sessions' | 'renameSession' | 'deleteSession'
     | 'reviewFile' | 'keepFile' | 'undoFile'
   turn?: string
   path?: string
   session?: string
   title?: string
-  model?: string; effort?: string
+  model?: string; effort?: string; mode?: string; fast?: boolean
   root: string
   agent: Agent
   input?: string
@@ -175,7 +186,9 @@ export class Assistant {
   readonly reviews = new ReviewBook()
   private active?: Active
   private configuring = false
-  constructor(private readonly directory: string) {}
+  constructor(private readonly directory: string, private readonly packages?: AgentPackages) {}
+
+  using(agent: Provider) { return this.active?.agent === agent || this.configuring }
 
   owns(owner: number, root: string) {
     return this.active?.owner === owner && this.active.root === root
@@ -210,6 +223,8 @@ export class Assistant {
     const { root, agent, action } = query
     if (typeof root !== 'string' || !client.roots.includes(root) || typeof agent !== 'string' || !Object.hasOwn(agents, agent))
       throw Error('请选择已打开的工程和可用助手。')
+    if (this.packages?.changing(agent) && ['connect', 'send', 'setAccess'].includes(action))
+      throw Error('请等待 CLI 操作完成。')
     const path = recordPath(this.directory, root, agent)
     if (action === 'preferences') return { access: (await preferences(path)).access }
     if (action === 'sessions') return this.log.list(path)
@@ -280,7 +295,7 @@ export class Assistant {
         const old = await preferences(path)
         let trusted = ''
         if (access === 'full') {
-          const file = await executable(agent, client.roots)
+          const file = await locate(agent, client.roots, this.packages)
           trusted = await projectKey(root, file)
           if (!client.current() || !await client.confirmFull(agents[agent].label, file))
             return { cancelled: true, access: old.access }
@@ -292,13 +307,15 @@ export class Assistant {
         return { access }
       } finally { this.configuring = false }
     }
-    if (action === 'catalog' || action === 'select' || action === 'resetCredit') {
+    if (action === 'catalog' || action === 'select' || action === 'selectMode' || action === 'resetCredit') {
       const link = current?.link
       if (!current || !link?.connected) throw Error('请先连接助手。')
       if (current.updating) throw Error('正在更新助手设置。')
       current.updating = true
       try {
         if (action === 'catalog') return await link.controls.catalog()
+        if (action === 'selectMode') return await link.controls.selectMode(link.sessionKey, query.mode)
+        if (action === 'select' && query.fast !== undefined) return await link.controls.selectSpeed(link.sessionKey, query.model, query.fast)
         if (action === 'select') return await link.controls.select(link.sessionKey, query.model, query.effort)
         current.resetting = true
         if (current.usage) await current.usage
@@ -345,13 +362,19 @@ export class Assistant {
       if (!query.fresh && (last?.key ?? '') !== query.revision) throw Error('对话已更新，请重新打开面板。')
       if (!query.fresh && last && !last.id) throw Error('此会话无法继续，请新建对话。')
       const previous = query.fresh ? '' : last?.id ?? ''
-      const file = await executable(agent, client.roots)
+      const file = await locate(agent, client.roots, this.packages)
       const settings = await preferences(path)
       if (settings.access !== query.access) throw Error('权限已在其他窗口修改，请重新打开助手。')
       if (settings.access === 'full' && await projectKey(root, file) !== settings.trusted)
         throw Error('工程或 CLI 已变化。请切回「替我批准」或重新确认完全访问。')
       if (relative(root, await realpath(root)) !== '' || !valid()) throw Error('工程已关闭或变化。')
-      slot.link = new AgentLink(agent, root, file, event, undefined, settings.access)
+      if (agent === 'cursor') {
+        const identity = await projectKey(root, file)
+        if (!valid() || !await client.confirmCursor(identity, file)) return { cancelled: true }
+        if (!valid() || await projectKey(root, file) !== identity || await locate(agent, client.roots, this.packages) !== file || !valid())
+          throw Error('工程或 Cursor CLI 已变化，请重新连接。')
+      }
+      slot.link = new AgentLink(agent, root, file, event, undefined, settings.access, agent === 'cursor')
       await slot.link.connect(previous)
       slot.saved = !!previous
     }
@@ -361,7 +384,7 @@ export class Assistant {
     const controls = link.controls
     if ((query.model || content.images.length || query.action === 'connect') && !controls.snapshot().models.length)
       await controls.catalog()
-    const restored = await controls.restore(link.sessionKey, query.model, query.effort)
+    const restored = await controls.restore(link.sessionKey, query.model, query.effort, query.mode, query.fast)
     if (!restored) return { connected: true, reselect: true, catalog: controls.snapshot() }
     if (!valid()) throw Error('连接已取消。')
     if (query.action === 'connect') return { connected: true, catalog: controls.snapshot() }

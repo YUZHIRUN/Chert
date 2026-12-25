@@ -1,20 +1,27 @@
 import { TurnActivity, type Activity } from './assistantActivity.cjs'
+import { cursorCommand, cursorExecutable } from './cursorCli.cjs'
 import { SessionControls } from './assistantOptions.cjs'
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { delimiter, isAbsolute, join, relative } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 
-export type Agent = 'antigravity' | 'codex'
+export type Agent = keyof typeof agents
 export type Access = 'ask' | 'auto' | 'full'
 export type ImageInput = { mimeType: string; data: string }
 
 export function launchOptions(agent: Agent, access: Access) {
   if (agent === 'antigravity') return access === 'full'
     ? ['acp', '--disable-telemetry', '--dangerously-skip-permissions'] : agents.antigravity.args
+  if (agent === 'cursor') {
+    const policy = access === 'full' ? ['--sandbox','disabled','--force'] :
+      ['--sandbox','enabled', ...(access === 'auto' ? ['--auto-review'] : [])]
+    return [...policy, ...agents.cursor.args]
+  }
   return agents.codex.args
 }
 export const agents = {
+  cursor: { transport: 'acp', label: 'Cursor', command: 'cursor-agent', args: ['acp'] },
   antigravity: { transport: 'acp', label: 'Antigravity', command: 'agy', args: ['acp', '--disable-telemetry', '--sandbox'] },
   codex: { transport: 'app-server', label: 'Codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'] },
 }
@@ -24,6 +31,7 @@ export async function executable(agent: Agent, roots: string[]) {
   const name = process.platform === 'win32' ? command + '.exe' : command
   // Windows also searches the working directory when given a bare executable name.
   const paths = (process.env.PATH ?? '').split(delimiter)
+  if (agent === 'cursor') return cursorExecutable(paths, roots)
   if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
     paths.push(join(process.env.LOCALAPPDATA, agent === 'antigravity' ? 'agy/bin' : 'Programs/OpenAI/Codex/bin'))
   }
@@ -100,15 +108,20 @@ export class AgentLink {
     private readonly emit: (event: AgentEvent) => void,
     launch = (program: string, args: string[]) => spawn(program, args, {
       cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      ...(agent === 'cursor' ? { env: { ...process.env, NO_OPEN_BROWSER:'1', CURSOR_INVOKED_AS:'cursor-agent' } } : {}),
     }),
     readonly access: Access = 'ask',
+    trustWorkspace = false,
   ) {
     this.controls = new SessionControls(agent, file, root, (method, params, timeout) => this.call(method, params, timeout, true))
     this.activity = new TurnActivity(root, activity => {
       this.flush()
       this.emit({ type: 'activity', activity })
     })
-    const child = this.child = launch(file, launchOptions(agent, access))
+    const options = launchOptions(agent, access)
+    const command = agent === 'cursor' ? cursorCommand(file, trustWorkspace ? ['--trust', ...options] : options) :
+      { program:file, args:options }
+    const child = this.child = launch(command.program, command.args)
     this.exited = new Promise(resolve => {
       child.once('exit', () => resolve())
       child.once('close', () => resolve())
@@ -173,7 +186,8 @@ export class AgentLink {
   async connect(previous: string) {
     const clientInfo = { name: 'chert', version: '0.1.0' }
     const hello = await this.call('initialize', this.acp
-      ? { clientInfo, protocolVersion: 1, clientCapabilities: {} }
+      ? { clientInfo, protocolVersion: 1, clientCapabilities: this.agent === 'cursor'
+        ? { _meta: { parameterizedModelPicker:true } } : {} }
       : { clientInfo: { ...clientInfo, title: 'Chert' } })
     if (this.acp) {
       if (hello.protocolVersion !== 1) throw Error('不兼容的 ACP 协议版本。')
@@ -182,14 +196,20 @@ export class AgentLink {
       this.canResume = !!capabilities?.sessionCapabilities?.resume || !!capabilities?.loadSession
       if (previous && !this.canResume) throw Error('此版本不能恢复对话，请新建对话。')
       this.version = 'ACP · ' + (hello.agentInfo?.version || 'v1')
+      if (this.agent === 'cursor') {
+        if (!Array.isArray(hello.authMethods) || !hello.authMethods.some((entry: Packet) => entry?.id === 'cursor_login'))
+          throw Error('当前 CLI 未提供 Cursor 登录方式，请更新 Cursor CLI。')
+        await this.call('authenticate', { methodId:'cursor_login' })
+      }
       const method = previous ? (capabilities.sessionCapabilities?.resume ? 'session/resume' : 'session/load') : 'session/new'
       const result = await this.call(method, { cwd: this.root, mcpServers: [], sessionId: previous || undefined })
+      if (previous && result.sessionId != null && result.sessionId !== previous) throw Error('助手恢复了其他会话，已终止连接。')
       this.session = previous || result.sessionId
       this.controls.initialize(result)
       const mode = this.access === 'auto' ? 'auto' : 'default'
       const option = result.configOptions?.find((entry: Packet) => entry.id === 'mode')
       const activeMode = option?.currentValue ?? result.modes?.currentModeId
-      if (this.access !== 'full' && activeMode !== mode) {
+      if (this.agent === 'antigravity' && this.access !== 'full' && activeMode !== mode) {
         if (option?.options?.some((entry: Packet) => entry.value === mode)) {
           const changed = await this.call('session/set_config_option', { sessionId: this.session, configId: 'mode', value: mode })
           if (changed.configOptions?.find((entry: Packet) => entry.id === 'mode')?.currentValue !== mode)
@@ -299,7 +319,10 @@ export class AgentLink {
       if (!pending) return
       this.pending.delete(id)
       clearTimeout(pending.timer)
-      if (packet.error) pending.reject(failure(packet.error.message))
+      if (packet.error && this.agent === 'cursor' && (packet.error.code === -32000 ||
+          pending.method === 'authenticate' && /login|authenticate|browser|credentials/i.test(String(packet.error.data?.message || packet.error.message)))) {
+        pending.reject(Error('请先登录 Cursor CLI，再重试。'))
+      } else if (packet.error) pending.reject(failure(packet.error.message))
       else {
         if (pending.method === 'turn/start') {
           const turn = packet.result?.turn
@@ -346,6 +369,7 @@ export class AgentLink {
     if (!matches) return
     if (this.acp && method === 'session/update') {
       const update = params.update
+      if (this.agent === 'cursor' && update?.sessionUpdate === 'config_option_update') this.controls.config(update.configOptions)
       if (update) this.activity.acp(update, this.text.length)
       if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text')
         this.append(update.content.text)

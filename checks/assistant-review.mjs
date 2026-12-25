@@ -123,6 +123,25 @@ try {
   await action('undoFile')
   assert.deepEqual(await readFile(file),Buffer.from(before))
 
+  if (process.platform === 'win32') {
+    const urlPath = '/' + file.replaceAll('\\','/')
+    activity = await start()
+    activity.acp({sessionUpdate:'tool_call',toolCallId:'native',kind:'edit',status:'in_progress',locations:[{path:file}]})
+    activity.acp({sessionUpdate:'tool_call_update',toolCallId:'native',kind:'edit',status:'completed',
+      content:[{type:'diff',path:urlPath,oldText:before,newText:after}]})
+    await writeFile(file,after)
+    assert.equal((await finish(activity)).state,'ready')
+    assert.equal(activity.record(100).changes[0].path,path)
+    await action('undoFile')
+    assert.deepEqual(await readFile(file),Buffer.from(before))
+    for (const external of ['/' + join(directory,'outside.c').replaceAll('\\','/'),urlPath+'/../.git/config','//server/share/x']) {
+      activity = await start()
+      activity.acp({sessionUpdate:'tool_call',toolCallId:'invalid',kind:'edit',status:'completed',
+        content:[{type:'diff',path:external,oldText:before,newText:after}]})
+      assert.deepEqual(activity.record(100).changes,[])
+    }
+  }
+
   activity = await start(before, {...client, dirty:()=>true})
   edit(activity)
   await writeFile(file,after)

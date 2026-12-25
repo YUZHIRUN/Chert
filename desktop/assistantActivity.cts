@@ -1,6 +1,5 @@
-import { isAbsolute, relative, resolve } from 'node:path'
 import { diff } from 'node:util'
-import type { TurnReview } from './assistantReview.cjs'
+import { localPath, type TurnReview } from './assistantReview.cjs'
 
 type Packet = Record<string, any>
 type Change = { path: string; added?: number; removed?: number; preview?: string; observed?: boolean }
@@ -112,9 +111,7 @@ export class TurnActivity {
   }
 
   private path(value: unknown) {
-    if (typeof value !== 'string' || !value || value.length > 1000 || /[\x00-\x1f]/.test(value)) return ''
-    const path = relative(this.root, resolve(this.root, value)).replaceAll('\\', '/')
-    return !path || isAbsolute(path) || /^(\.\.|\.git)(\/|$)/.test(path) ? '' : path
+    return localPath(this.root, value)
   }
 
   private add(change: Change) {

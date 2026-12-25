@@ -136,11 +136,21 @@ function handle(name: string, action: (state: WindowState, ...args: any[]) => un
 }
 
 let assistant: import('./assistant.cjs').Assistant | undefined
+let assistantPackages: import('./agentPackages.cjs').AgentPackages | undefined
+let agentLogin: { owner: number; controller: AbortController } | undefined
+
+function cancelAgentSetup(owner?: number) {
+  assistantPackages?.cancel(owner)
+  if (agentLogin && (owner === undefined || agentLogin.owner === owner)) agentLogin.controller.abort()
+}
+
+let cursorTrust = new WeakMap<WindowState, { root: string; identity: string }>()
 let assistantEnabled = true
 let changingAssistant = false
 const disabledFlag = () => join(app.getPath('userData'), 'assistant-disabled')
 
 async function releaseAssistant(state: WindowState, removing?: string) {
+  if (!removing || cursorTrust.get(state)?.root === removing) cursorTrust.delete(state)
   if (!assistant?.busy(state.win.id)) assistant?.reviews.release(state.win.id, removing)
   if (removing && !assistant?.owns(state.win.id, removing)) return
   if (assistant?.busy(state.win.id)) throw Error('请先停止该窗口中的助手任务。')
@@ -163,8 +173,10 @@ handle('enableAssistant', async (state, enabled: boolean) => {
         title: '停止当前任务并关闭 Chert Agent？', detail: '此设置会对所有窗口生效。', confirmLabel: '停止并关闭', cancelLabel: '取消',
       })) return
       await writeFile(disabledFlag(), '')
+      cancelAgentSetup()
       await assistant?.shutdown()
       assistant?.reviews.release()
+      cursorTrust = new WeakMap()
     }
     assistantEnabled = enabled
     for (const other of windows.values()) {
@@ -179,12 +191,48 @@ handle('assistant', async (state, query) => {
   const { win, workspace } = state
   const enabled = () => assistantEnabled && !changingAssistant && !state.closing && !win.isDestroyed()
   if (!enabled()) throw Error('助手未启用。')
-  if (['setup', 'guide', 'installSkill'].includes(query?.action)) {
-    const { setupInfo, assistantGuides, skillStatus } = await import('./assistant.cjs')
+  if (query?.action === 'cancelSetup') return cancelAgentSetup(win.id)
+  if (['setup', 'checkCli', 'installCli', 'removeCli', 'installSkill', 'loginCli'].includes(query?.action)) {
+    const { AgentPackages, setupInfo, skillStatus, providers, isProvider, supportsChat, locate } = await import('./assistant.cjs')
     if (!enabled()) throw Error('助手未启用。')
-    if (query.action === 'setup') return setupInfo(workspace.roots)
-    if (query.agent !== 'codex' && query.agent !== 'antigravity') throw Error('未知助手。')
-    if (query.action === 'guide') return shell.openExternal(assistantGuides[query.agent as keyof typeof assistantGuides])
+    const packages = assistantPackages ??= new AgentPackages(join(app.getPath('userData'), 'agent-cli'))
+    const { agent, action } = query
+    if (action === 'setup') return setupInfo(workspace.roots, packages)
+    if (!isProvider(agent)) throw Error('未知助手。')
+    if (action === 'checkCli' || action === 'installCli' || action === 'removeCli') {
+      if (agentLogin || assistant?.using(agent)) throw Error('请先结束此助手的连接和登录。')
+      const provider = providers[agent]
+      const remove = action === 'removeCli'
+      return packages.manage(agent, workspace.roots, win.id, action, async version => {
+        if (!enabled()) return false
+        const accepted = await confirmAction(state, {
+          title: (remove ? '移除 ' : '安装 ') + provider.label + ' CLI ' + version + '？',
+          detail: remove ? '仅移除 Chert 管理的版本。保留本机账号、聊天记录和其他安装。'
+            : '来源为 ' + provider.source + '。仅供 Chert 使用，不修改系统 PATH。' +
+              (agent === 'deepseek' ? '将同时下载独立的 Node.js 和运行依赖。' : ''),
+          primary: !remove, confirmLabel: remove ? '确认移除' : '确认安装', cancelLabel: '取消',
+        })
+        return accepted && enabled() && !assistant?.using(agent)
+      }, (stage, received, total) => {
+        if (enabled()) win.webContents.send('chert:assistantEvent', { type: 'cliProgress', agent, stage, received, total })
+      })
+    }
+    if (!supportsChat(agent)) throw Error('此助手目前仅提供 CLI 管理。')
+    if (action === 'loginCli') {
+      if (agentLogin || assistant?.busy() || packages.changing(agent)) throw Error('请先结束当前任务。')
+      const controller = new AbortController()
+      agentLogin = { owner: win.id, controller }
+      try {
+        const { loginAgent } = await import('./cursorCli.cjs')
+        const file = await locate(agent, workspace.roots, packages)
+        if (!enabled() || controller.signal.aborted) return { cancelled: true }
+        await loginAgent(file, agent === 'cursor', controller.signal)
+        return { loggedIn: true }
+      } catch (error) {
+        if (controller.signal.aborted) return { cancelled: true }
+        throw error
+      } finally { agentLogin = undefined }
+    }
     const info = await skillStatus()
     if (info.installed || info.conflict) return info
     if (!await confirmAction(state, {
@@ -211,9 +259,10 @@ handle('assistant', async (state, query) => {
     if (!current()) throw Error('工程已关闭。')
     return contents
   }
-  const { Assistant } = await import('./assistant.cjs')
+  const { Assistant, AgentPackages } = await import('./assistant.cjs')
   if (!current()) throw Error('工程已关闭。')
-  assistant ??= new Assistant(join(app.getPath('userData'), 'assistant-v1'))
+  assistantPackages ??= new AgentPackages(join(app.getPath('userData'), 'agent-cli'))
+  assistant ??= new Assistant(join(app.getPath('userData'), 'assistant-v1'), assistantPackages)
   const dirty = (path: string) => [...windows.values()].some(other => other.dirtyPaths.has(fileKey(path)))
   return assistant.request({
     id: win.id, roots: workspace.roots, current,
@@ -230,6 +279,18 @@ handle('assistant', async (state, query) => {
       title: '使用 1 张 Codex 重置卡？', confirmLabel: '使用 1 张', cancelLabel: '取消',
       detail: '这会重置当前登录账号的 Codex 额度。使用后无法撤销。',
     }),
+    confirmCursor: async (identity, file) => {
+      const previous = cursorTrust.get(state)
+      if (previous?.root === query.root && previous?.identity === identity) return true
+      const accepted = await confirmAction(state, {
+        title: '信任此工程并使用 Cursor？',
+        detail: query.root + '\nCursor 可读取工程配置并按所选权限使用工具。本窗口切换工程或关闭后需重新确认。\n' + file,
+        confirmLabel: '信任并继续', cancelLabel: '取消',
+      })
+      if (!current() || !accepted) return false
+      cursorTrust.set(state, { root:query.root, identity })
+      return true
+    },
     confirmFull: (label, file) => confirmAction(state, {
       title: '允许 ' + label + ' 完全访问？',
       detail: query.root + '\n' + file + '\n将关闭 CLI 沙箱和操作审批，助手可读写工程外文件并执行命令。此选择将在此工程中保留。',
@@ -1104,6 +1165,7 @@ function makeWindow(record: SavedWindow, paths: string[]) {
   win.on('closed', () => {
     finishConfirmation(state, false)
     state.flush?.reject(Error('窗口已关闭。'))
+    cancelAgentSetup(windowId)
     assistant?.reviews.release(windowId)
     void assistant?.shutdown(windowId)
     windows.delete(id)

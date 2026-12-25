@@ -4,8 +4,9 @@ import type { Agent } from './agentProtocol.cjs'
 
 type Packet = Record<string, any>
 type Call = (method: string, params: object, timeout: number) => Promise<Packet>
-type Model = { id: string; label: string; efforts: string[]; standard?: string; images?: boolean }
+type Model = { id: string; label: string; efforts: string[]; standard?: string; images?: boolean; fast?: boolean }
 type Limit = { name: string; left: number; reset?: number }
+const identifier = (value: unknown) => typeof value === 'string' && value.length <= 512 ? value.trim() : ''
 const short = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 128) : ''
 const array = (items: unknown): Packet[] => Array.isArray(items) ? items.filter(item => item && typeof item === 'object').slice(0, 200) : []
 const resetTime = (value: number) => Number.isFinite(value) && value > 0 && value < 8e15 ? value : undefined
@@ -61,8 +62,14 @@ function creditState(response: Packet) {
 export class SessionControls {
   private models: Model[] = []
   private model = ''
+  private modes: string[] = []
+  private mode = ''
+  private modeKey = ''
+  private legacyModels = false
   private effort = ''
   private changed = false
+  private initialTier = ''
+  private serviceTier?: 'default' | 'priority'
   private modelKey = ''
   private effortKey = ''
   private plan = ''
@@ -81,8 +88,17 @@ export class SessionControls {
 
   initialize(session: Packet, plan = '') {
     this.plan = short(plan)
-    if (this.agent === 'antigravity') this.config(session.configOptions)
-    else {
+    if (this.agent !== 'codex') {
+      this.config(session.configOptions)
+      if (this.agent === 'cursor' && !this.models.length && session.models?.availableModels) {
+        this.legacyModels = true
+        this.model = identifier(session.models.currentModelId)
+        this.models = array(session.models.availableModels).map(entry => ({
+          id:identifier(entry.modelId), label:short(entry.name) || short(entry.modelId), efforts:[],
+        })).filter(entry => entry.id)
+      }
+    } else {
+      this.initialTier = short(session.serviceTier)
       this.model = short(session.model)
       this.effort = short(session.reasoningEffort)
     }
@@ -90,21 +106,47 @@ export class SessionControls {
 
   config(options: unknown) {
     const entries = array(options)
+    if (this.agent === 'cursor') {
+      const mode = entries.find(entry => entry.category === 'mode' || entry.id === 'mode')
+      this.modeKey = short(mode?.id)
+      this.mode = short(mode?.currentValue)
+      this.modes = array(mode?.options).map(entry => short(entry.value)).filter(value => ['agent','plan','ask'].includes(value))
+    }
     const model = entries.find(option => option.category === 'model' || option.id === 'model')
     const effort = entries.find(option => ['thought_level','reasoning_effort'].includes(option.category ?? option.id))
     if (!model) return
     this.modelKey = short(model.id)
-    this.model = short(model.currentValue)
+    this.legacyModels = false
+    this.model = identifier(model.currentValue)
     this.effortKey = short(effort?.id)
     this.effort = short(effort?.currentValue)
     const efforts = array(effort?.options).map(item => short(item.value)).filter(Boolean)
+    // Cursor returns the parameters of the selected model only.
+    const speed = entries.find(option => option.id === 'fast' && option.type === 'select')
+    const hasFast = this.agent === 'cursor' && ['true','false'].every(value =>
+      array(speed?.options).some(option => option.value === value)) && ['true','false'].includes(speed?.currentValue)
     this.models = array(model.options).flatMap(item => item.options ? array(item.options) : [item])
-      .map(item => ({ id: short(item.value), label: short(item.name) || short(item.value), efforts }))
-      .filter(item => !!item.id)
+      .map(item => {
+        const id = identifier(item.value)
+        return {
+          id, label: short(item.name) || short(item.value),
+          efforts: this.agent !== 'cursor' || id === this.model ? efforts : [],
+          ...(hasFast && id === this.model ? { fast:speed?.currentValue === 'true' } : {}),
+        }
+      }).filter(item => !!item.id)
+  }
+
+  private speed(model: Model) {
+    if (model.fast === undefined || model.id !== this.model) return model.fast
+    const tier = this.serviceTier ?? this.initialTier
+    return tier ? tier === 'priority' : model.fast
   }
 
   snapshot() {
-    return { models: this.models, model: this.model, effort: this.effort, plan: this.plan }
+    const current = this.models.find(entry => entry.id === this.model)
+    return { models: this.models, model: this.model, effort: this.effort, plan: this.plan,
+      ...(current?.fast !== undefined ? { fast:this.speed(current) } : {}),
+      ...(this.modes.length ? { modes:this.modes, mode:this.mode } : {}) }
   }
 
   async catalog() {
@@ -113,10 +155,22 @@ export class SessionControls {
       this.models = array(result.data).filter(m => !m.hidden && short(m.model)).map(m => ({
         id: short(m.model), label: short(m.displayName) || short(m.model), standard: short(m.defaultReasoningEffort),
         images: Array.isArray(m.inputModalities) && m.inputModalities.includes('image'),
+        ...(array(m.serviceTiers).some(tier => tier.id === 'priority') ||
+          (!m.serviceTiers?.length && Array.isArray(m.additionalSpeedTiers) && m.additionalSpeedTiers.includes('fast')) ? { fast:m.defaultServiceTier === 'priority' } : {}),
         efforts: array(m.supportedReasoningEfforts).map(e => short(e.reasoningEffort)).filter(Boolean),
       }))
       const selected = this.models.find(m => m.id === this.model)
       if (!this.effort) this.effort = selected?.standard || ''
+    }
+    return this.snapshot()
+  }
+
+  async selectMode(sessionId: string, mode: unknown) {
+    if (typeof mode !== 'string' || !this.modeKey || !this.modes.includes(mode)) throw Error('当前工作模式不可用。')
+    if (mode !== this.mode) {
+      const result = await this.call('session/set_config_option', { sessionId, configId:this.modeKey, value:mode }, 12000)
+      this.config(result.configOptions)
+      if (this.mode !== mode) throw Error('助手未确认工作模式，请重新连接。')
     }
     return this.snapshot()
   }
@@ -126,7 +180,10 @@ export class SessionControls {
     const changeModel = model !== this.model
     if (!entry || (!changeModel && (typeof effort !== 'string' || !entry.efforts.includes(effort))))
       throw Error('当前模型或强度已不可用，请刷新。')
-    if (this.agent === 'antigravity') {
+    if (this.legacyModels) {
+      await this.call('session/set_model', { sessionId, modelId:entry.id }, 12000)
+      this.model = entry.id
+    } else if (this.agent !== 'codex') {
       const configId = changeModel ? this.modelKey : this.effortKey
       if (!configId) throw Error('当前服务不支持此选项。')
       const result = await this.call('session/set_config_option', {
@@ -135,6 +192,9 @@ export class SessionControls {
       this.config(result.configOptions)
       if (this.model !== model || (!changeModel && this.effort !== effort)) throw Error('助手未确认该选项，请重新连接。')
     } else {
+      if (changeModel && (this.serviceTier || this.initialTier === 'priority')) {
+        this.serviceTier = entry.fast ? 'priority' : 'default'
+      }
       this.model = entry.id
       this.effort = changeModel ? entry.standard || '' : String(effort)
       this.changed = true
@@ -146,22 +206,51 @@ export class SessionControls {
     return this.models.some(entry => entry.id === this.model && entry.images)
   }
 
-  async restore(session: string, model: unknown, effort: unknown) {
-    if (!model) return true
-    if (!this.models.some(entry => entry.id === model)) return false
+  async selectSpeed(sessionId: string, model: unknown, fast: unknown) {
+    const entry = this.models.find(item => item.id === model)
+    if (this.model !== model || entry?.fast === undefined || typeof fast !== 'boolean')
+      throw Error('当前模型不支持切换 Fast。')
+    if (this.agent === 'cursor') {
+      const result = await this.call('session/set_config_option', { sessionId, configId:'fast', value:String(fast) }, 12000)
+      this.config(result.configOptions)
+      if (this.model !== model || this.snapshot().fast !== fast) throw Error('Cursor 未确认 Fast 设置，请重新连接。')
+    } else if (this.agent === 'codex') {
+      this.serviceTier = fast ? 'priority' : 'default'
+    } else throw Error('当前助手不支持切换 Fast。')
+    return this.snapshot()
+  }
+
+  async restore(session: string, model: unknown, effort: unknown, mode?: unknown, fast?: unknown) {
+    if (mode && this.mode !== mode) {
+      if (typeof mode !== 'string' || !this.modes.includes(mode)) return false
+      await this.selectMode(session, mode)
+    }
+    if (!model) return fast === undefined
+    const target = this.models.find(item => item.id === model)
+    if (!target || (fast !== undefined && typeof fast !== 'boolean')) return false
+    if (this.agent !== 'cursor' && fast !== undefined && target.fast === undefined) return false
     if (model !== this.model) await this.select(session, model, undefined)
     if (effort && effort !== this.effort) {
       if (typeof effort !== 'string' || !this.models.find(entry => entry.id === model)?.efforts.includes(effort)) return false
       await this.select(session, model, effort)
     }
+    if (typeof fast === 'boolean') {
+      const current = this.snapshot().fast
+      if (current === undefined) return false
+      if (current !== fast) await this.selectSpeed(session, model, fast)
+    }
     return true
   }
 
   overrides() {
-    return this.changed ? { model: this.model, effort: this.effort || undefined } : {}
+    return {
+      ...(this.changed ? { model: this.model, effort: this.effort || undefined } : {}),
+      ...(this.serviceTier ? { serviceTier:this.serviceTier } : {}),
+    }
   }
 
   async usage() {
+    if (this.agent === 'cursor') throw Error('Cursor CLI 未提供账户额度。')
     if (this.agent === 'antigravity') {
       const limits = await new Promise<Limit[]>((resolve, reject) => {
         this.reading = execFile(this.file, ['usage', '--json'], {

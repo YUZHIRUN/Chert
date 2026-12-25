@@ -18,9 +18,12 @@ export type ReviewClient = {
   restore?: (path: string, expected: string, replacement: string) => Promise<unknown>
 }
 
-function localPath(root: string, value: unknown) {
+export function localPath(root: string, value: unknown) {
   if (typeof value !== 'string' || !value || value.length > 1000) return ''
-  const path = relative(root, resolve(root, value)).replaceAll('\\', '/')
+  // ACP edit completion can use a URL pathname (/C:/...) after a native start path.
+  const native = process.platform === 'win32' && /^\/[a-z]:\//i.test(value) ? value.slice(1) : value
+  if (/[\x00-\x1f]/.test(native) || /^(?:file:|[\\/]{2})/i.test(native)) return ''
+  const path = relative(root, resolve(root, native)).replaceAll('\\', '/')
   return isAbsolute(path) || /[:\x00-\x1f]|(^|\/)(?:\.\.|\.git)(?:\/|$)/i.test(path) ? '' : path
 }
 

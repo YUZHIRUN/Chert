@@ -9,7 +9,8 @@ import { setTimeout as wait } from 'node:timers/promises'
 import childProcess, { execFileSync } from 'node:child_process'
 import { mock } from 'node:test'
 import { readDocument } from '../dist-shell/assistantDocuments.cjs'
-import { AgentLink } from '../dist-shell/agentProtocol.cjs'
+import { AgentLink, launchOptions } from '../dist-shell/agentProtocol.cjs'
+import { cursorCommand, cursorExecutable } from '../dist-shell/cursorCli.cjs'
 import { TurnActivity } from '../dist-shell/assistantActivity.cjs'
 import { Assistant } from '../dist-shell/assistant.cjs'
 
@@ -131,6 +132,141 @@ function fake(agent, access = 'ask') {
     await opening
   }
   return { link, child, calls, events, send, answer, next, connect, update }
+}
+
+if (process.platform === 'win32') {
+  const folder = await mkdtemp(join(tmpdir(), 'chert-cursor-runtime-'))
+  const project = join(folder, 'project')
+  const local = join(folder, 'cursor-agent', 'versions')
+  const fallback = join(folder, 'orca', 'agent-runtimes', 'cursor', '2026.12.20', 'dist-package')
+  const paths = [project, folder]
+  const environment = { APPDATA:process.env.APPDATA, LOCALAPPDATA:process.env.LOCALAPPDATA }
+  const runtime = async (path, name = '@anysphere/agent-cli-runtime') => {
+    await mkdir(path,{recursive:true})
+    await writeFile(join(path,'package.json'),JSON.stringify({name}))
+    await writeFile(join(path,'node.exe'),'')
+    await writeFile(join(path,'index.js'),'')
+    return join(path,'index.js')
+  }
+  try {
+    process.env.APPDATA = process.env.LOCALAPPDATA = folder
+    await mkdir(project)
+    await writeFile(join(project,'cursor-agent.exe'),'')
+    await writeFile(join(folder,'agent.exe'),'')
+    await runtime(join(local,'2026.12.24'),'unrelated')
+    await assert.rejects(cursorExecutable(paths,[project]),/找不到 Cursor/)
+    const bundled = await runtime(fallback)
+    assert.equal(await cursorExecutable(paths,[project]),bundled)
+    assert.deepEqual(cursorCommand(bundled,['acp']),{program:join(fallback,'node.exe'),args:[bundled,'acp']})
+    await runtime(join(local,'2026.12.8'))
+    const latest = await runtime(join(local,'2026.12.23-abc123'))
+    assert.equal(await cursorExecutable(paths,[project]),latest)
+    const native = join(folder,'cursor-agent.exe')
+    await writeFile(native,'')
+    assert.equal(await cursorExecutable(paths,[project]),native)
+    await assert.rejects(cursorExecutable(paths,[folder]),/找不到 Cursor/)
+    console.log('Cursor CLI 发现顺序、工程隔离、无关程序排除通过。')
+  } finally {
+    for (const [key,value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(folder,{recursive:true,force:true,maxRetries:4})
+  }
+}
+
+{
+  const greeting = { protocolVersion:1, authMethods:[{id:'cursor_login'}], agentCapabilities:{
+    loadSession:true, promptCapabilities:{image:true} } }
+  const model = 'composer'
+  const options = (mode, value, fast = false) => [
+    {id:'mode',category:'mode',type:'select',currentValue:mode,options:['agent','plan','ask'].map(value=>({value}))},
+    {id:'model',category:'model',type:'select',currentValue:value,options:[{value:'default[]',name:'Auto'},{value:model,name:'Composer'}]},
+    ...(value === model ? [
+      {id:'fast',category:'model_config',type:'select',currentValue:String(fast),options:[{value:'true'},{value:'false'}]},
+      {id:'reasoning',category:'thought_level',currentValue:'high',options:[{value:'low'},{value:'high'}]},
+    ] : []),
+  ]
+  const {link,answer,next,send,calls,update,events} = fake('cursor','auto')
+  const connect = link.connect('session')
+  assert.equal(calls[0].params.clientCapabilities._meta.parameterizedModelPicker,true)
+  answer(1,greeting)
+  const auth = await next('authenticate')
+  assert.deepEqual(auth.params,{methodId:'cursor_login'})
+  answer(auth.id,{})
+  const load = await next('session/load')
+  assert.equal(load.params.sessionId,'session')
+  update('旧记录不应重复')
+  answer(load.id,{configOptions:options('agent','default[]')})
+  await connect
+  const controls = link.controls
+  assert.deepEqual(controls.snapshot().modes,['agent','plan','ask'])
+  assert.equal((await controls.catalog()).models.length,2)
+  assert.equal(calls.length,3)
+  await assert.rejects(controls.usage(),/未提供/)
+  await assert.rejects(controls.selectMode('session','auto'))
+  assert.equal(calls.length,3)
+  const planned = controls.selectMode('session','plan')
+  const change = await next('session/set_config_option')
+  assert.equal(change.params.configId,'mode')
+  answer(change.id,{configOptions:options('plan','default[]')})
+  assert.equal((await planned).mode,'plan')
+  const choice = controls.select('session',model)
+  const choose = await next('session/set_config_option')
+  assert.equal(choose.params.value,model)
+  answer(choose.id,{configOptions:options('plan',model)})
+  assert.equal((await choice).model,model)
+  assert.equal(controls.snapshot().fast,false)
+  assert.deepEqual(controls.snapshot().models.map(item=>item.efforts),[[],['low','high']])
+  const fast = controls.selectSpeed('session',model,true)
+  const speed = await next('session/set_config_option')
+  assert.deepEqual(speed.params,{sessionId:'session',configId:'fast',value:'true'})
+  answer(speed.id,{configOptions:options('plan',model,true)})
+  assert.equal((await fast).fast,true)
+  const stale = controls.selectSpeed('session',model,false)
+  answer((await next('session/set_config_option')).id,{configOptions:options('plan',model,true)})
+  await assert.rejects(stale,/未确认 Fast/)
+  const restore = controls.restore('session',model,'high','plan',false)
+  const restored = await next('session/set_config_option')
+  assert.equal(restored.params.value,'false')
+  answer(restored.id,{configOptions:options('plan',model,false)})
+  assert.ok(await restore)
+  assert.equal(await controls.restore('session',model,undefined,'missing'),false)
+  const turn = link.prompt('review', [{mimeType:'image/png',data:'test'}])
+  assert.equal((await next('session/prompt')).params.prompt[1].type,'image')
+  update('正文')
+  send({id:72,method:'session/request_permission',params:{sessionId:'session',toolCall:{title:'写入测试文件'},
+    options:[{optionId:'once',kind:'allow_once'},{optionId:'reject',kind:'reject_once'}]}})
+  link.decide(events.find(event=>event.type==='approval').token,false)
+  assert.equal(calls.at(-1).result.outcome.optionId,'reject')
+  link.stop()
+  await next('session/cancel')
+  answer((await next('session/prompt')).id,{stopReason:'cancelled'})
+  await turn
+  assert.equal(link.stopped,true)
+  assert.equal(link.response,'正文')
+  await link.close()
+  const absent = fake('cursor')
+  const opening = absent.link.connect('')
+  absent.answer(1,greeting)
+  absent.send({id:(await absent.next('authenticate')).id,error:{code:-32602,message:'Invalid params',
+    data:{message:'Failed to open browser for login. https://example.org/private'}}})
+  await assert.rejects(opening,/^Error: 请先登录 Cursor CLI，再重试。$/)
+  assert.ok(!absent.calls.some(call=>call.method==='session/new'))
+  await absent.link.close()
+  const incompatible = fake('cursor')
+  const incompatibleLogin = incompatible.link.connect('')
+  incompatible.answer(1,{protocolVersion:1,authMethods:[]})
+  await assert.rejects(incompatibleLogin,/未提供 Cursor/)
+  await incompatible.link.close()
+  for (const access of ['ask','auto','full']) {
+    const args = launchOptions('cursor',access)
+    assert.ok(args.includes('acp') && !args.includes('--trust'))
+    assert.equal(args.includes('--force'),access==='full')
+    assert.equal(args.includes('--auto-review'),access==='auto')
+    assert.equal(args.includes('enabled'),access!=='full')
+  }
+  console.log('Cursor ACP 登录、恢复、模型、工作模式、拒绝、停止、能力边界通过。')
 }
 
 {
@@ -373,10 +509,15 @@ console.log('双协议握手、消息分片、单次授权与拒绝、取消、�
   await connect()
   const list = link.controls.catalog()
   answer((await next('model/list')).id, {data:[{
-    model:'sample',displayName:'Demo',inputModalities:['text','image'],supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}], defaultReasoningEffort:'low',
-  }]})
+    model:'sample',displayName:'Demo',serviceTiers:[{id:'priority',name:'Fast'}],inputModalities:['text','image'],supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'high'}], defaultReasoningEffort:'low',
+  },{model:'basic',displayName:'Basic'}]})
   await list
   await link.controls.select('session','sample')
+  assert.equal(link.controls.snapshot().fast,false)
+  await assert.rejects(link.controls.selectSpeed('session','basic',true))
+  await assert.rejects(link.controls.selectSpeed('session','sample','false'))
+  assert.equal(await link.controls.restore('session','basic',undefined,undefined,true),false)
+  assert.equal((await link.controls.selectSpeed('session','sample',true)).fast,true)
   await link.controls.select('session','sample','high')
   await assert.rejects(link.controls.select('session','other'))
   await assert.rejects(link.controls.select('session','sample','unsupported'))
@@ -385,6 +526,7 @@ console.log('双协议握手、消息分片、单次授权与拒绝、取消、�
   assert.deepEqual(start.params.input[1], {type:'image',url:'data:image/png;base64,abc'})
   assert.equal(start.params.model,'sample')
   assert.equal(start.params.effort,'high')
+  assert.equal(start.params.serviceTier,'priority')
   const ids = {threadId:'session',turnId:'example'}
   answer(start.id,{turn:{id:'example'}})
   send({method:'account/rateLimits/updated',params:{}})
@@ -410,6 +552,14 @@ console.log('双协议握手、消息分片、单次授权与拒绝、取消、�
   assert.deepEqual(stream.map(event => event.type),['text','activity','text','activity'])
   assert.equal(stream[1].activity.steps[0].status,'running')
   assert.ok(stream.at(-1).activity.changes[0].preview.includes('+two'))
+  assert.equal((await link.controls.selectSpeed('session','sample',false)).fast,false)
+  assert.equal(link.controls.overrides().serviceTier,'default')
+  assert.ok(await link.controls.restore('session','sample','high',undefined,true))
+  assert.equal(link.controls.overrides().serviceTier,'priority')
+  await link.controls.select('session','basic')
+  assert.equal(link.controls.snapshot().fast,undefined)
+  assert.equal(link.controls.overrides().serviceTier,'default')
+  console.log('Codex Fast 开关、请求参数、恢复与模型隔离通过。')
   await link.close()
 }
 {

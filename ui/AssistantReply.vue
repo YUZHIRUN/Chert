@@ -1,6 +1,5 @@
 <script setup>
-import codex from './chatgpt.svg'
-import antigravity from './antigravity.svg'
+import { logos, names } from './assistantAgents.js'
 import { computed, h, ref, watch } from 'vue'
 import { Check, ChevronRight, Copy, FileCode, LoaderCircle, CircleAlert, FileText, SquareTerminal, ListChecks, Wrench, RotateCw, Search, BookOpen } from '@lucide/vue'
 import { renderMessage } from './assistantMarkdown.js'
@@ -112,7 +111,7 @@ const timeline = computed(() => {
         <template v-else>{{ part.text }}</template>
       </template>
     </div>
-    <div class="author"><img :src="agent === 'Codex' ? codex : antigravity" alt="">{{ agent }}
+    <div class="author"><img :src="logos[agent]" alt="">{{ names[agent] }}
       <small v-if="turn.model">{{ turn.model }}</small>
       <span v-if="live" class="typing" role="status" aria-label="正在回复"><i/><i/><i/></span>
       <small v-if="turn.stopped">已停止</small>

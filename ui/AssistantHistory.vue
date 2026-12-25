@@ -2,8 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { Check, Pencil, Search, Trash2, X } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
-import codex from './chatgpt.svg'
-import antigravity from './antigravity.svg'
+import { logos, names } from './assistantAgents.js'
 
 const props = defineProps({ agent: String, session: String, request: Function })
 const emit = defineEmits(['close', 'choose', 'deleted', 'renamed'])
@@ -27,7 +26,7 @@ const date = new Intl.DateTimeFormat('zh-CN', { month:'numeric', day:'numeric', 
 async function load() {
   loading.value = true
   try {
-    const groups = await Promise.allSettled([props.agent, props.agent === 'codex' ? 'antigravity' : 'codex'].map(async agent => {
+    const groups = await Promise.allSettled([props.agent, ...Object.keys(names).filter(agent => agent !== props.agent)].map(async agent => {
       const sessions = await props.request('sessions', { agent })
       return sessions.map(item => ({ ...item, agent }))
     }))
@@ -107,8 +106,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
         </form>
         <template v-else>
           <button class="open" :title="entry.title" :aria-current="selected(entry)" :disabled="loading" @click="$emit('choose',entry)">
-            <img alt="" :src="entry.agent === 'codex' ? codex : antigravity" :class="entry.agent" />
-            <span><b>{{ entry.title }}</b><small>{{ entry.agent === 'codex' ? 'Codex' : 'Antigravity' }} · {{ entry.count }} 轮
+            <img alt="" :src="logos[entry.agent]" :class="entry.agent" />
+            <span><b>{{ entry.title }}</b><small>{{ names[entry.agent] }} · {{ entry.count }} 轮
               <template v-if="entry.updated"> · {{ date.format(entry.updated) }}</template></small></span>
           </button>
           <button class="action" title="重命名" :aria-label="'重命名 ' + entry.title" :disabled="loading" @click="edit(entry,'renameSession')"><Pencil/></button>

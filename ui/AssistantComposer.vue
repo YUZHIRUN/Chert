@@ -3,11 +3,10 @@ import { computed, nextTick, ref, shallowRef, watch, onBeforeUnmount } from 'vue
 import {
   ArrowUp, Check, ChevronDown, FileCode, FileText, ListPlus,
   Folder, Gauge, Hand, LoaderCircle, Paperclip, Plus, RefreshCw, Search, ShieldAlert, ShieldCheck, Unplug,
-  SlidersHorizontal, Square, TextSelect, Ticket, X,
+  SlidersHorizontal, Square, TextSelect, Ticket, X, Zap,
 } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
-import codex from './chatgpt.svg'
-import antigravity from './antigravity.svg'
+import { logos, names } from './assistantAgents.js'
 import { readAttachments, checkAttachments } from './assistantAttachments.js'
 import AssistantInput from './AssistantInput.vue'
 import { within } from './workspacePaths.js'
@@ -48,8 +47,10 @@ const policies = {
 }
 const policy = computed(() => policies[props.access] || policies.auto)
 const cached = ref({})
-const names = { antigravity: 'Antigravity', codex: 'Codex' }
-const logos = { codex, antigravity }
+const modeLabels = { agent:'Agent', plan:'Plan', ask:'Ask' }
+const modes = computed(() => props.agent === 'cursor' && Array.isArray(profile.value?.modes)
+  ? profile.value.modes.filter(value => Object.hasOwn(modeLabels, value)) : [])
+const hasQuota = computed(() => props.agent !== 'cursor')
 const query = computed(() => filter.value.trim().toLowerCase())
 const matchesAgent = id => names[id].toLowerCase().includes(query.value)
 const otherAgents = computed(() => Object.keys(names).filter(id => id !== props.agent && query.value && matchesAgent(id)))
@@ -60,6 +61,9 @@ const models = computed(() => matchesAgent(props.agent) ? choices.value :
   choices.value.filter(model => (model.label + ' ' + model.id).toLowerCase().includes(query.value)))
 const current = computed(() => choices.value.find(m => m.id === profile.value?.model))
 const effort = computed(() => profile.value?.effort)
+const canSwitchSpeed = computed(() => typeof current.value?.fast === 'boolean')
+const fast = computed(() => canSwitchSpeed.value && (profile.value?.fast ?? current.value.fast) === true)
+const showParameters = computed(() => (canSwitchSpeed.value || strengths.value.length > 0) && (!query.value || models.value.includes(current.value)))
 const strengths = computed(() => current.value?.efforts ?? [])
 const preview = ref('')
 const shownLevel = computed(() => preview.value || effort.value)
@@ -70,7 +74,7 @@ const querying = ref(false)
 const quotaIssue = ref('')
 let usageTimer, usageEpoch = 0
 async function refreshUsage() {
-  if (!props.visible || !props.connected || querying.value || loading.value === 'resetCredit') return
+  if (!hasQuota.value || !props.visible || !props.connected || querying.value || loading.value === 'resetCredit') return
   const epoch = usageEpoch
   querying.value = true
   quotaIssue.value = ''
@@ -84,14 +88,14 @@ async function refreshUsage() {
   }
 }
 function scheduleUsage() {
-  if (!props.visible || !props.connected) return
+  if (!hasQuota.value || !props.visible || !props.connected) return
   clearTimeout(usageTimer)
   usageTimer = setTimeout(refreshUsage, 350)
 }
 watch([() => props.connected, () => props.agent, () => props.project, () => props.visible], ([version,,,visible], _, dispose) => {
   querying.value = false
   quotaIssue.value = ''
-  if (!visible || !version) return
+  if (!visible || !version || !hasQuota.value) return
   refreshUsage()
   const timer = setInterval(refreshUsage,60000)
   dispose(() => {
@@ -142,16 +146,21 @@ function focus() { input.value?.focus() }
 const cacheKey = computed(() => 'chert.chat.models.' + JSON.stringify([props.project, props.agent]))
 function remember(result) {
   if (!result?.models?.length) {
-    if (!hasModels.value && result?.model) profile.value = result
+    if (result?.models && props.agent === 'cursor') {
+      profile.value = result
+      localStorage.removeItem(cacheKey.value)
+    } else if (!hasModels.value && result?.model) profile.value = result
     return
   }
-  const { models, model, effort } = result
-  profile.value = { models, model, effort }
+  const { models, model, effort, modes, mode, fast } = result
+  profile.value = { models, model, effort, modes, mode, fast, version:2 }
   try { localStorage.setItem(cacheKey.value, JSON.stringify(profile.value)) }
   catch { emit('error', '本机存储空间不足，模型选择仅在本次会话有效。') }
 }
 function selection() {
-  return current.value ? { model: current.value.id, effort: effort.value || undefined } : {}
+  return { ...(current.value ? { model: current.value.id, effort: effort.value || undefined } : {}),
+    ...(modes.value.length ? { mode:profile.value.mode } : {}),
+    ...(canSwitchSpeed.value ? { fast:fast.value } : {}) }
 }
 function clear() {
   close()
@@ -186,6 +195,7 @@ watch(() => props.busy, busy => {
   if (busy && !props.connecting && ['access','models'].includes(menu.value)) close()
 })
 function outside(event) {
+  if (props.connecting && event.target.closest?.('[role="alertdialog"]')) return
   if (menu.value && loading.value !== 'resetCredit' && !panel.value?.contains(event.target)) close()
 }
 watch(() => props.visible, visible => {
@@ -232,7 +242,7 @@ async function toggle(name) {
   close()
   if (name === 'models') {
     await openModels()
-    if (!choices.value.length) {
+    if (!choices.value.length || (props.agent === 'codex' && profile.value?.version !== 2)) {
       if (props.connected) await catalog()
       else await props.connect()
     }
@@ -262,6 +272,11 @@ async function chooseAgent(agent) {
   await props.connect(agent)
   await openModels()
 }
+async function chooseMode(mode) {
+  if (props.locked || loading.value || !modes.value.includes(mode)) return
+  if (props.connected) await update('selectMode', { mode })
+  else remember({ ...profile.value, mode })
+}
 function chooseAccess(value) {
   close()
   focus()
@@ -272,6 +287,11 @@ async function setStrength(event) {
   if (current.value && level) await pick(current.value.id, level)
   preview.value = ''
 }
+async function toggleFast() {
+  if (props.locked || loading.value || !canSwitchSpeed.value) return
+  if (props.connected) await update('select', {model:current.value.id, fast:!fast.value})
+  else remember({ ...profile.value, fast:!fast.value })
+}
 async function pick(model, level) {
   if (loading.value) return
   if (model === current.value?.id && (!level || level === effort.value)) return
@@ -279,7 +299,9 @@ async function pick(model, level) {
   else {
     const target = choices.value.find(entry => entry.id === model)
     if (!target) return
-    remember({ models: choices.value, model, effort: level || target.standard || '' })
+    remember({ ...profile.value, model, effort: level || target.standard || '',
+      fast:model === current.value?.id ? profile.value.fast : target.fast })
+    if (props.agent === 'cursor' && !level) await props.connect()
   }
   if (!notices.value) filter.value = ''
 }
@@ -431,7 +453,8 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
             <button v-if="!connecting && !connected && !choices.length && matchesAgent(agent)" class="option connect" @click="chooseAgent(agent)">重新检测 {{ names[agent] }}</button>
             <button v-for="model in models" :key="model.id" class="option" :disabled="!!loading" :title="model.label"
               :aria-pressed="current?.id === model.id" @click="pick(model.id)">
-              <span>{{ model.label }}</span><Check v-if="current?.id === model.id"/>
+              <span>{{ model.label }}</span>
+              <Check v-if="current?.id === model.id"/>
             </button>
             <button v-for="id in otherAgents" :key="id" class="option" :disabled="locked" @click="chooseAgent(id)">
               <img :src="logos[id]" alt=""/>切换到 {{ names[id] }}
@@ -440,14 +463,22 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
             <p v-else-if="!models.length && !otherAgents.length && (connected || !matchesAgent(agent))">{{ loading ? '正在读取模型…' : query ? '无匹配模型' : '当前服务未提供模型列表' }}</p>
           </div>
         </div>
-        <div v-if="strengths.length && (!query || models.includes(current))" class="strength">
-          <b>{{ levels[shownLevel] || shownLevel || '默认' }}</b>
-          <div class="scale" v-if="strengths.length > 1" :style="{ '--progress': (100 * position / (strengths.length - 1)) + '%' }">
-            <div aria-hidden="true"><i v-for="level in strengths" :key="level"/></div>
-            <input type="range" aria-label="思考强度" :aria-valuetext="levels[shownLevel] || shownLevel" min="0"
-              :max="strengths.length - 1" :value="position" :disabled="!!loading"
-              @input="preview = strengths[$event.target.valueAsNumber]" @change="setStrength"/>
+        <div v-if="modes.length || showParameters" class="model-controls">
+          <div v-if="modes.length" class="modes" role="group" aria-label="工作模式">
+            <button v-for="mode in modes" :key="mode" :aria-pressed="mode === profile.mode"
+              :disabled="locked || !!loading" @click="chooseMode(mode)">{{ modeLabels[mode] }}</button>
           </div>
+          <div v-if="showParameters && strengths.length" class="strength">
+            <b>{{ levels[shownLevel] || shownLevel || '默认' }}</b>
+            <div class="scale" v-if="strengths.length > 1" :style="{ '--progress': (100 * position / (strengths.length - 1)) + '%' }">
+              <div aria-hidden="true"><i v-for="level in strengths" :key="level"/></div>
+              <input type="range" aria-label="思考强度" :aria-valuetext="levels[shownLevel] || shownLevel" min="0"
+                :max="strengths.length - 1" :value="position" :disabled="!!loading"
+                @input="preview = strengths[$event.target.valueAsNumber]" @change="setStrength"/>
+            </div>
+          </div>
+          <button v-if="showParameters && canSwitchSpeed" class="fast" :aria-pressed="fast" :disabled="!!loading || locked"
+            title="快速响应，可能消耗更多额度" @click="toggleFast"><Zap/>Fast</button>
         </div>
       </template>
       <template v-if="menu === 'context'">
@@ -540,7 +571,7 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
           :aria-expanded="menu === 'access'" @click="toggle('access')"><component :is="policy.icon"/></button>
         <button class="model" :title="names[agent] + (connected ? ' · ' + connected : '')" aria-label="选择模型和强度"
           :aria-expanded="menu === 'models'" :data-agent="agent" :data-connected="!!connected" :disabled="busy || !ready || !!loading" @click="toggle('models')">
-          <LoaderCircle v-if="busy && !connected" class="spin"/><img v-else :src="logos[agent]" class="agent-icon" alt=""/><span>{{ label }}</span><small>{{ levels[effort] || effort }}</small><ChevronDown/>
+          <LoaderCircle v-if="busy && !connected" class="spin"/><img v-else :src="logos[agent]" class="agent-icon" alt=""/><span>{{ label }}</span><small>{{ levels[effort] || effort }}</small><Zap v-if="fast" class="fast-on" aria-label="Fast"/><ChevronDown/>
         </button>
         <button class="ring" aria-label="查看上下文用量" title="上下文" @click="toggle('context')">
           <i :class="{known:percent != null}" :style="{'--degrees':(percent || 0)*3.6+'deg'}"></i>
@@ -552,11 +583,13 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
       </div>
     </div>
     <div class="foot">
-      <button class="usage" aria-label="查看使用量" :disabled="loading==='resetCredit' || (!ready && !busy)" :aria-expanded="menu==='usage'" @click="toggle('usage')"><template v-if="primaryLimit">
+      <button v-if="hasQuota" class="usage" aria-label="查看使用量" :disabled="loading==='resetCredit' || (!ready && !busy)" :aria-expanded="menu==='usage'" @click="toggle('usage')"><template v-if="primaryLimit">
           <img :src="logos[agent]" alt=""/><span :title="primaryLimit.name">{{ primaryLimit.name.split(' · ').at(-1) }}剩余 {{ primaryLimit.left }}%</span>
         </template>
         <template v-else><Gauge/>使用量</template>
       </button>
+      <button v-else-if="modes.length" class="mode-label" :disabled="locked || !ready || !!loading"
+        aria-label="选择工作模式" @click="toggle('models')">Cursor · {{ modeLabels[profile.mode] || '工作模式' }} <ChevronDown/></button>
       <span v-if="access === 'full'" class="full"><ShieldAlert/>完全访问</span>
     </div>
   </div>
@@ -645,6 +678,16 @@ header span { color:var(--muted);margin-left:auto; }
 .option { padding:7px 9px; width:100%; gap:9px; color:var(--text); text-align:left; justify-content:flex-start; }
 .option svg:last-child:not(:first-child),.file,.previous b { margin-left:auto; }
 .option[aria-pressed=true] { background:var(--selected); }
+.popup.models:has(.modes) { --menu-limit:281px; }
+.popup.models:has(.modes):has(.strength) { --menu-limit:303px; }
+.model-controls { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  flex:none; border-top:1px solid var(--fine); padding-top:4px; }
+.modes,.strength { grid-column:1/-1; }
+.modes:has(+ .fast),.strength:has(+ .fast) { grid-column:1; }
+.modes { display:flex; gap:3px; }
+.modes:has(+ .strength) { padding-bottom:4px; margin-bottom:3px; border-bottom:1px solid var(--fine); }
+.modes button { flex:1; justify-content:center; padding:5px 3px; font-size:12px; color:var(--muted); }
+.modes button[aria-pressed=true] { color:var(--accent-text); background:var(--selected); font-weight:600; }
 .catalog { min-height:65px; display:flex; gap:6px; }
 .agents { display:flex; flex-direction:column; flex:none; gap:3px; padding-right:5px; border-right:1px solid var(--fine); }
 .agents button { padding:5px; }
@@ -655,8 +698,14 @@ header span { color:var(--muted);margin-left:auto; }
 .catalog .option { min-height:27px; padding:4px 7px; font-size:12px; }
 .catalog .option span,.quota span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .connect,.credits button { color:var(--accent-text); }
-.strength { border-top:1px solid var(--fine); padding:4px 5px 0; gap:9px; flex:none; }
+.strength { padding:0 5px; gap:9px; min-height:24px; }
 .strength b { min-width:2em; color:var(--title); font-weight:500; text-align:center; }
+.fast { grid-column:2; position:relative; gap:3px; width:43px; height:24px; padding:0;
+  margin:0 1px 0 13px; font-size:11px; line-height:1; font-weight:400; }
+.fast:not(:only-child)::before { content:""; position:absolute; left:-7px; height:13px; width:1px; background:var(--line); }
+.fast svg { width:11px; height:11px; stroke-width:1.65; }
+.fast[aria-pressed=true] { background:transparent; color:var(--accent-text); }
+.fast-on,.fast[aria-pressed=true] svg { fill:currentColor; color:var(--accent-text); }
 .scale { flex:1; max-width:175px; position:relative; height:22px; }
 .scale div { position:absolute; display:flex; align-items:center; justify-content:space-between; inset:6px 0;
   background:linear-gradient(to right,var(--primary) var(--progress),var(--line) var(--progress)); border-radius:5px; padding:0 8px; }
