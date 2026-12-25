@@ -58,7 +58,7 @@ async function save(entry) {
     await props.request(mode.value, { agent: entry.agent, session: entry.key, title: name })
     if (mode.value === 'deleteSession') {
       entries.value = entries.value.filter(item => item !== entry)
-      if (selected(entry)) emit('deleted')
+      emit('deleted', entry.key, selected(entry))
     } else {
       entries.value = entries.value.map(item => item === entry ? { ...entry, title: name } : item)
       if (selected(entry)) emit('renamed', name)

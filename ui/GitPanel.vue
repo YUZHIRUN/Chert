@@ -4,12 +4,14 @@ import { Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, Diff, Ellips
 import FileGlyph from './FileGlyph.vue'
 import GitHistory from './GitHistory.vue'
 import GitWorktrees from './GitWorktrees.vue'
+import AgentIcon from './AgentIcon.vue'
 import PaneDivider from './PaneDivider.vue'
 import NoticeMessage from './NoticeMessage.vue'
 import { within } from './workspacePaths.js'
 import { gitMark, gitParentPath, gitProblem } from './gitWorkspace.js'
 
 const props = defineProps({
+  assistantEnabled: Boolean,
   roots: { type: Array, required: true },
   directory: String,
   result: Object,
@@ -20,7 +22,7 @@ const props = defineProps({
   run: { type: Function, required: true },
   request: { type: Function, required: true },
 })
-const emit = defineEmits(['open-project', 'select-root', 'choose-parent', 'diff', 'open-file', 'reveal-file', 'open-worktree', 'notification'])
+const emit = defineEmits(['open-project', 'select-root', 'choose-parent', 'diff', 'reference', 'open-file', 'reveal-file', 'open-worktree', 'notification'])
 const historyExpanded = ref(false)
 const historyOpened = ref(false)
 const workspace = ref(null)
@@ -249,7 +251,8 @@ function fileAction(action) {
   closeFileMenu()
   switch (action) {
     case 'diff':
-      if (entry) emit('diff', { directory: props.directory, entry, staged: selectedGroup.value === 'staged' })
+    case 'reference':
+      if (entry) emit(action, { directory: props.directory, entry, staged: selectedGroup.value === 'staged' })
       break
     case 'open-file':
     case 'reveal-file':
@@ -498,6 +501,7 @@ watch([() => props.directory, () => repository.value?.root], () => {
       <p v-if="menuEntries.length > 1" class="git-menu-selection">已选中 {{ menuEntries.length }} 个文件</p>
       <template v-if="singleEntry">
         <button role="menuitem" @click="fileAction('diff')"><Diff :size="14" />打开变更</button>
+        <button v-if="assistantEnabled && !singleEntry.conflict" role="menuitem" @click="fileAction('reference')"><AgentIcon :size="14"/>将差异添加到 Chert Agent</button>
         <button role="menuitem" :disabled="!fileAvailable" @click="fileAction('open-file')"><File :size="14" />打开文件</button>
         <button role="menuitem" :disabled="!fileAvailable" @click="fileAction('reveal-file')"><FolderOpen :size="14" />在文件管理器中显示</button>
         <hr />

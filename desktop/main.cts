@@ -141,6 +141,7 @@ let changingAssistant = false
 const disabledFlag = () => join(app.getPath('userData'), 'assistant-disabled')
 
 async function releaseAssistant(state: WindowState, removing?: string) {
+  if (!assistant?.busy(state.win.id)) assistant?.reviews.release(state.win.id, removing)
   if (removing && !assistant?.owns(state.win.id, removing)) return
   if (assistant?.busy(state.win.id)) throw Error('请先停止该窗口中的助手任务。')
   if (assistant) {
@@ -163,6 +164,7 @@ handle('enableAssistant', async (state, enabled: boolean) => {
       })) return
       await writeFile(disabledFlag(), '')
       await assistant?.shutdown()
+      assistant?.reviews.release()
     }
     assistantEnabled = enabled
     for (const other of windows.values()) {
@@ -212,8 +214,18 @@ handle('assistant', async (state, query) => {
   const { Assistant } = await import('./assistant.cjs')
   if (!current()) throw Error('工程已关闭。')
   assistant ??= new Assistant(join(app.getPath('userData'), 'assistant-v1'))
+  const dirty = (path: string) => [...windows.values()].some(other => other.dirtyPaths.has(fileKey(path)))
   return assistant.request({
     id: win.id, roots: workspace.roots, current,
+    opened: workspace.opened, dirty,
+    observe: listener => {
+      workspace.observeEdit = listener
+      return () => { if (workspace.observeEdit === listener) workspace.observeEdit = undefined }
+    },
+    restore: (path, text, replacement) => withFileWrite(path, async () => {
+      if (!current() || dirty(path)) throw Error('工程或编辑状态已变化，已取消撤销。')
+      return workspace.backend.request('undoAgentEdit', { path, text, replacement })
+    }),
     confirmReset: () => confirmAction(state, {
       title: '使用 1 张 Codex 重置卡？', confirmLabel: '使用 1 张', cancelLabel: '取消',
       detail: '这会重置当前登录账号的 Codex 额度。使用后无法撤销。',
@@ -1092,6 +1104,7 @@ function makeWindow(record: SavedWindow, paths: string[]) {
   win.on('closed', () => {
     finishConfirmation(state, false)
     state.flush?.reject(Error('窗口已关闭。'))
+    assistant?.reviews.release(windowId)
     void assistant?.shutdown(windowId)
     windows.delete(id)
     if (windows.size) checkWorkerUsage()

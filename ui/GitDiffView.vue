@@ -13,6 +13,7 @@ const props = defineProps({
   document: Object,
   toolbar: { type: String, required: true },
   canStage: Boolean,
+  readonlySyntax: Function,
 })
 const emit = defineEmits(['stage', 'context'])
 const sync = ref(true)
@@ -25,6 +26,7 @@ let lastScroller
 const scrollBindings = new Map()
 const pair = computed(() => props.comparison.versions)
 const labels = computed(() => {
+  if (props.comparison.labels) return props.comparison.labels
   const { revision, shortId, base, staged } = props.comparison
   if (revision) return [base ? '父提交 ' + base.slice(0, 9) : '初始版本', '提交 ' + shortId]
   return staged ? ['上次提交', '暂存区'] : ['暂存区', '工作区']
@@ -42,6 +44,7 @@ function revisionEditor(revision, label, extensions = []) {
     extensions: [
       EditorState.readOnly.of(true),
       EditorView.editable.of(false),
+      props.readonlySyntax?.() ?? [],
       editorContextEvents((event, editor) => emit('context', event, editor)),
       fileSearch,
       EditorView.contentAttributes.of({ 'aria-label': label + '版本', tabindex: '0' }),
@@ -279,7 +282,7 @@ function destroy() {
   singleView = undefined
 }
 
-watch([host, pair], ([target, data]) => {
+watch([host, pair, () => props.readonlySyntax], ([target, data]) => {
   destroy()
   if (!target || !data || unsupported.value) return
   if (added.value) {

@@ -5,9 +5,10 @@ import { FitAddon } from '@xterm/addon-fit'
 import { ChevronDown, ClipboardPaste, Copy, Plus, Terminal as TerminalIcon, Trash2 } from '@lucide/vue'
 import '@xterm/xterm/css/xterm.css'
 import PaneDivider from './PaneDivider.vue'
+import AgentIcon from './AgentIcon.vue'
 
-const props = defineProps({ visible: Boolean, directory: String, dark: Boolean })
-const emit = defineEmits(['hide', 'open-project'])
+const props = defineProps({ visible: Boolean, directory: String, dark: Boolean, assistantEnabled: Boolean })
+const emit = defineEmits(['hide', 'open-project', 'reference'])
 const api = window.chert
 const dock = ref(null)
 const sessions = shallowReactive([])
@@ -274,6 +275,9 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <div class="terminal-actions" aria-label="终端操作">
+          <button v-if="assistantEnabled && hasSelection && active" type="button" aria-label="将终端选区添加到 Chert Agent"
+            title="将终端选区添加到 Chert Agent" @mousedown.prevent
+            @click="emit('reference', active.directory, '终端 · ' + active.name + ' ' + active.id, active.terminal.getSelection())"><AgentIcon /></button>
           <button type="button" aria-label="新建终端" title="在当前工程中新建终端" :disabled="!directory || sessions.length >= 12" @click="createSession"><Plus /></button>
           <button type="button" aria-label="复制终端选区" title="复制终端选区" :disabled="!hasSelection" @click="copy().catch(report)"><Copy /></button>
           <button type="button" aria-label="粘贴到终端" title="粘贴到终端" :disabled="!active?.connected" @click="paste().catch(report)"><ClipboardPaste /></button>

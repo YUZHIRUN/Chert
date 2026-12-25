@@ -312,6 +312,28 @@ impl Workspace {
                 self.opened.insert(path, bytes);
                 Ok(created)
             }
+            "undoAgentEdit" => {
+                let path = absolute(&req.path)?;
+                if path != req.path || !self.in_root(&path) {
+                    return Err("审阅文件位置已变化。".into());
+                }
+                if req.text.len().max(req.replacement.len()) > 512 * 1024
+                    || req.text.contains('\0')
+                    || req.replacement.contains('\0')
+                {
+                    return Err("仅支持撤销小型文本文件的修改。".into());
+                }
+                let permissions = fs::metadata(&path)
+                    .map_err(|error| error.to_string())?
+                    .permissions();
+                persist_checked(
+                    &path,
+                    req.text.as_bytes(),
+                    req.replacement.as_bytes(),
+                    permissions,
+                )?;
+                Ok(Value::Null)
+            }
             "save" => {
                 let path = absolute(&req.path)?;
                 let previous = self.opened.get(&path).ok_or("请先打开文件。")?;

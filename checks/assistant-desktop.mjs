@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -718,6 +718,205 @@ async function replayEdits() {
   } finally { await app.close() }
 }
 
+async function exerciseContext() {
+  const diagnostic = join(root, 'gain.c')
+  await writeFile(diagnostic, 'int gain = ;\n')
+  await writeFile(join(root, 'compile_commands.json'), JSON.stringify([
+    { directory:root, file:diagnostic, arguments:['clang', '-c', diagnostic] },
+  ]))
+  execFileSync('git', ['init','--quiet'], { cwd:root, windowsHide:true })
+  execFileSync('git', ['add','--','signal.txt'], { cwd:root, windowsHide:true })
+  await writeFile(file,source.replace('uint8_t','uint16_t'))
+  const { app, page } = await launch('context')
+  try {
+    await page.evaluate(() => {
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+    })
+    await page.locator('.tree-row[data-path=' + JSON.stringify(diagnostic) + ']').dblclick()
+    await button(page,'问题').click()
+    await button(page,'将诊断添加到 Chert Agent').first().click({timeout:35000})
+    const chips = page.locator('.agent-input .reference-label')
+    await chips.first().waitFor()
+    assert.match(await chips.nth(0).textContent(),/诊断 · gain.c:1/)
+    await page.keyboard.insertText(' 请解释原因，再核对 ')
+    await button(page,'关闭问题面板').click()
+    await button(page,'源代码管理').click()
+    await button(page,'查看工作区变更差异 signal.txt').click({button:'right'})
+    await page.getByRole('menuitem',{name:'将差异添加到 Chert Agent'}).click()
+    await chips.nth(1).waitFor()
+    assert.match(await chips.nth(1).textContent(),/工作区 · signal.txt/)
+    await page.keyboard.insertText(' 和终端结果 ')
+    await button(page,'集成终端').click()
+    const terminal = page.locator('.terminal-host:visible .xterm-helper-textarea')
+    await page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent.includes('SignalLab>'))
+    await terminal.focus()
+    await page.keyboard.insertText("Write-Output ('probe-' + 'gain')")
+    await page.keyboard.press('Enter')
+    const line = page.locator('.terminal-surface:visible .xterm-rows > div').filter({hasText:/^probe-gain$/})
+    await line.waitFor()
+    const row = await line.boundingBox()
+    await page.mouse.click(row.x + 12, row.y + row.height / 2, {clickCount:3})
+    await button(page,'将终端选区添加到 Chert Agent').click()
+    await chips.nth(2).waitFor()
+    assert.match(await chips.nth(2).textContent(),/终端 · PowerShell/)
+    await page.keyboard.insertText('。')
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1390,828))
+    await page.mouse.move(480,100)
+    await wait(250)
+    assert.equal(await page.locator('#assistant-panel article').count(),0)
+    await page.screenshot({path:join(output,'review-context.png')})
+    console.log('桌面引用通过 · 实际 clangd 诊断、Git 差异和 PowerShell 选区留在草稿。')
+  } catch (error) {
+    await page.screenshot({path:join(output,'context-error.png')})
+    throw error
+  } finally {
+    await app.close()
+    await writeFile(file,source)
+  }
+}
+
+async function exerciseReview() {
+  const code = join(root, 'sensor.c')
+  const header = join(root, 'sensor.h')
+  const original = [
+    '#include "sensor.h"', '', '/* Bench calibration. */',
+    'static const int offset = 12;', '', 'int read_sensor(int raw)', '{',
+    '    int value = raw - offset;', '    return value * 2;', '}', '',
+    'int sensor_ready(int raw)', '{', '    return raw >= offset;', '}', '',
+  ].join('\r\n')
+  const updated = original.replace('    return value * 2;', '    if (value < 0) {\r\n        return 0;\r\n    }\r\n    return value * SENSOR_GAIN;')
+  const settings = '#pragma once\n#define SENSOR_GAIN 2\n'
+  const helper = join(temp, process.platform === 'win32' ? 'codex.exe' : 'codex')
+  await writeFile(helper, '')
+  await writeFile(code, original)
+  await writeFile(header, settings)
+  const { app, page } = await launch('review')
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    await app.evaluate(({ BrowserWindow }, { root, helper, code, updated, header, file, source }) => {
+      BrowserWindow.getAllWindows()[0].setSize(1390, 828)
+      const paths = process.getBuiltinModule('node:path')
+      process.env.PATH = paths.dirname(helper) + paths.delimiter + process.env.PATH
+      const processApi = process.getBuiltinModule('node:child_process')
+      const { PassThrough } = process.getBuiltinModule('node:stream')
+      const { EventEmitter } = process.getBuiltinModule('node:events')
+      const disk = process.getBuiltinModule('node:fs')
+      const spawn = processApi.spawn
+      processApi.spawn = function (command, ...args) {
+        if (command !== helper) {
+          if (/codex(?:\.exe)?$/i.test(command)) throw Error('Unexpected CLI')
+          return spawn.call(this, command, ...args)
+        }
+        const child = Object.assign(new EventEmitter(), { stdin:new PassThrough(), stdout:new PassThrough(), stderr:new PassThrough() })
+        const send = value => child.stdout.write(JSON.stringify(value) + '\n')
+        const event = (method, data) => send({method,params:{threadId:'review',turnId:'calibrate',...data}})
+        child.stdin.on('end', () => child.emit('close',0))
+        child.stdin.on('data', chunk => {
+          const { id, method } = JSON.parse(chunk)
+          const reply = result => send({ id, result })
+          if (method === 'initialize') reply({})
+          if (method === 'account/read') reply({account:{type:'chatgpt'}})
+          if (method === 'thread/start') reply({thread:{id:'review'},cwd:root,approvalPolicy:'on-request',approvalsReviewer:'auto_review',sandbox:{type:'workspaceWrite'},model:'模拟会话'})
+          if (method === 'model/list') reply({data:[{model:'模拟会话',inputModalities:['text'],defaultReasoningEffort:'low',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]})
+          if (method === 'account/rateLimits/read') reply({rateLimits:{}})
+          if (method === 'turn/start') {
+            reply({turn:{id:'calibrate'}})
+            disk.writeFileSync(code,updated)
+            disk.writeFileSync(header,'#pragma once\n#define SENSOR_GAIN 4\n')
+            disk.writeFileSync(file,source.replace('channel_id','channel'))
+            event('item/completed',{item:{type:'fileChange',id:'calibration-edit',status:'completed',changes:[
+              {path:code,kind:{type:'update'},diff:'@@ -8,3 +8,6 @@\n     int value = raw - offset;\n-    return value * 2;\n+    if (value < 0) {\n+        return 0;\n+    }\n+    return value * SENSOR_GAIN;\n }\n'},
+              {path:header,kind:{type:'update'},diff:'@@ -2 +2 @@\n-#define SENSOR_GAIN 2\n+#define SENSOR_GAIN 4\n'},
+              {path:file,kind:{type:'update'},diff:'@@ -3 +3 @@\n-  signal     channel_id\n+  signal     channel\n'},
+            ]}})
+            event('item/completed',{item:{type:'agentMessage',id:'response',text:'已将负采样值限制为 **0**，并把倍率移到头文件。\n\n保留了你在传感器文件里设置的校准偏移量。'}})
+            event('turn/completed',{turn:{id:'calibrate',status:'completed'}})
+          }
+        })
+        return child
+      }
+    }, { root, helper, code, updated, header, file, source })
+    await page.evaluate(async paths => {
+      for (const path of paths) await window.chert.open(path)
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+    }, [code, header])
+    await open(page,'codex')
+    const input = page.getByLabel('给助手发送消息')
+    await input.fill('处理负采样值，把倍率改成可配置的参数。保留我调好的偏移量。')
+    await input.press('Enter')
+    await button(page,'审阅变更 sensor.c').click()
+    const review = page.locator('.agent-review')
+    const next = button(review, '下一个文件')
+    const undo = button(review, '撤销修改')
+    await review.locator('.cm-merge-b').getByText(/SENSOR_GAIN/).first().waitFor()
+    assert.ok(await undo.isEnabled())
+    assert.equal(await review.locator('.cm-content[contenteditable=true]').count(),0)
+    await review.locator('.cm-merge-a .cpp-syntax-token').first().waitFor()
+    await review.locator('.cm-merge-b .cpp-syntax-token').first().waitFor()
+    const theme = async name => {
+      await button(page, '切换主题').click()
+      await page.locator('.theme-menu').getByText(name, { exact:true }).click()
+      await wait(250)
+    }
+    await theme('浅色')
+    await page.locator('.notification-toast').first().waitFor({state:'hidden'})
+    await page.screenshot({path:join(output,'review-light.png')})
+    await theme('深色')
+    await page.screenshot({path:join(output,'review-dark.png')})
+    await undo.click()
+    await page.getByRole('alertdialog').getByText('取消',{exact:true}).click()
+    assert.equal(await readFile(code,'utf8'),updated)
+    await undo.click()
+    await page.getByRole('alertdialog').getByText('撤销修改',{exact:true}).click()
+    await review.getByText('已撤销').waitFor()
+    assert.deepEqual(await readFile(code),Buffer.from(original))
+    assert.equal(await readFile(header,'utf8'),'#pragma once\n#define SENSOR_GAIN 4\n')
+    await next.click()
+    await review.getByText('sensor.h', {exact:true}).first().waitFor()
+    assert.ok(await undo.isEnabled())
+    await undo.click()
+    const user = '#pragma once\n#define SENSOR_GAIN 9\n'
+    await writeFile(header,user)
+    await page.getByRole('alertdialog').getByText('撤销修改',{exact:true}).click()
+    await button(review, '对照当前').click()
+    await page.waitForFunction(() => document.querySelector('.cm-merge-b')?.textContent.includes('SENSOR_GAIN 9'))
+    assert.ok(await undo.isDisabled())
+    assert.equal(await readFile(header,'utf8'),user)
+    await page.screenshot({path:join(output,'review-guard.png')})
+    await next.click()
+    await review.getByText('signal.txt', {exact:true}).first().waitFor()
+    await button(review, '打开当前文件').click()
+    const editor = page.getByLabel('代码编辑区', {exact:true})
+    await editor.click()
+    await editor.press('Control+End')
+    await page.keyboard.insertText('user draft')
+    await button(page,'审阅变更 signal.txt').click()
+    await review.getByText(/未保存的编辑/).waitFor()
+    assert.ok(await undo.isDisabled())
+    await button(review,'对照当前').click()
+    await review.locator('.cm-merge-b').getByText('user draft').waitFor()
+    await page.screenshot({path:join(output,'review-draft.png')})
+    await button(review,'保留').click()
+    await review.getByText('已保留').waitFor()
+    assert.equal(await readFile(file,'utf8'),source.replace('channel_id','channel'))
+    await button(review, '打开当前文件').click()
+    assert.match(await editor.textContent(), /user draft/)
+    await editor.press('Control+z')
+    await wait(180)
+    assert.deepEqual(errors,[])
+    console.log('审阅通过 · 多文件、取消、逐字节撤销、确认期间同一行外部改动、未保存草稿与保留。')
+  } catch (error) {
+    await page.screenshot({path:join(output,'review-error.png')})
+    throw error
+  } finally {
+    await app.close()
+    await writeFile(file, source)
+  }
+}
+
 async function exerciseConversation() {
   await mkdir(join(root,'tests'),{recursive:true})
   await mkdir(join(root,'include'),{recursive:true})
@@ -1094,10 +1293,13 @@ async function exerciseHistory() {
 }
 
 try {
-  if (process.argv.includes('--history')) await exerciseHistory()
+  if (process.argv.includes('--context')) await exerciseContext()
+  else if (process.argv.includes('--review')) await exerciseReview()
+  else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!process.argv.includes('--switch') && !process.argv.includes('--history') && (!live || process.argv.includes('--sample'))) {
+  if (!['--context','--review','--switch','--history'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+    if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exerciseReview()
     if (!process.argv.includes('--stream')) await exerciseHistory()
     if (!process.argv.includes('--stream')) await replayEdits()
     await exerciseConversation()

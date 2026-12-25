@@ -7,7 +7,7 @@ import { renderMessage } from './assistantMarkdown.js'
 import { messageParts } from './assistantAttachments.js'
 
 const props = defineProps({ turn: Object, live: Boolean, agent: String, project: String })
-const emit = defineEmits(['open-file','error'])
+const emit = defineEmits(['open-file','error','review'])
 const copied = ref(false)
 const expanded = ref(new Set())
 function toggle(key, event) {
@@ -167,13 +167,16 @@ const timeline = computed(() => {
       </summary>
       <div v-for="file in visibleFiles" :key="file.path" class="file">
         <div class="file-row">
-          <button :title="'打开 ' + file.path" @click="emit('open-file',file.path)">
+          <button :title="(file.review ? '审阅 ' : '打开 ') + file.path" @click="file.review ? emit('review', file) : emit('open-file',file.path)">
             <FileCode/><span>{{ file.path.split('/').at(-1) }}</span><small v-if="directory(file.path)">{{ directory(file.path) }}</small>
           </button>
-          <span v-if="file.added != null || file.removed != null" class="stats"><span class="plus" v-if="file.added">+{{ file.added }}</span><span class="minus" v-if="file.removed">−{{ file.removed }}</span></span>
+          <small class="decision" v-if="file.review === 'kept' || file.review === 'undone'">{{ file.review === 'kept' ? '已保留' : '已撤销' }}</small>
+          <span v-else-if="file.added != null || file.removed != null" class="stats"><span class="plus" v-if="file.added">+{{ file.added }}</span><span class="minus" v-if="file.removed">−{{ file.removed }}</span></span>
+          <small v-else-if="file.observed" class="decision" title="任务期间发生变化，无法确定修改来源">来源未确认</small>
           <small v-else>行数未知</small>
         </div>
-        <details v-if="file.preview" class="patch" @toggle="toggle('patch-'+file.path,$event)">
+        <button v-if="file.review" class="review" :title="'审阅变更 ' + file.path" :aria-label="'审阅变更 ' + file.path" @click="emit('review', file)"><ChevronRight /></button>
+        <details v-else-if="file.preview" class="patch" @toggle="toggle('patch-'+file.path,$event)">
           <summary :aria-label="'查看差异 ' + file.path" title="查看差异"><ChevronRight class="disclose"/></summary>
           <pre v-if="expanded.has('patch-'+file.path)"><span v-for="(line,i) in file.preview.split('\n')" :key="i" :class="line.startsWith('+') ? 'added' : line.startsWith('-') ? 'deleted' : 'hunk'"><b v-if="/^[+-]/.test(line)">{{ line[0] }}</b>{{ /^[+-]/.test(line) ? line.slice(1) : line }}</span></pre>
         </details>
@@ -268,6 +271,8 @@ summary:hover { color:var(--accent-text); }
 .file-row button svg { color:var(--muted); }
 .file-row button span { flex-shrink:0; max-width:calc(100% - 26px); }
 .file-row button small { font-size:11px; }
+.decision { color:var(--muted); font-size:11px; white-space:nowrap; }
+.review { position:absolute; right:0; top:0; color:var(--muted); width:24px; height:25px; padding:0; justify-content:center; }
 .stats { display:inline-flex; gap:5px; align-items:baseline; flex:none; font:11px/1.3 'JetBrains Mono',Consolas,monospace; }
 .show-files { padding:4px 7px; margin:3px 0 0; }
 .show-files svg { transform:rotate(90deg); }

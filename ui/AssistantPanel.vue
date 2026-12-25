@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowDown, Check, CircleAlert, History, FileSearch, ListOrdered, Pause, Play, Undo2,
-  Plus, ShieldCheck, Settings2, BotMessageSquare, TextSelect, Pencil, X,
+  Plus, ShieldCheck, Settings2, TextSelect, Pencil, X,
 } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 import { within, workspaceRootLabels } from './workspacePaths.js'
@@ -10,10 +10,11 @@ import AssistantSetup from './AssistantSetup.vue'
 import AssistantHistory from './AssistantHistory.vue'
 import AssistantComposer from './AssistantComposer.vue'
 import AssistantReply from './AssistantReply.vue'
+import AgentIcon from './AgentIcon.vue'
 import PaneDivider from './PaneDivider.vue'
 
 const props = defineProps({ roots: Array, initialProject: String, visible: Boolean, reference: Object, openDocument: Function, document: Object, editorState: Function })
-const emit = defineEmits(['hide', 'open-project', 'open-file', 'referenced'])
+const emit = defineEmits(['hide', 'open-project', 'open-file', 'referenced', 'review', 'forget'])
 const api = window.chert
 const names = { antigravity: 'Antigravity', codex: 'Codex' }
 const agent = ref(localStorage.getItem('chert.assistant') === 'codex' ? 'codex' : 'antigravity')
@@ -367,7 +368,7 @@ async function run(action, item, refresh = false) {
       if (result.title) sessionTitle.value = result.title
       session.value = result.session || session.value
       const turn = { ...pending.value, ...summary, steps:pending.value.steps ?? result.steps,
-        changes:pending.value.changes ?? result.changes }
+        changes:result.changes?.map(file => ({ ...pending.value.changes?.find(item => item.path === file.path), ...file })) ?? pending.value.changes }
       pending.value = null
       turns.value = [...turns.value, turn]
       if (turns.value.length > 50 || turns.value.reduce((sum, item) => sum + item.text.length, 0) > 1024 * 1024)
@@ -425,7 +426,15 @@ async function hide() {
     alert.value = errorText(error)
   } finally { loading.value = false }
 }
-defineExpose({ hide })
+function markReviewed(key, file) {
+  turns.value = turns.value.map(turn => turn.key !== key ? turn : { ...turn,
+    changes: turn.changes?.map(change => change.path === file.path ? { ...change, review:file.state } : change) })
+}
+function review(turn, file) {
+  emit('review', { root:project.value, agent:agent.value, session:turn.session || session.value, turn:turn.key, path:file.path,
+    files:turn.changes.filter(change => change.review).map(({ path, added, removed }) => ({ path, added, removed })) })
+}
+defineExpose({ hide, markReviewed })
 
 watch([() => props.reference, () => props.visible, wizard, input, loading, savingTitle, () => input.value?.loading], async () => {
   const reference = props.reference
@@ -499,7 +508,7 @@ onBeforeUnmount(suspend)
     :minimum="minimum" :maximum="maximum" :value="width" @resize="resize" @reset="resize(360)" />
   <aside :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" aria-label="助手面板" :style="{ width: width + 'px' }">
     <div class="heading">
-      <BotMessageSquare :size="17" title="Chert Agent" />
+      <AgentIcon :size="17" />
       <form v-if="editingTitle" class="title-editor" @submit.prevent="saveTitle"
         @keydown.esc.prevent.stop="closeTitle()"
         @focusout="!$event.currentTarget.contains($event.relatedTarget) && closeTitle(false)">
@@ -525,13 +534,13 @@ onBeforeUnmount(suspend)
     <AssistantHistory v-if="historyOpen && !disabled" :key="project" :agent="agent" :session="session" :request="request"
       @renamed="sessionTitle=$event"
       @choose="change('session', $event)" @close="historyOpen=false; historyButton?.focus()"
-      @deleted="connected=''; change('new')" />
+      @deleted="(key, current) => { emit('forget', key); if (current) { connected=''; change('new') } }" />
     <div ref="feed" class="thread" role="log" aria-label="助手对话"
       @scroll="trackScroll">
       <button v-if="browsing" class="earlier" :disabled="disabled" @click="change('latest')">返回最近对话</button>
       <button v-if="before" class="earlier" :disabled="disabled" @click="history(before)">查看更早的消息</button>
       <div v-if="!turns.length && !pending && !loading" class="empty">
-        <BotMessageSquare :size="24" :stroke-width="1.5" />
+        <AgentIcon :size="26" />
         <template v-if="project">
           <button :disabled="!ready || !input?.canAttach" @click="input.suggest(true)"><TextSelect/>解释选中代码</button>
           <button :disabled="!ready || !input?.canAttach" @click="input.suggest(false)"><FileSearch/>检查当前文件</button>
@@ -539,7 +548,7 @@ onBeforeUnmount(suspend)
         <button v-else @click="emit('open-project')">打开工程</button>
       </div>
       <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="names[agent]"
-        :project="project" :live="turn === pending" @open-file="reveal" @error="alert=$event"/>
+        :project="project" :live="turn === pending" @open-file="reveal" @review="file => review(turn, file)" @error="alert=$event"/>
     </div>
     <div v-if="!following" class="latest">
       <button aria-label="跳到最新消息" title="跳到最新消息" @click="bottom(true)"><ArrowDown/></button>

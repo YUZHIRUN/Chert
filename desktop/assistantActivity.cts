@@ -1,8 +1,9 @@
 import { isAbsolute, relative, resolve } from 'node:path'
 import { diff } from 'node:util'
+import type { TurnReview } from './assistantReview.cjs'
 
 type Packet = Record<string, any>
-type Change = { path: string; added?: number; removed?: number; preview?: string }
+type Change = { path: string; added?: number; removed?: number; preview?: string; observed?: boolean }
 type Step = {
   label: string; status: string; kind: string; at: number; detail?: string
   recovered?: boolean; launchFailed?: boolean; fileCount?: number
@@ -40,6 +41,7 @@ function compare(path: string, oldText: unknown, newText: unknown): Change {
 }
 
 export class TurnActivity {
+  review?: TurnReview
   private steps = new Map<string, Step>()
   private files = new Map<string, Change>()
   private pending = new Map<string, Change[]>()
@@ -151,6 +153,9 @@ export class TurnActivity {
       if (typeof id !== 'string' || id.length > 512) return
       const previous = this.steps.get(id)
       const kind = update.kind || previous?.kind || 'tool'
+      if (update.sessionUpdate === 'tool_call' && kind === 'edit' && Array.isArray(update.locations))
+        this.review?.prepare(update.locations.slice(0, 40).map((location: Packet) => location?.path))
+      this.review?.acp(id, update.status, update.content)
       const title = typeof update.title === 'string' ? update.title : ''
       const labels: Record<string,string> = { execute:'执行命令', read:'读取文件', edit:'编辑文件', search:'搜索工程', fetch:'获取资料' }
       const label = Object.hasOwn(labels, kind) ? labels[kind] : previous?.label ?? '调用工具'
@@ -186,13 +191,18 @@ export class TurnActivity {
     this.position = position
     const item = params.item
     if (method === 'thread/tokenUsage/updated') this.usage(params.tokenUsage?.last?.totalTokens, params.tokenUsage?.modelContextWindow)
-    else if (method === 'turn/diff/updated') this.patch(params.diff)
+    else if (method === 'turn/diff/updated') {
+      this.patch(params.diff)
+      this.review?.aggregate(params.diff)
+    }
     else if (method === 'item/reasoning/summaryTextDelta' && typeof params.delta === 'string') {
       this.summary = (this.summary + params.delta).slice(0, 2800)
     } else if (method === 'turn/plan/updated' && Array.isArray(params.plan)) {
       params.plan.slice(0, 16).forEach((entry: Packet, i: number) => this.step('plan' + i, entry?.step, entry?.status, 'plan'))
     } else if (method === 'item/started' || method === 'item/completed') {
       const done = method === 'item/completed'
+      if (!done && item?.type === 'fileChange' && Array.isArray(item.changes))
+        this.review?.prepare(item.changes.slice(0, 40).map((file: Packet) => file?.path))
       const title: Record<string, string> = { commandExecution: '执行命令', fileChange: '修改文件', mcpToolCall: '调用工具', webSearch: '搜索资料', dynamicToolCall: '执行工具' }
       if (done && item?.type === 'reasoning' && Array.isArray(item.summary) && !this.summary)
         this.summary = item.summary.filter((s: unknown) => typeof s === 'string').join('\n').slice(0, 2800)
@@ -208,6 +218,7 @@ export class TurnActivity {
         else this.execution(item.id, first, item, item.aggregatedOutput ?? item.error?.message)
       }
       if (done && item.type === 'fileChange' && item.status === 'completed' && Array.isArray(item.changes) && item.changes.length <= 40) {
+        this.review?.codex(item.changes)
         const step = this.steps.get(item.id)
         const count = new Set(item.changes.map((file: Packet) => this.path(file?.path)).filter(Boolean)).size
         if (step && count) step.fileCount = count

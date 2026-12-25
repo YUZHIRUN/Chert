@@ -5,10 +5,11 @@ import { ChevronDown, ChevronRight, CircleAlert, TriangleAlert, Info, X } from '
 import { severityNames, severityLabels } from './diagnosticLevels.js'
 import FileGlyph from './FileGlyph.vue'
 import DiagnosticFixes from './DiagnosticFixes.vue'
+import AgentIcon from './AgentIcon.vue'
 
 const props = defineProps({ groups: Array, errors: Number, warnings: Number, hints: Number, showErrors: Boolean,
-  showWarnings: Boolean, requestFixes: Function })
-defineEmits(['hide', 'reveal'])
+  showWarnings: Boolean, requestFixes: Function, assistantEnabled: Boolean })
+defineEmits(['hide', 'reveal', 'reference'])
 const panel = ref(null)
 const collapsed = ref(new Set())
 const storageKey = 'chert.problemsRatio'
@@ -100,6 +101,8 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
               <span class="problem-message">{{ item.message }}</span>
               <span class="problem-position">第 {{ item.line + 1 }} 行，{{ item.column + 1 }} 列</span>
             </button>
+            <button v-if="assistantEnabled" class="reference" title="将诊断添加到 Chert Agent" aria-label="将诊断添加到 Chert Agent"
+              @click="$emit('reference', group, item)"><AgentIcon :size="15" /></button>
             <DiagnosticFixes v-if="group.canFix" :key="group.revision" placement="row"
               :request="() => requestFixes(group.path, item)" />
           </li>
@@ -161,7 +164,10 @@ defineExpose({ focus: () => nextTick(() => panel.value?.focus()), openFix })
 .problem-path { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .problem-file-count { padding: 1px 7px; background: var(--selected); border-radius: 10px; }
 .problem-group ul { list-style: none; margin: 0 0 4px; padding: 0; }
-.problem-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.problem-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; }
+.reference { display:grid; place-items:center; width:27px; height:27px; border-radius:6px; opacity:0; color:var(--muted); }
+.problem-row:is(:hover,:focus-within) .reference { opacity:1; }
+.reference:hover { background:var(--hover); color:var(--accent-text); }
 .problem-row:has(.diagnostic-fixes-trigger[aria-expanded='true']) .problem-item { background-color: var(--selected); }
 .problem-item { align-items: start; padding: 4px 9px 4px 29px; }
 .problem-item svg { margin-top: 2px; }

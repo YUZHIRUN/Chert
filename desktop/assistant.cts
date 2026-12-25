@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { ConversationLog, conversationTitle, type Turn } from './assistantHistory.cjs'
+import { ReviewBook, TurnReview, type ReviewClient } from './assistantReview.cjs'
 import { join, relative } from 'node:path'
 import { AgentLink, agents, executable, type Agent, type AgentEvent, type Access, type ImageInput } from './agentProtocol.cjs'
 
@@ -55,7 +56,7 @@ export async function setupInfo(roots: string[]) {
   return { choices, skill: await skillStatus(homedir()).catch((error: Error) => ({ error: error.message })) }
 }
 
-type Client = {
+type Client = ReviewClient & {
   confirmReset: () => Promise<boolean>
   id: number
   roots: string[]
@@ -67,6 +68,9 @@ type Query = {
   access?: Access
   action: 'preferences' | 'setAccess' | 'history' | 'connect' | 'send' | 'stop' | 'decide' | 'disconnect' | 'catalog' | 'select' | 'usage' | 'resetCredit'
     | 'sessions' | 'renameSession' | 'deleteSession'
+    | 'reviewFile' | 'keepFile' | 'undoFile'
+  turn?: string
+  path?: string
   session?: string
   title?: string
   model?: string; effort?: string
@@ -168,6 +172,7 @@ function prepareInput(query: Query) {
 // Read backwards by byte offset so a long conversation never enters the main process in full.
 export class Assistant {
   private readonly log = new ConversationLog()
+  readonly reviews = new ReviewBook()
   private active?: Active
   private configuring = false
   constructor(private readonly directory: string) {}
@@ -213,9 +218,22 @@ export class Assistant {
       if (!query.before && query.revision && page.turns.at(-1)?.key === query.revision)
         return { unchanged: true, title: page.title }
       return { session: page.session, title: page.title, before: page.before,
-        turns: page.turns.map(({ id, ...turn }) => ({ ...turn, resumable: !!id })) }
+        turns: page.turns.map(({ id, ...turn }: Turn & { changes?: { path: string }[] }) => ({
+          ...turn, resumable: !!id, changes: this.reviews.describe({
+            owner: client.id, root, agent, session: page.session, turn: turn.key,
+          }, turn.changes),
+        })) }
     }
     const current = this.active
+    if (action === 'reviewFile' || action === 'keepFile' || action === 'undoFile') {
+      if (!query.session || !query.turn || !query.path || !client.current()) throw Error('请选择要审阅的文件。')
+      if (action !== 'reviewFile' && (current?.task || this.configuring)) throw Error('请等当前任务结束后再操作。')
+      if (action !== 'reviewFile') this.configuring = true
+      try {
+        return await this.reviews.request({ owner: client.id, root, agent, session: query.session, turn: query.turn },
+          query.path, action, client)
+      } finally { if (action !== 'reviewFile') this.configuring = false }
+    }
     const editingLog = action === 'renameSession' || action === 'deleteSession'
     if (current && (current.owner !== client.id || current.root !== root || (current.agent !== agent && !editingLog)))
       throw Error('另一个工程或窗口正在使用助手，请先断开连接。')
@@ -249,6 +267,7 @@ export class Assistant {
       try {
         if (action === 'deleteSession' && current?.agent === agent && current.session === query.session) await this.shutdown(client.id)
         await this.log.edit(path, query.session, title)
+        if (action === 'deleteSession') this.reviews.release(undefined, root, agent, query.session)
         return { saved: true }
       } finally { this.configuring = false }
     }
@@ -351,13 +370,23 @@ export class Assistant {
     const started = Date.now()
     const guidance = '[Chert] For multi-step work, briefly report concrete progress to the user between tool batches in their language. Use project-relative file:line links. Follow the user’s requested response format.'
     const prompt = slot.prompted ? content.prompt : content.prompt + '\n\n' + guidance
-    await link.prompt(prompt, content.images)
+    const review = new TurnReview(root, client)
+    await review.capture(query.attachments?.map(attachment => attachment.name) ?? [])
+    if (!valid()) throw Error('请求已取消。')
+    link.activity.review = review
+    const stopObserving = review.observe()
+    try { await link.prompt(prompt, content.images) }
+    finally {
+      stopObserving?.()
+      link.activity.review = undefined
+    }
     slot.prompted = true
     const selection = controls.snapshot()
     const model = selection.models.find(item => item.id === selection.model)?.label || selection.model
     const activity = { ...link.activity.record(Date.now() - started), model, session: slot.session, updated: Date.now(),
       attachments: query.attachments?.map(attachment => attachment.name),
       offsets: query.attachments?.map(attachment => attachment.offset ?? null) }
+    const files = await review.finish(activity.changes, activity.steps.some(step => ['execute', 'edit', 'tool'].includes(step.kind)))
     const turn: Turn = {
       ...activity, key: randomUUID(), id: link.conversation, input, title, text: link.response, stopped: link.stopped, first: !slot.saved,
     }
@@ -368,7 +397,9 @@ export class Assistant {
       throw Error('任务已执行，但本机记录写入失败。请勿重复提交。' + (error instanceof Error ? error.message : ''))
     }
     slot.saved = true
-    return { ...activity, text: turn.text, title: turn.first ? conversationTitle(turn) : undefined,
+    const scope = { owner: client.id, root, agent, session: slot.session, turn: turn.key }
+    if (client.current()) this.reviews.store(scope, files)
+    return { ...activity, changes: this.reviews.describe(scope, activity.changes), text: turn.text, title: turn.first ? conversationTitle(turn) : undefined,
       catalog: selection.models.length ? selection : undefined, key: turn.key, first: turn.first,
       stopped: turn.stopped, resumable: !!turn.id, connected: link.connected }
   }

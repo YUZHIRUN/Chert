@@ -6,6 +6,37 @@ const imageFormats = [
 ]
 const megabyte = 1024 * 1024
 
+export async function gitReference({ left, right }, path) {
+  if ([left, right].some(side => side.exists && typeof side.text !== 'string'))
+    throw Error('只支持引用文本差异。')
+  const [{ Chunk }, { Text }] = await Promise.all([import('@codemirror/merge'), import('@codemirror/state')])
+  const [before, after] = [left, right].map(side => Text.of((side.text ?? '').replaceAll('\r\n', '\n').split('\n')))
+  const chunks = Chunk.build(before, after, { scanLimit: 5000, timeout: 150 })
+  if (!chunks.length) throw Error('没有可引用的文本差异。')
+  let text = '--- ' + (left.exists ? 'a/' + (left.path || path) : '/dev/null') +
+    '\n+++ ' + (right.exists ? 'b/' + (right.path || path) : '/dev/null') + '\n'
+  function range(document, from, to, sign) {
+    const start = document.lineAt(from).number
+    const last = document.lines - (document.line(document.lines).length === 0 ? 1 : 0)
+    const end = Math.min(last, document.lineAt(Math.min(document.length, Math.max(0, to - 1))).number)
+    const count = from === to ? 0 : Math.max(0, end - start + 1)
+    let content = ''
+    for (let line = start; line < start + count; line++) {
+      content += sign + document.line(line).text + '\n'
+      if (line === document.lines) content += '\\ No newline at end of file\n'
+      if (content.length > 24000) throw Error('差异过长，请改用代码选区。')
+    }
+    return { label: sign + (count ? start : start - 1) + ',' + count, content }
+  }
+  for (const chunk of chunks) {
+    const removed = range(before, chunk.fromA, chunk.toA, '-')
+    const added = range(after, chunk.fromB, chunk.toB, '+')
+    text += '@@ ' + removed.label + ' ' + added.label + ' @@\n' + removed.content + added.content
+    if (text.length > 24000) throw Error('差异过长，请改用代码选区。')
+  }
+  return text
+}
+
 export function referenceLabel(name) {
   return name.split('/').at(-1).replace(/#L(\d+)-L(\d+)$/, (_,start,end) =>
     ':' + start + (start === end ? '' : '–' + end))

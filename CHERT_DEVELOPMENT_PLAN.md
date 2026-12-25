@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows x64 性能对照、语言包来源与许可复核、随版清单、故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。R13 分阶段接入用户选择的本机 Agent，R13.1 已在 Windows 验证 Antigravity 与 Codex 的接入、恢复和回收。macOS、Linux 实机验收归入 R14。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows x64 性能对照、语言包来源与许可复核、随版清单、故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。R13 分阶段接入用户选择的本机 Agent，R13.1 已在 Windows 验证 Antigravity 与 Codex 的接入、恢复和回收。R13.2 已在 Windows 使用模拟助手事件和真实临时文件验证工程引用、逐文件审阅与撤销保护。macOS、Linux 实机验收归入 R14。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -25,7 +25,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | 编辑 | 编辑与撤销重做、折行、折叠、括号匹配、缩进、自动保存、行列跳转、多光标、按行编辑、注释、片段、空白字符、列参考线、Vim、当前文件大纲、独立代码字体、小地图与 Markdown 实时预览 | R11–R12 接入更多语言服务 |
 | 搜索 | 文件名与工程正文搜索、路径筛选、列表与目录树、匹配选项、文件内替换、跨文件差异预览及选择性替换，支持单独编辑每处替换文本，正文搜索结果可在编辑区集中查看和修改片段 | 按后续轮次持续做真实工程回归。 |
 | 语言 | 已接入 C/C++、Rust、JavaScript、TypeScript、JSON、Markdown 的语法着色入口。C/C++ 已接入 clangd 导航、补全、行内提示、诊断、重命名及 clang-format 格式化。 | 已接入通用 LSP 客户端和按需安装，JS / TS、Python 与 Rust 已通过 Windows 功能验证。后续分批验证其余语言。 |
-| Git、终端、助手 | Windows 已验收集成终端、多会话和 Git。R13.1 已验证两款本机助手 | R13.2 补齐工程上下文与修改审阅。 |
+| Git、终端、助手 | Windows 已验收集成终端、多会话和 Git。R13.1 已验证两款本机助手，R13.2 已通过工程引用、审阅和撤销保护回归。 | 补验真实助手的工具改写，R13.3 扩展助手适配与会话管理。 |
 
 文件读写基线已验证 UTF-8 BOM、LF 与 CRLF 保留、外部修改冲突保护和同名新建保护。当前普通文本打开上限为 32 MiB。超过普通文本打开上限的工程搜索结果可查看只读定位片段。
 
@@ -631,7 +631,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 选区右键「添加到 Chert Agent」，或在草稿输入 @ 文件名检索当前工程。「＋」支持当前文件、选区和多选上传，也可拖放、粘贴图片或文件。编辑中的文件取未保存快照。每次发送最多 8 个附件，单项文本上限 24,000 字符，消息与附件文字共 32,768 字符，图片合计 8 MiB。Windows 本机提取 DOCX、PPTX 正文及 XLSX 单元格值，PDF 逐页转成图片，每页占一个位置。Chert 本机历史保留附件名称及行号，不额外保存附件正文和差异预览。发给 CLI 的请求包含快照原文，CLI 按自身规则处理和保存。助手连接后首次提问会附带简短的显示偏好，建议多步骤任务间报告实际进度并使用工程相对路径。历史中保留用户原问题。只展示有来源的步骤、公开消息与摘要，不展示私有推理。
 - 参考 Orca 的[对话流](https://github.com/stablyai/orca/blob/d362f08d461a4dd15c9da30f9ffef07fae118f4f/src/renderer/src/components/native-chat/markdown/NativeChatPacedMarkdown.tsx)和[排队交互](https://github.com/stablyai/orca/blob/d362f08d461a4dd15c9da30f9ffef07fae118f4f/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx)。按首次事件位置穿插公开消息和折叠的工具记录，保留失败计数，点开后显示本次会话的命令明细，历史不持久化命令原文。Markdown 随输出渲染，工程内路径可定位到行列并支持导航返回。工具没有给出进度说明时仅显示真实操作。
 - 回复期间可以编辑、引用、查看用量和上下文。Enter 将下一条消息和附件快照排队，Shift+Enter 换行。单工程单助手依次发送，队列保存在内存中，可暂停、撤回或取消。出错、停止或模型失效后暂停待发消息，切换工程、助手和权限前需先处理队列。
-- 参考 Orca 的[改动汇总](https://github.com/stablyai/orca/blob/d362f08d461a4dd15c9da30f9ffef07fae118f4f/src/renderer/src/components/native-chat/tools/diffs/NativeChatTurnDiffRollup.tsx)。按回合读取 Codex 补丁或 ACP 已完成的编辑事件，汇总增删行数，逐行展示文件名、目录与增删数，支持查看片段和打开文件。数量与预览设上限，未确认的行数不补零。未上报的命令行改写、完整差异审阅、未保存冲突及安全撤销仍在 R13.2。暂不接入另外三种助手。
+- 参考 Orca 的[改动汇总](https://github.com/stablyai/orca/blob/d362f08d461a4dd15c9da30f9ffef07fae118f4f/src/renderer/src/components/native-chat/tools/diffs/NativeChatTurnDiffRollup.tsx)。按回合读取 Codex 补丁或 ACP 已完成的编辑事件，汇总增删行数，逐行展示文件名、目录与增删数，支持查看片段和打开文件。数量与预览设上限，未确认的行数不补零。完整差异审阅与撤销见 R13.2。暂不接入另外三种助手。
 - 验证入口为 `node checks/assistant-protocol.mjs` 和 `node checks/assistant-desktop.mjs`。重置卡以模拟确认、取消、账号变化与重复请求检验，技能写入使用临时用户目录，文件改动使用事件回放。加 `--stream` 在持续回复的受控场景中检查进度顺序、追问、草稿保护、用量更新和行列定位。加 `--switch` 检查本机 CLI 模型选择与切换，不发起问答。加 `--live --ui-only` 在隔离工程实际问答。截图和本轮数据保存于 `artifacts/r13/chat/`。
 
 **流式对话与排队验证**
@@ -675,5 +675,18 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | Codex · App Server | 63.89 / 94.63 | 216.64 / 299.98 / 421.63 | 7.23 s | 17.1 → 17.1 ms | 112 ms |
 
 - 复测前先构建应用。`npm run test:assistant` 覆盖模拟协议、单次授权与拒绝、断流、异常退出、工程隔离、万条消息分页、双窗口开关和缺少 CLI。万条测试检查分页完整性，长对话界面滚动留到 R13.4。没有切断本机网络。
-- `node checks/assistant-desktop.mjs --live` 使用本机账号与额度，在临时工程进行真实问答。真实工具改写及冲突处理留到 R13.2。两者默认使用 CLI 原生自动审批。完全访问仅验证确认取消和模拟协议，实际权限范围以 CLI 返回为准。
+- `node checks/assistant-desktop.mjs --live` 使用本机账号与额度，在临时工程进行真实问答。两者默认使用 CLI 原生自动审批。完全访问仅验证确认取消和模拟协议，实际权限范围以 CLI 返回为准。
 - `node checks/assistant-performance.mjs <接入前构建目录> <MicaStudio> 7` 测面板开关，将最后的参数改为 `12 --startup` 单独测启动。对照目录需包含 package.json、dist、dist-shell 和 target/debug/chert-core.exe。原始数据在 `artifacts/r13/` 下的 `startup.json`、`comparison.json` 和 `live.json`。
+
+#### R13.2 工程上下文与修改审阅
+
+- 入口参考 [Zed Agent Panel](https://zed.dev/docs/ai/agent-panel)，使用随主题变色的双星线条。参考 [Cursor 的变更审阅](https://cursor.com/docs/agent/review)，从聊天的文件行直接进入编辑区。左右只读对照，复用语法着色、同步滚动和差异导航，可在同一回合内逐文件切换。
+- 在问题行、源代码管理单文件菜单、终端选区中手动引用。内容插入草稿光标处，发送前可以移除。Git 按选中的暂存或工作区版本提取该文件的差异。终端仅附选区。沿用 8 个附件、单段 24,000 字符的限制。
+- 「保留」只标记已审阅。「撤销修改」需要用户确认，仅处理当前文件。对照任务开始或工具写入前的本地版本、Codex 已完成的逐文件补丁或 ACP 已完成的编辑记录和磁盘结果。只接受能精确回推、内容一致的修改。落盘前复查窗口、工程、会话、文件版本及各窗口草稿，串行写入并在替换前再次比较原始字节。保留用户已有改动、编码标记和换行符，不修改 Git 索引。
+- 有未保存编辑或后续写盘时，提供「对照当前」。无法确认来源、只有汇总补丁、新建或删除文件都不自动撤销。命令行直接写盘借用已有工程监听，覆盖有限，来源未确认的记录单独标识。缺少完整版本时只显示可用摘要或打开文件。回看、删除会话不会修改工程文件。
+- 按需加载。限普通 UTF-8 文本，每文件最多 512 KiB，每轮最多 40 个文件、前后文本合计约 4 MiB。审阅内容只保留在内存，最多 24 轮、约 16 MiB 文本。关闭工程、停用助手、删除会话或淘汰后释放。重启后仍有会话摘要，无法从历史摘要还原文件。
+
+**Windows 验证**
+
+- 构建后运行 `npm run test:assistant`。用受控 Codex 和 ACP 事件测试归属与跨会话隔离。`node checks/assistant-review.mjs` 使用真实临时文件、Git 暂存区和 Rust 写盘路径，覆盖用户原改动、连续编辑、BOM、CRLF、硬链接、过期版本和来源未确认的改写。
+- `node checks/assistant-desktop.mjs --review` 使用本机 Electron 和临时工程，模拟 Codex 协议，实际改写三个文件。核对取消、单文件撤销、确认期间同一行被外部修改、未保存草稿和保留。`--context` 验证本机 clangd、Git 和 PowerShell 选区。截图在 `artifacts/r13/chat/review-*.png`。以上验收不调用在线模型。真实模型自主选用编辑工具的覆盖率仍待单独验证。

@@ -15,6 +15,7 @@ export class WindowWorkspace {
   readonly backend: Backend
   roots: string[] = []
   readonly opened = new Set<string>()
+  observeEdit?: (path: string) => void
   readonly gitParents = new Map<string, { root: string; files: Set<string> }>()
   private readonly folderWatches = new Map<string, FSWatcher>()
   private readonly fileWatches = new Map<string, FSWatcher>()
@@ -167,6 +168,7 @@ export class WindowWorkspace {
   }
 
   private change(path: string, structure: boolean, git = false, folder = path) {
+    if (!git) this.observeEdit?.(path)
     if (structure && this.lastFileListRevision === undefined) this.fileListRevision++
     else if (structure) {
       this.deferRebuild?.refresh()

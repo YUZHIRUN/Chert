@@ -32,7 +32,6 @@ import {
   Moon,
   Monitor,
   PanelsTopLeft,
-  BotMessageSquare,
   Columns2,
   Eye,
   Terminal as TerminalIcon,
@@ -68,6 +67,7 @@ import { gitProblem, useGitWorkspace } from './gitWorkspace.js'
 import flintMark from './chert-flint.svg'
 import FileTree from './FileTree.vue'
 import ProblemsPanel from './ProblemsPanel.vue'
+import AgentIcon from './AgentIcon.vue'
 import ProjectSearch from './ProjectSearch.vue'
 import DocumentTabs from './DocumentTabs.vue'
 import EditorGroupLayout from './EditorGroupLayout.vue'
@@ -82,6 +82,7 @@ const ImagePreview = defineAsyncComponent(() => import('./ImagePreview.vue'))
 const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
 const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'))
 const AssistantPanel = defineAsyncComponent(() => import('./AssistantPanel.vue'))
+const AgentReview = defineAsyncComponent(() => import('./AgentReview.vue'))
 const assistantEnabled = ref(false)
 const assistantOpen = ref(false)
 const assistantPanel = ref(null)
@@ -1198,6 +1199,50 @@ async function openPath(path, preview = false, gitFolder) {
     : await api.open(path)
   if (turn === navGeneration) return addFile(result, preview)
 }
+function addContext(project, name, text) {
+  if (!assistantEnabled.value || !roots.value.includes(project)) throw Error('请先打开对应工程并启用 Chert Agent。')
+  if (!text || text.length > 24000) throw Error('请选择 1 至 24000 个字符。')
+  assistantReference.value = { project, items: [{ name, text, inline: true }] }
+  assistantOpen.value = true
+}
+function referenceDiagnostic(group, item) {
+  const project = owningRoot(group.path, roots.value)
+  if (!project) throw Error('请先打开诊断所在的工程。')
+  const path = group.path.slice(project.length).replace(/^[\\/]+/, '').replaceAll('\\', '/')
+  const location = path + ':' + (item.line + 1) + ':' + (item.column + 1)
+  const source = [group.provider, item.code].filter(Boolean).join(' · ')
+  addContext(project, '诊断 · ' + group.name + ':' + (item.line + 1), location + ' ' + source + '\n' + item.message)
+}
+async function referenceGit({ directory, entry, staged }) {
+  const repository = gitRepositoryFor(directory)?.root
+  const versions = await requestGit(directory, 'diff', {
+    path: entry.path, staged, original: staged || entry.worktree === 'R' ? entry.original ?? undefined : undefined,
+  })
+  const { gitReference } = await import('./assistantAttachments.js')
+  const text = await gitReference(versions, entry.path)
+  if (!repository || gitRepositoryFor(directory)?.root !== repository) throw Error('仓库已切换，请重新选择差异。')
+  addContext(directory, (staged ? '已暂存 · ' : '工作区 · ') + fileName(entry.path), text)
+}
+async function openAgentReview(review) {
+  if (!await closeFragments() || !assistantEnabled.value || !roots.value.includes(review.root)) return
+  const key = JSON.stringify(['agent', review.root, review.agent, review.turn])
+  let tab = tabs.find(tab => tab.gitDiff?.key === key)
+  const name = fileName(review.path) + '（审阅）'
+  const gitDiff = { key, directory: review.root, revision: 'agent', entry: { path: review.path }, review, refresh: 0 }
+  if (!tab) {
+    tab = shallowReactive({ id: String(++nextTabId), name, path: '', readOnly: true, text: '', dirty: false, editors: new Map(), gitDiff })
+    tabs.push(tab)
+  } else {
+    tab.name = name
+    tab.gitDiff = gitDiff
+  }
+  activate(tab)
+}
+function reviewChanged(turn, file) {
+  assistantPanel.value?.markReviewed(turn, file)
+  const tab = editTabFor(file.absolute)
+  if (tab && file.state === 'undone') safe(() => syncFile(tab))
+}
 async function openGitDiff({ directory, entry, staged, revision, shortId, base }, background = false) {
   if (!background && !(await closeFragments())) return
   const repositoryRoot = gitRepositoryFor(directory)?.root
@@ -1262,6 +1307,7 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base }
 watch(() => tabs.filter(tab => {
   const comparison = tab.gitDiff
   if (!comparison || applyingRootRemoval.value || tab.sourceDocument?.saving) return false
+  if (comparison.review) return !assistantEnabled.value || !roots.value.includes(comparison.directory)
   const { directory, repositoryRoot } = comparison
   const current = gitRepositoryFor(directory)
   return !roots.value.includes(directory) || current === null || gitParents.value.has(directory) ||
@@ -1622,6 +1668,9 @@ function filesChanged(change) {
     searchPanel.value?.filesChanged(change.pendingChanges)
   }
   for (const tab of tabs) {
+    const review = tab.gitDiff?.review
+    if (review && (!change.paths.length || change.paths.some(path => related(review.root + '/' + review.path, path))))
+      tab.gitDiff = { ...tab.gitDiff, refresh: tab.gitDiff.refresh + 1 }
     if (tab.path && (!change.paths.length || change.paths.some((path) => related(tab.path, path))))
       syncFile(tab)
   }
@@ -2882,7 +2931,7 @@ onBeforeUnmount(() => {
       >
       <button v-if="assistantEnabled" class="theme-trigger assistant-toggle" title="Chert Agent"
         aria-label="Chert Agent" :aria-pressed="assistantOpen" @click="toggleAssistant">
-        <BotMessageSquare :size="18" :stroke-width="1.7" />
+        <AgentIcon />
       </button>
       <div class="theme-control">
         <button
@@ -2992,6 +3041,8 @@ onBeforeUnmount(() => {
           @error="fail"
         />
         <GitPanel
+          :assistant-enabled="assistantEnabled"
+          @reference="request => safe(() => referenceGit(request))"
           v-else-if="sidebar === 'git'"
           :roots="roots"
           :directory="gitDirectory"
@@ -3081,7 +3132,15 @@ onBeforeUnmount(() => {
             >
               <template #actions><div :id="'git-diff-tools-' + group.id"></div></template>
             </DocumentTabs>
-            <GitConflictView v-if="byId(group.activeId)?.gitDiff?.conflict"
+            <AgentReview v-if="byId(group.activeId)?.gitDiff?.review"
+              :cpp-highlighting="cppHighlighting"
+              :key="group.activeId" :review="byId(group.activeId).gitDiff.review"
+              :refresh="byId(group.activeId).gitDiff.refresh" :toolbar="'#git-diff-tools-' + group.id"
+              :source="editTabFor" :text-of="textOf" :confirm="request => workbenchDialog.show(request)"
+              @context="(event, view) => showCodeMenu(event, view, group)"
+              @select="request => safe(() => openAgentReview(request))"
+              @open="path => safe(() => openPath(path))" @reviewed="reviewChanged" />
+            <GitConflictView v-else-if="byId(group.activeId)?.gitDiff?.conflict"
               :key="group.activeId"
               :comparison="byId(group.activeId).gitDiff"
               :text="documentFor(byId(group.activeId)) ? textOf(documentFor(byId(group.activeId))) : ''"
@@ -3300,6 +3359,8 @@ onBeforeUnmount(() => {
         </div>
         <ProblemsPanel
           v-if="problemsOpen"
+          :assistant-enabled="assistantEnabled"
+          @reference="(group, item) => safe(() => referenceDiagnostic(group, item))"
           ref="problemsPanel"
           :groups="problemGroups"
           v-bind="problemCounts"
@@ -3311,6 +3372,8 @@ onBeforeUnmount(() => {
         />
         <TerminalPanel
           v-if="terminalOpened"
+          :assistant-enabled="assistantEnabled"
+          @reference="(...args) => safe(() => addContext(...args))"
           :visible="terminalVisible"
           :directory="owningRoot(active?.path, roots) || root"
           :dark="dark"
@@ -3319,6 +3382,9 @@ onBeforeUnmount(() => {
         />
       </main>
       <AssistantPanel v-if="assistantEnabled && keepAssistant" ref="assistantPanel" :roots="roots"
+        @forget="session => safe(() => closeTabs(editorGroups.flatMap(group =>
+          layout.visible(group).filter(tab => tab.gitDiff?.review?.session === session).map(tab => [group, tab]))))"
+        @review="request => safe(() => openAgentReview(request))"
         :initial-project="owningRoot(active?.path, roots) || root" :visible="assistantOpen"
         :reference="assistantReference" :open-document="editTabFor" @referenced="assistantReference = null"
         :document="active?.sourceDocument || active" :editor-state="tab => pane?.stateFor(tab)"
