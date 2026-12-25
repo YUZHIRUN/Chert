@@ -700,7 +700,9 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - Windows x64 的「选择助手」支持分别安装、检查更新、修复和移除 Cursor、Antigravity、Codex、DeepSeek Harness、Kimi Code。前三款可直接聊天。后两款先提供终端启动命令，聊天适配仍归 R13.3B–D。向导离线加载 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/website/public/favicon.svg) 和 [Kimi Code](https://github.com/MoonshotAI/kimi-code/blob/3e05f21f9a2b6efbd6caf8fdd00e29c9a3e2a066/scripts/icon-tools/brand/Original%20Logo.svg) 官方 SVG。
 - 用户操作时才查询厂商发布信息，不轮询、不随 IDE 分发 CLI、不改系统 PATH。Cursor 仅读取官方脚本中的版本号，不执行脚本。Antigravity 读取 Google 发布清单，Codex、DeepSeek 读取 npm 包元数据，Kimi 通过 npm 版本定位官方 GitHub 发布包。DeepSeek 单独下载 Node.js 和依赖，禁用 npm 安装脚本。无需维护 Chert 下载服务器或版本清单，厂商的发布格式变化时仍需维护对应解析逻辑。
 - 各助手使用独立目录。流式下载并校验发布摘要，解包后在隔离环境核对版本，再原子替换安装记录。更新失败或取消保留原版。移除只针对托管安装，不修改外部 CLI 和登录信息。
-- 第一次连接前确认工程和 CLI 路径。取消时保留草稿，不启动 CLI。信任仅在当前窗口的对应工程有效，关闭工程、切换信任对象或停用后失效。Agent、Plan、Ask 与权限策略分开。没有账户用量接口时不显示额度或启动定时查询。
+- 第一次连接前确认工程和 CLI 路径。取消时保留草稿，不启动 CLI。信任仅在当前窗口的对应工程有效，关闭工程、切换信任对象或停用后失效。Agent、Plan、Ask 与权限策略分开。
+- 聊天框左下角显示 Cursor 套餐剩余比例，右侧保留 Agent、Plan、Ask。复用已登录的 CLI，在临时空目录通过 Chert 现有伪终端查询官方 `/usage`。仅在确认选中内置命令后执行。不读取凭据，不在工程目录运行查询，不打开额外的登录窗口。
+- 用量卡片显示 CLI 返回的 Included、Auto、API、按量付费额度和重置日期。查询失败清除旧比例，可直接在系统浏览器查看 [Cursor 用量页](https://cursor.com/dashboard?tab=usage)。首次连接及回答结束后自动更新，连续请求合并，支持手动刷新。查询结束即退出，空闲不轮询。CLI 交互界面变化时可能需要适配。
 - 复用 [ACP 会话配置](https://agentclientprotocol.com/protocol/session-config-options)。Chert 对 Cursor 声明 `clientCapabilities._meta.parameterizedModelPicker`，按当前模型返回的选项显示推理强度和 Fast，收到配置确认后更新。Codex 从本机模型列表读取支持的速度档，按回合传递 `serviceTier`。不把 Fast 绑定到高推理强度。缓存的档位失效时保留草稿，请用户重选。
 - Fast 靠模型菜单底栏右侧，与推理强度或工作模式同排。开启时输入框内显示闪电。速度开关可能增加额度消耗，Chert 不主动开启，模型默认值由服务提供。
 
@@ -710,4 +712,5 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 五款官方 CLI 实装并核对 `--version`。本机安装目录抽样为 Cursor 2026.12.23-045d656 约 208 MiB、Antigravity 1.6.4 约 320 MiB、Codex 0.180.0 约 491 MiB、DeepSeek Harness 0.3.0-rc.4 含 Node.js 和依赖约 740 MiB、Kimi Code 2.11.0 约 154 MiB。数值为磁盘文件大小，按用户选择分别下载。用 `node checks/agent-packages.mjs` 模拟新版本、断网、损坏和取消，验证保留旧版、修复、卸载与助手隔离。
 - `node checks/assistant-desktop.mjs --live-models` 使用已登录的 CLI，不发送聊天消息。Cursor 实测返回 60 个模型选项。验证 Auto、Composer 2.5、GPT-6.3 Astra 之间的切换，按服务返回值确认 Fast，检查模式、推理强度和速度相互独立。Codex 实测模型列表、开关显示和无消息临时线程的 `priority`、`default` 回执。另用协议回放验证 `turn/start` 参数和失效选项拦截。没有测量生成提速或实际计费。
 - `--live-review cursor` 使用 Auto 完成双文件任务、审阅和保护测试。关闭进程后从本机历史恢复，追问上一轮的目标宏和值，未附加旧消息或文件，回复 `SENSOR_GAIN 4`。再发送一轮并停止，验收第二次回收。
+- `node checks/assistant-desktop.mjs --live-cursor-usage` 使用已登录的 Cursor CLI 2026.12.23-045d656，在临时工程核对真实用量、手动刷新、深浅主题、窄面板和进程回收。未发起对话，无需网页登录。单独执行一次查询约 6.6 秒，关闭测试面板后约 2.2 秒进程计数归零。常规回归使用 `--cursor-usage` 模拟连续刷新、失败恢复和草稿保留。
 - 未新增运行依赖。向导、取消信任和浏览历史时 Cursor 进程均为 0。Windows 上两次读取参数化模型列表时，Cursor CLI 的两个 Node 进程私有工作集合计分别为 296.18 和 249.88 MiB。双文件测试关闭面板到 PID 退出约 1.84 秒，恢复并停止后约 1.85 秒。仅为本机取样，不代表峰值或 Chert 自身的内存增量，完整性能对照留在 R13.4。

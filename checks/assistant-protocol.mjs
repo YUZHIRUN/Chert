@@ -11,6 +11,7 @@ import { mock } from 'node:test'
 import { readDocument } from '../dist-shell/assistantDocuments.cjs'
 import { AgentLink, launchOptions } from '../dist-shell/agentProtocol.cjs'
 import { cursorCommand, cursorExecutable } from '../dist-shell/cursorCli.cjs'
+import { CursorUsageReader } from '../dist-shell/cursorUsage.cjs'
 import { TurnActivity } from '../dist-shell/assistantActivity.cjs'
 import { Assistant } from '../dist-shell/assistant.cjs'
 
@@ -134,6 +135,49 @@ function fake(agent, access = 'ask') {
   return { link, child, calls, events, send, answer, next, connect, update }
 }
 
+{
+  const sent = []
+  const reader = new CursorUsageReader(text => sent.push(text))
+  reader.feed('\x1b[6')
+  reader.feed('n')
+  assert.deepEqual(sent,['\x1b[1;1R'])
+  reader.feed('Cursor Agent\r\nAsk (shift+tab to cycle)')
+  reader.feed('→ /usage\r\n /context   Show context usage breakdown')
+  reader.feed('→ /usage-test   Show plan and on-demand usage')
+  assert.deepEqual(sent,['\x1b[1;1R','/usage'])
+  const menu = '→ \x1b[1m/usage\x1b[22m\x1b[20X\x1b[20CShow plan and on-demand usage'
+  for (const char of menu) reader.feed(char)
+  assert.deepEqual(sent,['\x1b[1;1R','/usage','\r'])
+  const panel = [
+    'Loading usage data...', '\x1b[1mUsage\x1b[m • Free\x1b[71X\x1b[71CResets 1月2日',
+    'Monthly plan and on-demand usage', 'Category   Current   Usage',
+    'Included   9% used   ░░░', 'Auto\x1b[10X\x1b[10C18% used', 'API   0% used',
+    'On-Demand  Disabled', 'Esc to close',
+  ].join('\r\n')
+  let result
+  for (const char of panel) result = reader.feed(char)
+  assert.equal(result.plan,'Free')
+  assert.equal(result.resetLabel,'1月2日')
+  assert.deepEqual(result.limits.map(item=>[item.name,item.left]),[['套餐',91],['Auto',82],['API',100]])
+  const read = text => {
+    const query = new CursorUsageReader(()=>{})
+    query.feed('Grok Build Ask (shift+tab to cycle)')
+    query.feed(menu)
+    return query.feed(text)
+  }
+  const demand = read(panel.replace('1月2日','Jan 2').replace('Disabled','$20 / $80').replace('9% used','<1% used'))
+  assert.equal(demand.resetLabel,'Jan 2')
+  assert.equal(demand.limits[0].qualifier,'>')
+  assert.equal(demand.limits.at(-1).left,75)
+  assert.equal(read(panel.replace('9% used','100% used')).limits[0].left,0)
+  assert.throws(()=>read(panel.replace('9% used','150% used')),/未提供/)
+  assert.throws(()=>read('Failed to load usage data: private information'),/^Error: Cursor 用量查询失败，请稍后重试。$/)
+  assert.throws(()=>read('Not logged in. Run /login first.'),/先登录 Cursor/)
+  assert.throws(()=>read('Usage • Free Current period Category Current Usage On-Demand Disabled Esc to close'),/未提供/)
+  assert.throws(()=>read('X'.repeat(262145)),/未提供/)
+  console.log('Cursor 内置命令确认、终端分片、套餐、Auto、API、按量付费、重置日期与异常通过。')
+}
+
 if (process.platform === 'win32') {
   const folder = await mkdtemp(join(tmpdir(), 'chert-cursor-runtime-'))
   const project = join(folder, 'project')
@@ -203,7 +247,7 @@ if (process.platform === 'win32') {
   assert.deepEqual(controls.snapshot().modes,['agent','plan','ask'])
   assert.equal((await controls.catalog()).models.length,2)
   assert.equal(calls.length,3)
-  await assert.rejects(controls.usage(),/未提供/)
+  await assert.rejects(controls.usage(),/找不到 Cursor CLI/)
   await assert.rejects(controls.selectMode('session','auto'))
   assert.equal(calls.length,3)
   const planned = controls.selectMode('session','plan')

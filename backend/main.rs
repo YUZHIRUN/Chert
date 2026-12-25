@@ -532,7 +532,7 @@ fn main() -> io::Result<()> {
                 .and_then(|value| value.parse().ok())
                 .ok_or_else(|| io::Error::other("终端尺寸无效。"))
         };
-        let code = terminal::run(dimension()?, dimension()?)?;
+        let code = terminal::run(dimension()?, dimension()?, args)?;
         std::process::exit(i32::try_from(code).unwrap_or(1));
     }
     let mut services = LanguageWorkers::default();

@@ -1,7 +1,7 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { basename, join } from 'node:path'
 import type { BrowserWindow } from 'electron'
-import { coreExecutable } from './backend.cjs'
+import { spawnTerminal } from './coreProcess.cjs'
 
 const maxSessions = 12
 type Session = {
@@ -30,17 +30,10 @@ export class WindowTerminals {
     if (!Number.isSafeInteger(id) || id < 1 || this.sessions.has(id)) throw Error('终端会话无效。')
     if (this.sessions.size >= maxSessions) throw Error('此窗口最多可同时打开 12 个终端。')
     this.validateSize(columns, rows)
-    const child = spawn(coreExecutable, ['--terminal', String(columns), String(rows)], {
-      cwd: directory,
-      env: process.platform === 'win32'
-        ? {
-            ...process.env,
-            CHERT_POWERSHELL_GIT_MODULE: join(__dirname, '../dist/terminal/posh-git/posh-git.psd1'),
-          }
-        : process.env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    const env = process.platform === 'win32'
+      ? { ...process.env, CHERT_POWERSHELL_GIT_MODULE: join(__dirname, '../dist/terminal/posh-git/posh-git.psd1') }
+      : process.env
+    const child = spawnTerminal(directory, columns, rows, env)
     let errorMessage = ''
     let resolveStopped!: () => void
     const stopped = new Promise<void>((resolve) => { resolveStopped = resolve })

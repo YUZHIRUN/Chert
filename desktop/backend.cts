@@ -1,20 +1,14 @@
 import { verifyLocal } from './localAssets.cjs'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { join } from 'node:path'
+import { coreExecutable } from './coreProcess.cjs'
 import { languageState, localDirectory } from './languagePacks.cjs'
 import { dataChannels, localChannel, runMarkup } from './webTools.cjs'
 import { markupBinding, supportServer } from './languageSupport.cjs'
 import { clangdPath, selectedRustTool } from './languageTools.cjs'
 import { isDataDocument, isLocalLanguage, usesWorker, analysisLimit, limitMessage, languageOf, languageGroup, serviceFor, serviceForGroup, serverFor, policyGeneration, type Provider } from './languages.js'
 
-export const coreExecutable = join(
-  __dirname,
-  '..',
-  'target',
-  'debug',
-  process.platform === 'win32' ? 'chert-core.exe' : 'chert-core',
-)
+export { coreExecutable }
 type SearchBatch = { matches: unknown[] } | { paths: string[]; truncated: boolean }
 
 type LanguageEvent = { event: 'diagnostics' | 'languageRefresh' | 'inactiveRegions' }

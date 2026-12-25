@@ -114,13 +114,22 @@ fn send_final(events: &SyncSender<Event>, event: Event) {
     }
 }
 
-pub fn run(columns: u16, rows: u16) -> io::Result<u32> {
+pub fn run(columns: u16, rows: u16, mut args: impl Iterator<Item = String>) -> io::Result<u32> {
     let pair = native_pty_system()
         .openpty(dimensions(columns, rows)?)
         .map_err(io::Error::other)?;
     let reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
     let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
-    let mut command = shell();
+    let mut command = if let Some(executable) = args.next() {
+        if !std::path::Path::new(&executable).is_absolute() {
+            return Err(io::Error::other("终端程序路径必须为绝对路径。"));
+        }
+        let mut command = CommandBuilder::new(executable);
+        command.args(args);
+        command
+    } else {
+        shell()
+    };
     command.cwd(std::env::current_dir()?);
     let mut child = pair
         .slave

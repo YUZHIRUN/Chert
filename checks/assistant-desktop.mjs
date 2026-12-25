@@ -971,7 +971,8 @@ async function cursorCatalog(app, page, testSpeed = false) {
   await active.or(error).waitFor()
   if (await error.count()) throw Error(await error.innerText())
   assert.equal(await picker.locator('.agents button').count(),3)
-  assert.equal(await button(page,'查看使用量').count(),0)
+  assert.equal(await button(page,'查看使用量').count(),1)
+  assert.equal(await button(page,'选择工作模式').count(),1)
   const original = await active.getAttribute('title')
   const chooseModel = async (pattern, name) => {
     const option = picker.locator('.catalog .option').filter({hasText:pattern}).first()
@@ -1350,6 +1351,131 @@ async function exerciseReview() {
   }
 }
 
+async function liveCursorUsage() {
+  const {app,page} = await launch('live-cursor-usage')
+  const panel = page.locator('#assistant-panel')
+  const usage = button(panel,'查看使用量')
+  const dialog = panel.getByRole('dialog',{name:'账户用量'})
+  try {
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(1200,910))
+    await page.evaluate(()=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','cursor')
+    })
+    await open(page,'cursor')
+    await usage.click()
+    await button(page.getByRole('alertdialog'),'信任并继续').click()
+    await panel.locator('.model[data-connected=true]:enabled').waitFor({timeout:50000})
+    if (!await dialog.count()) await usage.click()
+    for (const index of [0,1]) {
+      if (index) {
+        await usage.click()
+        const dark = await page.locator('html').getAttribute('data-theme') === 'dark'
+        await button(page,'切换主题').click()
+        await page.locator('.theme-menu').getByText(dark ? '浅色':'深色',{exact:true}).click()
+        await page.getByRole('separator',{name:'调整助手宽度'}).press('Home')
+        await usage.click()
+        await button(dialog,'刷新用量').click()
+      }
+      await dialog.locator('button[aria-label="刷新用量"]:enabled').waitFor({timeout:40000})
+      assert.equal(await dialog.locator('[role=status]').count(),0)
+      const plan = dialog.locator('.quota').filter({hasText:'套餐'})
+      await plan.waitFor()
+      assert.ok((await usage.innerText()).includes(await plan.locator('b').innerText()))
+      assert.equal(await button(panel,'选择工作模式').count(),1)
+      assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length),1)
+      await page.mouse.move(50,50)
+      await captureComposer(page,'cursor-usage-real-' + await page.locator('html').getAttribute('data-theme'))
+    }
+    await usage.click()
+    await closeCursor(app,page,await cursorProcesses(app))
+    console.log('Cursor CLI 真实套餐用量、刷新、双主题和进程退出通过，未发送对话。')
+  } finally {await app.close()}
+}
+
+async function exerciseCursorUsage() {
+  const {app,page} = await launch('cursor-usage')
+  const panel = page.locator('#assistant-panel')
+  const usage = button(panel,'查看使用量')
+  const dialog = panel.getByRole('dialog',{name:'账户用量'})
+  const refresh = button(dialog,'刷新用量')
+  const input = page.getByLabel('给助手发送消息')
+  try {
+    await app.evaluate(({ipcMain}) => {
+      globalThis.reads = 0
+      ipcMain.removeHandler('chert:assistant')
+      ipcMain.handle('chert:assistant', ({sender},query) => {
+        const emit = data => sender.send('chert:assistantEvent',{root:query.root,agent:query.agent,...data})
+        if (query.action === 'history') return {turns:[],before:0}
+        if (query.action === 'preferences') return {access:'auto'}
+        if (query.action === 'disconnect') return
+        if (query.action === 'connect') {
+          globalThis.invalidate = () => emit({type:'quotaChanged'})
+          emit({type:'ready',version:'ACP'})
+          return {connected:true,catalog:{
+            models:[{id:'auto',label:'Auto',efforts:[]}],model:'auto',modes:['agent','plan','ask'],mode:'agent',
+          }}
+        }
+        if (query.action !== 'usage') throw Error(query.action)
+        const at = Date.now() - 65000
+        if (globalThis.error) throw Error('Cursor 用量查询失败，请稍后重试。')
+        return {at,plan:'Free',resetLabel:'1月2日',limits:[
+          {name:'套餐',left:91-globalThis.reads++},
+          {name:'Auto',left:82},
+          {name:'API',left:100},
+        ]}
+      })
+    })
+    await page.evaluate(() => {
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','cursor')
+      localStorage.setItem('chert.assistantWidth','396')
+    })
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText('浅色',{exact:true}).click()
+    await button(page,'Chert Agent').click()
+    await input.fill('检查一下采样数据的单位。')
+    await usage.click()
+    await usage.getByText('套餐剩余 91%').waitFor()
+    assert.equal(await dialog.locator('.meter').count(),3)
+    assert.match(await dialog.innerText(),/1月2日重置/)
+    await page.mouse.move(50,50)
+    await captureComposer(page,'cursor-usage-light')
+    await refresh.click()
+    await usage.getByText('套餐剩余 90%').waitFor()
+    await app.evaluate(()=> { for (let i=0; i<5; i++) globalThis.invalidate() })
+    await usage.getByText('套餐剩余 89%').waitFor()
+    assert.equal(await app.evaluate(()=>globalThis.reads),3)
+    await usage.click()
+    await button(panel,'选择工作模式').click()
+    const models = panel.getByRole('dialog',{name:'模型与强度'})
+    for (const name of ['Agent','Plan','Ask']) await models.getByText(name,{exact:true}).waitFor()
+    await page.keyboard.press('Escape')
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText('深色',{exact:true}).click()
+    await page.getByRole('separator',{name:'调整助手宽度'}).press('Home')
+    await usage.click()
+    await dialog.waitFor()
+    await page.mouse.move(50,50)
+    await captureComposer(page,'cursor-usage-dark')
+    assert.ok(await panel.locator('.foot').evaluate(node=>node.scrollWidth <= node.clientWidth+1))
+    await app.evaluate(()=> {globalThis.error=true})
+    await refresh.click()
+    await dialog.getByText(/查询失败/).waitFor()
+    assert.doesNotMatch(await usage.innerText(),/%/)
+    await button(dialog,'在 Cursor 查看').waitFor()
+    await app.evaluate(()=> {globalThis.error=false})
+    await refresh.click()
+    await dialog.locator('.quota').first().waitFor()
+    assert.equal(await input.textContent(),'检查一下采样数据的单位。')
+    assert.equal(await button(panel,'选择工作模式').innerText(),'Agent')
+    console.log('Cursor 用量卡片（模拟数据）、手动和合并刷新、模式、错误恢复与草稿保留通过。')
+  } catch (error) {
+    await page.screenshot({path:join(output,'cursor-usage-error.png')})
+    throw error
+  } finally {await app.close()}
+}
+
 async function exerciseConversation() {
   await mkdir(join(root,'tests'),{recursive:true})
   await mkdir(join(root,'include'),{recursive:true})
@@ -1726,7 +1852,9 @@ async function exerciseHistory() {
 }
 
 try {
-  if (process.argv.includes('--clean-cursor')) await cleanCursor()
+  if (process.argv.includes('--live-cursor-usage')) await liveCursorUsage()
+  else if (process.argv.includes('--cursor-usage')) await exerciseCursorUsage()
+  else if (process.argv.includes('--clean-cursor')) await cleanCursor()
   else if (process.argv.includes('--live-models')) await liveModels()
   else if (process.argv.includes('--live-review')) await liveReview(process.argv[process.argv.indexOf('--live-review') + 1])
   else if (process.argv.includes('--context')) await exerciseContext()
@@ -1734,8 +1862,11 @@ try {
   else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!['--context','--review','--switch','--history','--live-review','--live-models','--clean-cursor'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
-    if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exerciseReview()
+  if (!['--context','--review','--switch','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+    if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) {
+      await exerciseCursorUsage()
+      await exerciseReview()
+    }
     if (!process.argv.includes('--stream')) await exerciseHistory()
     if (!process.argv.includes('--stream')) await replayEdits()
     await exerciseConversation()

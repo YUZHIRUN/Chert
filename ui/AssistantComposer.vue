@@ -50,7 +50,6 @@ const cached = ref({})
 const modeLabels = { agent:'Agent', plan:'Plan', ask:'Ask' }
 const modes = computed(() => props.agent === 'cursor' && Array.isArray(profile.value?.modes)
   ? profile.value.modes.filter(value => Object.hasOwn(modeLabels, value)) : [])
-const hasQuota = computed(() => props.agent !== 'cursor')
 const query = computed(() => filter.value.trim().toLowerCase())
 const matchesAgent = id => names[id].toLowerCase().includes(query.value)
 const otherAgents = computed(() => Object.keys(names).filter(id => id !== props.agent && query.value && matchesAgent(id)))
@@ -74,30 +73,40 @@ const querying = ref(false)
 const quotaIssue = ref('')
 let usageTimer, usageEpoch = 0
 async function refreshUsage() {
-  if (!hasQuota.value || !props.visible || !props.connected || querying.value || loading.value === 'resetCredit') return
+  if (!props.visible || !props.connected || querying.value || loading.value === 'resetCredit') return
   const epoch = usageEpoch
   querying.value = true
+  clearTimeout(usageTimer)
   quotaIssue.value = ''
   try {
     const result = await api('usage')
     if (epoch === usageEpoch) cached.value[props.agent] = result
   } catch (error) {
-    if (epoch === usageEpoch) quotaIssue.value = errorText(error)
+    if (epoch === usageEpoch) {
+      if (props.agent === 'cursor') delete cached.value.cursor
+      quotaIssue.value = errorText(error)
+    }
   } finally {
     if (epoch === usageEpoch) querying.value = false
   }
 }
 function scheduleUsage() {
-  if (!hasQuota.value || !props.visible || !props.connected) return
+  if (!props.visible || !props.connected) return
   clearTimeout(usageTimer)
-  usageTimer = setTimeout(refreshUsage, 350)
+  const cooldown = props.agent === 'cursor' ? (quota.value?.at || 0) + 60000 - Date.now() : 0
+  usageTimer = setTimeout(refreshUsage, Math.max(350, cooldown))
+}
+async function openCursorUsage() {
+  try { await window.chert.markdownLink('', 'https://cursor.com/dashboard?tab=usage') }
+  catch (error) { quotaIssue.value = errorText(error) }
 }
 watch([() => props.connected, () => props.agent, () => props.project, () => props.visible], ([version,,,visible], _, dispose) => {
   querying.value = false
   quotaIssue.value = ''
-  if (!visible || !version || !hasQuota.value) return
+  delete cached.value.cursor
+  if (!visible || !version) return
   refreshUsage()
-  const timer = setInterval(refreshUsage,60000)
+  const timer = props.agent === 'cursor' ? undefined : setInterval(refreshUsage,60000)
   dispose(() => {
     usageEpoch++
     clearInterval(timer)
@@ -106,6 +115,7 @@ watch([() => props.connected, () => props.agent, () => props.project, () => prop
 }, {immediate:true, flush:'post'})
 const primaryLimit = computed(() => {
   const limits = quota.value?.limits || []
+  if (props.agent === 'cursor') return limits.find(item => item.name === '套餐')
   if (limits.length < 2) return limits[0]
   const family = label.value.match(/gemini|claude|gpt/i)?.[0].toLowerCase()
   const relevant = props.agent === 'antigravity' && family
@@ -491,11 +501,13 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
           <button :disabled="querying || connecting || loading==='resetCredit' || (!connected && busy)" aria-label="刷新用量" title="刷新用量" @click="refresh('usage')"><RefreshCw :class="{spin:querying || connecting}"/></button>
         </header>
         <div class="list quotas">
-          <div v-if="quota?.limits.length" class="quota-subtitle">使用量<span>剩余</span></div>
+          <div v-if="quota?.limits.length" class="quota-subtitle">
+            <span>{{ quota.resetLabel ? quota.resetLabel + '重置' : '使用量' }}</span><span>剩余</span>
+          </div>
           <div v-for="(item,i) in quota?.limits" :key="i" class="quota">
             <div><span :title="item.name">{{ item.name }}</span>
               <small v-if="item.reset" :title="new Date(item.reset).toLocaleString()">{{ remaining(item.reset) }}</small>
-              <b>{{ item.left }}%</b>
+              <b>{{ item.qualifier }}{{ item.left }}%</b>
             </div>
             <div class="meter" :class="{low:item.left<=15}"><i :style="{width:item.left+'%'}"></i></div>
           </div>
@@ -504,7 +516,10 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
           <div v-if="quota?.count" class="credits"><Ticket/>重置卡 × {{ quota.count }}
             <button v-if="quota.canUse && connected" :disabled="locked || querying || !!loading" @click="update('resetCredit')">使用 1 张</button>
           </div>
-          <small class="updated" v-if="quota">{{ querying ? '正在更新…' : (connected ? '更新于 ' : '上次更新 ') + stamp(quota.at) }}</small>
+          <div v-if="quota || (agent === 'cursor' && quotaIssue)" class="updated">
+            <small v-if="quota">{{ querying ? '正在更新…' : (connected ? '更新于 ' : '上次更新 ') + stamp(quota.at) }}</small>
+            <button v-if="agent === 'cursor'" @click="openCursorUsage">在 Cursor 查看</button>
+          </div>
           <div v-for="(result,key) in cached" :key="key">
             <div v-if="key !== agent" class="previous"><img :src="logos[key]" alt="">{{ names[key] }} · {{ stamp(result.at) }} 快照
               <b v-if="result.limits.length">{{ result.limits[0].left }}%</b></div>
@@ -583,13 +598,13 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
       </div>
     </div>
     <div class="foot">
-      <button v-if="hasQuota" class="usage" aria-label="查看使用量" :disabled="loading==='resetCredit' || (!ready && !busy)" :aria-expanded="menu==='usage'" @click="toggle('usage')"><template v-if="primaryLimit">
-          <img :src="logos[agent]" alt=""/><span :title="primaryLimit.name">{{ primaryLimit.name.split(' · ').at(-1) }}剩余 {{ primaryLimit.left }}%</span>
+      <button class="usage" aria-label="查看使用量" :disabled="loading==='resetCredit' || (!ready && !busy)" :aria-expanded="menu==='usage'" @click="toggle('usage')"><template v-if="primaryLimit">
+          <img :src="logos[agent]" alt=""/><span :title="primaryLimit.name">{{ primaryLimit.name.split(' · ').at(-1) }}剩余 {{ primaryLimit.qualifier }}{{ primaryLimit.left }}%</span>
         </template>
         <template v-else><Gauge/>使用量</template>
       </button>
-      <button v-else-if="modes.length" class="mode-label" :disabled="locked || !ready || !!loading"
-        aria-label="选择工作模式" @click="toggle('models')">Cursor · {{ modeLabels[profile.mode] || '工作模式' }} <ChevronDown/></button>
+      <button v-if="modes.length" class="mode-label" :disabled="locked || !ready || !!loading"
+        aria-label="选择工作模式" @click="toggle('models')">{{ modeLabels[profile.mode] || '工作模式' }} <ChevronDown/></button>
       <span v-if="access === 'full'" class="full"><ShieldAlert/>完全访问</span>
     </div>
   </div>
@@ -598,7 +613,8 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
 .dock { margin:8px 11px 0; position:relative; flex:none; min-width:0; font-size:12px; }
 .composer,.popup { background:var(--canvas); border:1px solid var(--line); border-radius:13px; padding:10px; }
 .composer { border-radius:15px; box-shadow:0 2px 6px #00000008,0 1px 2px #00000006; }
-.foot .usage { gap:5px; font-size:11.5px; font-variant-numeric:tabular-nums; }
+.foot .usage { gap:5px; font-size:11.5px; font-variant-numeric:tabular-nums; min-width:0; }
+.foot .mode-label { margin-left:auto; flex:none; font-size:11.5px; }
 .foot .usage img { width:14px; height:14px; }
 .foot .usage span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .foot .usage[aria-expanded=true] { color:var(--accent-text); background:var(--hover); }
@@ -721,7 +737,8 @@ header span { color:var(--muted);margin-left:auto; }
 .usage header small { color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .quotas { padding:0 7px 3px; }
 .quota-subtitle { display:flex; justify-content:space-between; color:var(--muted); font-size:11px; padding:6px 0 0; }
-.quotas .updated { display:block; margin:4px 0 1px; }
+.quotas .updated { display:flex; justify-content:space-between; align-items:center; margin:4px 0 1px; }
+.quotas .updated button { margin-left:auto; padding:3px 5px; font-size:11px; }
 .quota .meter i { background:light-dark(#03825b,#51c999); }
 .quota .meter.low i { background:var(--diagnostic-error); }
 .quota > div:first-child { line-height:17px; }

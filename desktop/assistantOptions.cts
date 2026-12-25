@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type { Agent } from './agentProtocol.cjs'
+import { readCursorUsage } from './cursorUsage.cjs'
 
 type Packet = Record<string, any>
 type Call = (method: string, params: object, timeout: number) => Promise<Packet>
@@ -75,6 +76,7 @@ export class SessionControls {
   private plan = ''
   private credit?: ReturnType<typeof creditState>
   private reading?: ReturnType<typeof execFile>
+  private cursorUsage?: AbortController
   private closed = false
   private resetting = false
   private resetUncertain = false
@@ -84,6 +86,7 @@ export class SessionControls {
   close() {
     this.closed = true
     this.reading?.kill()
+    this.cursorUsage?.abort()
   }
 
   initialize(session: Packet, plan = '') {
@@ -250,7 +253,11 @@ export class SessionControls {
   }
 
   async usage() {
-    if (this.agent === 'cursor') throw Error('Cursor CLI 未提供账户额度。')
+    if (this.closed) throw Error('助手连接已关闭。')
+    if (this.agent === 'cursor') {
+      this.cursorUsage ??= new AbortController()
+      return readCursorUsage(this.file, this.cursorUsage.signal)
+    }
     if (this.agent === 'antigravity') {
       const limits = await new Promise<Limit[]>((resolve, reject) => {
         this.reading = execFile(this.file, ['usage', '--json'], {
