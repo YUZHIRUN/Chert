@@ -130,7 +130,7 @@ const timeline = computed(() => {
             <LoaderCircle v-if="running(block.steps) || running(block.plan)" class="spin"/>
             <component v-else :is="actionIcon(block.steps)"/>
             <span class="summary">{{ block.steps.length ? describe(block.steps) : running(block.plan)?.label || '任务计划' }}</span>
-            <span v-if="block.failed" class="outcome failure">{{ block.failed }} 次失败</span>
+            <span v-if="block.failed" class="outcome">{{ block.failed }} 次失败</span>
             <span v-if="block.blocked" class="outcome">{{ block.blocked }} 次未启动</span>
             <span v-if="block.retried" class="outcome">重试成功</span>
             <span v-if="running(block.steps)" class="detail">{{ label(running(block.steps)) }}</span>
@@ -139,7 +139,7 @@ const timeline = computed(() => {
           <div v-if="expanded.has(block.key)" class="trace-body">
             <div v-for="(step,i) in [...block.plan,...block.steps]" :key="i" class="step">
               <RotateCw v-if="step.recovered" aria-label="重试成功"/>
-              <CircleAlert v-else-if="step.status === 'failed'" :class="{failure:!step.launchFailed}" :aria-label="step.launchFailed ? '未启动' : '失败'"/>
+              <CircleAlert v-else-if="step.status === 'failed'" :aria-label="step.launchFailed ? '未启动' : '失败'"/>
               <Check v-else-if="step.status === 'completed'" aria-label="已完成"/>
               <LoaderCircle v-else-if="active(step)" class="spin"/><span v-else>·</span>
               <div class="step-body">
@@ -150,7 +150,7 @@ const timeline = computed(() => {
                 <span v-else>{{ label(step) }}</span>
                 <pre v-if="rawSteps.has(block.key + ':' + i)">{{ step.detail }}</pre>
               </div>
-              <small v-if="step.status === 'failed'" :class="{failure:!step.recovered && !step.launchFailed}">{{ step.launchFailed ? '未启动' : '失败' }}{{ step.recovered ? '，重试成功' : '' }}</small>
+              <small v-if="step.status === 'failed'">{{ step.launchFailed ? '未启动' : '失败' }}{{ step.recovered ? '，重试成功' : '' }}</small>
             </div>
           </div>
         </details>
@@ -208,7 +208,7 @@ article:first-of-type .separator { display:none; }
 .author button { margin-left:auto; }
 .author small,.trace .detail,.file-row button span,.file-row button small,.summary,.command span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 svg { width:14px; height:14px; flex:none; }
-small,button,.trace,.waiting,.patch { font-size:12px; color:var(--muted); font-weight:400; }
+small,button,.waiting,.patch { font-size:12px; color:var(--muted); font-weight:400; }
 button { padding:4px; border-radius:5px; }
 button:hover { background:var(--hover); color:var(--accent-text); }
 summary { cursor:pointer; list-style:none; padding:4px 0; }
@@ -218,26 +218,25 @@ summary:hover { color:var(--accent-text); }
 .timeline { display:grid; gap:6px; grid-template-columns:minmax(0,1fr); }
 .outline { margin-bottom:6px; font-size:12px; color:var(--muted); }
 .outline div { padding:4px 9px; border-left:2px solid var(--fine); white-space:pre-wrap; }
-.trace { min-width:0; }
+.trace { min-width:0; font-size:12px; color:color-mix(in srgb,var(--muted) 90%,var(--surface)); }
 .trace summary { padding:3px 5px 3px 0; gap:6px; min-height:26px; border-radius:6px; }
-.trace summary:hover,.files > summary:hover { background:var(--hover); color:var(--text); }
+.trace summary:hover { background:var(--hover); color:var(--muted); }
+.files > summary:hover { background:var(--hover); color:var(--text); }
 .trace summary > svg:first-child { width:16px; }
 .trace .disclose { opacity:.52; margin-left:auto; }
 .trace summary:hover .disclose,.trace[open] > summary .disclose,summary:focus-visible .disclose { opacity:1; }
 .trace .detail { flex:1; opacity:.8; }
-.trace .outcome { white-space:nowrap; font-size:11px; }
+.trace .outcome { white-space:nowrap; }
 @container (max-width:350px) {
   .trace summary { gap:4px; }
   .trace .detail { display:none; }
-  .trace .outcome { white-space:normal; }
+  .trace .outcome { white-space:normal; font-size:11px; }
 }
-.outcome::before { content:'·'; margin-right:6px; color:var(--muted); }
-.failure { color:var(--diagnostic-error); }
+.outcome::before { content:'·'; margin-right:6px; }
 .trace-body { margin:4px 0 4px 7px; border-left:1px solid var(--line); padding:0 4px 0 10px; max-height:222px; overflow:auto; }
 .step { min-height:24px; gap:6px; align-items:flex-start; }
 .step svg { margin-top:4px; }
-.step small { margin-top:2px; }
-.step small { flex:none; font-size:11px; }
+.step small { margin-top:2px; flex:none; font-size:11px; color:inherit; }
 .step-body { flex:1; min-width:0; white-space:pre-wrap; }
 .command { width:100%; font:11px/1.6 'JetBrains Mono',Consolas,monospace; padding:3px 4px; text-align:left; }
 .command svg { margin-top:0; }

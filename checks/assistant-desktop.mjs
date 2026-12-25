@@ -871,11 +871,23 @@ async function exerciseConversation() {
     await panel.locator('.quota b').filter({hasText:'91%'}).waitFor()
     await captureComposer(page,'stream-usage')
     await page.keyboard.press('Escape')
+    const checkTrace = async theme => {
+      const timeline = panel.locator('.timeline').first()
+      const summary = timeline.locator('.trace summary').first()
+      assert.ok(await summary.evaluate(node => {
+        const color = getComputedStyle(node.querySelector('.summary')).color
+        return color === getComputedStyle(node.querySelector('.outcome')).color &&
+          color !== getComputedStyle(node.closest('.timeline')).color
+      }))
+      await timeline.screenshot({path:join(output,'trace-'+theme+'.png')})
+    }
     await page.mouse.move(100,200)
+    await checkTrace('light')
     await panel.screenshot({path:join(output,'stream-light.png')})
     await button(page,'切换主题').click()
     await page.getByRole('menuitemradio',{name:/深色/}).click()
     await page.mouse.move(100,200)
+    await checkTrace('dark')
     await panel.screenshot({path:join(output,'stream-dark.png')})
     await app.evaluate((_,batch)=>globalThis.moreFiles(batch),batch)
     const list = panel.locator('article .files')
@@ -896,6 +908,8 @@ async function exerciseConversation() {
     await panel.locator('.trace summary').first().click()
     await panel.locator('.trace[open] .step').first().waitFor()
     assert.equal(await panel.locator('.trace .step').count(),18)
+    assert.ok(await panel.locator('.trace .step').filter({hasText:'失败'}).first().evaluate(node =>
+      [node.querySelector('svg'),node.querySelector('small')].every(part=>getComputedStyle(part).color===getComputedStyle(node).color)))
     await panel.locator('.step .command').first().click()
     assert.equal(await panel.locator('.step pre').first().textContent(),'rg -n scale tests')
     await panel.locator('.step .command').first().click()
