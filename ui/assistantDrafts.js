@@ -30,7 +30,7 @@ function restored(data) {
 
 export function restoreDrafts(cache, rows, roots) {
   if (!Array.isArray(rows)) return
-  const validAgent = agent => ['codex','antigravity','cursor'].includes(agent)
+  const validAgent = agent => ['codex','antigravity','cursor','deepseek','kimi','trae'].includes(agent)
   for (const row of rows.slice(-34)) {
     const item = restored(row)
     if (!item || !roots.includes(row.root) || !validAgent(row.agent) ||

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import type { Agent } from './agentProtocol.cjs'
 import { homedir } from 'node:os'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
@@ -91,8 +92,9 @@ export function cursorCommand(file: string, args: string[]) {
   return { program:file, args }
 }
 
-export async function loginAgent(file: string, cursor: boolean, signal: AbortSignal) {
-  const { program, args } = cursor ? cursorCommand(file, ['login']) : { program: file, args: ['login'] }
+export async function loginAgent(file: string, agent: Agent, signal: AbortSignal, enterprise = false) {
+  const { program, args } = agent === 'cursor' ? cursorCommand(file, ['login'])
+    : { program: file, args: agent === 'trae' ? ['login',enterprise ? '--enterprise' : '--personal'] : ['login'] }
   const env = { ...process.env }
   delete env.NO_OPEN_BROWSER
   await new Promise<void>((resolve,reject) => {

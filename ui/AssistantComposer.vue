@@ -40,21 +40,21 @@ const attachments = computed(() => [...snippets.value,...files.value])
 const upload = ref(null)
 const inspected = shallowRef(null)
 const canSend = computed(() => !props.preparing && props.ready && !props.connecting && !props.stopping && !loading.value && !!(draft.value.trim() || attachments.value.length))
-const policies = {
-  ask: { name:'请求批准', icon:Hand, description:'需要授权时由你确认' },
+const policies = computed(() => ({
+  ask: { name:props.agent === 'trae' ? '工作区编辑' : '请求批准', icon:Hand, description:props.agent === 'trae' ? '允许工程内编辑、命令和联网，工程外写入需确认' : '需要授权时由你确认' },
   auto: { name:'替我批准', icon:ShieldCheck, description:'由助手审批，必要时询问你' },
-  full: { name:'完全访问', icon:ShieldAlert, description:'关闭沙箱和审批' },
-}
-const policy = computed(() => policies[props.access] || policies.auto)
-const modeLabels = { agent:'Agent', plan:'Plan', ask:'Ask' }
-const modes = computed(() => props.agent === 'cursor' && Array.isArray(profile.value?.modes)
+  full: { name:'完全访问', icon:ShieldAlert, description:props.agent === 'kimi' ? '自动批准敏感操作，仍遵守明确的拒绝规则' : '关闭沙箱和审批' },
+}))
+const policy = computed(() => policies.value[props.access] || policies.value.auto)
+const modeLabels = { default:'Agent', agent:'Agent', plan:'Plan', ask:'Ask' }
+const modes = computed(() => Array.isArray(profile.value?.modes)
   ? profile.value.modes.filter(value => Object.hasOwn(modeLabels, value)) : [])
 const query = computed(() => filter.value.trim().toLowerCase())
 const matchesAgent = id => names[id].toLowerCase().includes(query.value)
 const browsingAgent = ref('')
 const viewed = computed(() => browsingAgent.value || props.agent)
 const otherAgents = computed(() => Object.keys(names).filter(id => id !== viewed.value && query.value && matchesAgent(id)))
-const levels = { none:'关闭', minimal:'极低', low:'低', medium:'中', high:'高', xhigh:'超高', max:'最大', ultra:'Ultra', persistent:'持续' }
+const levels = { on:'开启', off:'关闭', none:'关闭', minimal:'极低', low:'低', medium:'中', high:'高', xhigh:'超高', max:'最大', ultra:'Ultra', persistent:'持续' }
 const choices = computed(() => profile.value?.models || [])
 const hasModels = computed(() => !!choices.value.length)
 const available = computed(() => browsingAgent.value ? storedModels(browsingAgent.value)?.models || [] : choices.value)
@@ -70,12 +70,13 @@ const preview = ref('')
 const shownLevel = computed(() => preview.value || effort.value)
 const position = computed(() => Math.max(0, strengths.value.indexOf(shownLevel.value)))
 const label = computed(() => current.value?.label || profile.value?.model || names[props.agent])
+const hasQuota = computed(() => ['codex','antigravity','cursor'].includes(props.agent))
 const quota = ref(null)
 const querying = ref(false)
 const quotaIssue = ref('')
 let usageTimer, usageEpoch = 0
 async function refreshUsage() {
-  if (!props.visible || !props.connected || querying.value || loading.value === 'resetCredit') return
+  if (!hasQuota.value || !props.visible || !props.connected || querying.value || loading.value === 'resetCredit') return
   const epoch = usageEpoch
   querying.value = true
   clearTimeout(usageTimer)
@@ -93,7 +94,7 @@ async function refreshUsage() {
   }
 }
 function scheduleUsage() {
-  if (!props.visible || !props.connected) return
+  if (!hasQuota.value || !props.visible || !props.connected) return
   clearTimeout(usageTimer)
   const cooldown = props.agent === 'cursor' ? (quota.value?.at || 0) + 60000 - Date.now() : 0
   usageTimer = setTimeout(refreshUsage, Math.max(350, cooldown))
@@ -106,7 +107,7 @@ watch([() => props.connected, () => props.agent, () => props.project, () => prop
   querying.value = false
   quotaIssue.value = ''
   quota.value = null
-  if (!visible || !version) return
+  if (!visible || !version || !hasQuota.value) return
   refreshUsage()
   const timer = props.agent === 'cursor' ? undefined : setInterval(refreshUsage,60000)
   dispose(() => {
@@ -160,7 +161,7 @@ const modelKey = agent => 'chert.chat.models.' + JSON.stringify([props.project, 
 const cacheKey = computed(() => modelKey(props.agent))
 function remember(result) {
   if (!result?.models?.length) {
-    if (result?.models && props.agent === 'cursor') {
+    if (result?.models && ['cursor','deepseek','kimi','trae'].includes(props.agent)) {
       profile.value = result
       localStorage.removeItem(cacheKey.value)
     } else if (!hasModels.value && result?.model) profile.value = result
@@ -331,7 +332,7 @@ async function pick(model, level) {
     if (!target) return
     remember({ ...profile.value, model, effort: level || target.standard || '',
       fast:model === current.value?.id ? profile.value.fast : target.fast })
-    if (props.agent === 'cursor' && !level) await props.connect()
+    if (['cursor','deepseek','kimi','trae'].includes(props.agent) && !level) await props.connect()
   }
   if (!notices.value) filter.value = ''
 }
@@ -465,7 +466,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
         <div class="catalog">
           <div class="agents" role="group" aria-label="切换助手">
             <button v-for="(name, id) in names" :key="id" :aria-label="'选择 ' + name" :title="name" :aria-pressed="viewed === id"
-              :disabled="locked || !!loading || !ready" @click="chooseAgent(id)"><img :src="logos[id]" alt=""/></button>
+              :disabled="locked || !!loading || !ready" @click="chooseAgent(id)"><img :data-provider="id" :src="logos[id]" alt=""/></button>
           </div>
           <div class="list" role="group" :aria-label="names[viewed]">
             <button v-if="browsingAgent && !available.length" class="option connect" @click="chooseAgent(viewed,true)"><RefreshCw/>加载 {{ names[viewed] }} 模型</button>
@@ -476,7 +477,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
               <Check v-if="!browsingAgent && current?.id === model.id"/>
             </button>
             <button v-for="id in otherAgents" :key="id" class="option" :disabled="locked" @click="chooseAgent(id)">
-              <img :src="logos[id]" alt=""/>切换到 {{ names[id] }}
+              <img :data-provider="id" :src="logos[id]" alt=""/>切换到 {{ names[id] }}
             </button>
             <p v-if="connecting && !choices.length">正在读取模型…</p>
             <p v-else-if="!models.length && !otherAgents.length && (browsingAgent ? available.length : connected || !matchesAgent(agent))">{{ loading ? '正在读取模型…' : query ? '无匹配模型' : '当前服务未提供模型列表' }}</p>
@@ -506,7 +507,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
         <p>{{ context ? '根据上次响应统计' : '等待助手返回上下文用量' }}</p>
       </template>
       <template v-if="menu === 'usage'">
-        <header><img :src="logos[agent]" alt=""><strong>{{ names[agent] }}</strong><small>{{ plan }}</small>
+        <header><img :data-provider="agent" :src="logos[agent]" alt=""><strong>{{ names[agent] }}</strong><small>{{ plan }}</small>
           <button :disabled="querying || connecting || loading==='resetCredit' || (!connected && busy)" aria-label="刷新用量" title="刷新用量" @click="refresh('usage')"><RefreshCw :class="{spin:querying || connecting}"/></button>
         </header>
         <div class="list quotas">
@@ -595,7 +596,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
           :aria-expanded="menu === 'access'" @click="toggle('access')"><component :is="policy.icon"/></button>
         <button class="model" :title="names[agent] + (connected ? ' · ' + connected : '')" aria-label="选择模型和强度"
           :aria-expanded="menu === 'models'" :data-agent="agent" :data-connected="!!connected" :disabled="busy || !ready || !!loading" @click="toggle('models')">
-          <LoaderCircle v-if="busy && !connected" class="spin"/><img v-else :src="logos[agent]" class="agent-icon" alt=""/><span>{{ label }}</span><small>{{ levels[effort] || effort }}</small><Zap v-if="fast" class="fast-on" aria-label="Fast"/><ChevronDown/>
+          <LoaderCircle v-if="busy && !connected" class="spin"/><img v-else :data-provider="agent" :src="logos[agent]" class="agent-icon" alt=""/><span>{{ label }}</span><small>{{ levels[effort] || effort }}</small><Zap v-if="fast" class="fast-on" aria-label="Fast"/><ChevronDown/>
         </button>
         <button class="ring" aria-label="查看上下文用量" title="上下文" @click="toggle('context')">
           <i :class="{known:percent != null}" :style="{'--degrees':(percent || 0)*3.6+'deg'}"></i>
@@ -608,9 +609,9 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
         </template>
       </div>
     </div>
-    <div v-if="!preparing" class="foot">
-      <button class="usage" aria-label="查看使用量" :disabled="loading==='resetCredit' || (!ready && !busy)" :aria-expanded="menu==='usage'" @click="toggle('usage')"><template v-if="primaryLimit">
-          <img :src="logos[agent]" alt=""/><span :title="primaryLimit.name">{{ primaryLimit.name.split(' · ').at(-1) }}剩余 {{ primaryLimit.qualifier }}{{ primaryLimit.left }}%</span>
+    <div v-if="!preparing && (hasQuota || modes.length || access === 'full')" class="foot">
+      <button v-if="hasQuota" class="usage" aria-label="查看使用量" :disabled="loading==='resetCredit' || (!ready && !busy)" :aria-expanded="menu==='usage'" @click="toggle('usage')"><template v-if="primaryLimit">
+          <img :data-provider="agent" :src="logos[agent]" alt=""/><span :title="primaryLimit.name">{{ primaryLimit.name.split(' · ').at(-1) }}剩余 {{ primaryLimit.qualifier }}{{ primaryLimit.left }}%</span>
         </template>
         <template v-else><Gauge/>使用量</template>
       </button>
@@ -621,6 +622,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
   </div>
 </template>
 <style scoped>
+.dock:not(:has(.foot)) { margin-bottom:11px; }
 .dock { margin:8px 11px 0; position:relative; flex:none; min-width:0; font-size:12px; }
 .composer,.popup { background:var(--canvas); border:1px solid var(--line); border-radius:13px; padding:10px; }
 .composer { border-radius:15px; box-shadow:0 2px 6px #00000008,0 1px 2px #00000006; }
@@ -719,8 +721,8 @@ header span { color:var(--muted);margin-left:auto; }
 .modes button { flex:1; justify-content:center; padding:5px 3px; font-size:12px; color:var(--muted); }
 .modes button[aria-pressed=true] { color:var(--accent-text); background:var(--selected); font-weight:600; }
 .catalog { min-height:65px; display:flex; gap:6px; }
-.agents { display:flex; flex-direction:column; flex:none; gap:3px; padding-right:5px; border-right:1px solid var(--fine); }
-.agents button { padding:5px; }
+.agents { display:flex; flex-direction:column; flex:none; gap:2px; overflow-y:auto; scrollbar-width:none; padding-right:5px; border-right:1px solid var(--fine); }
+.agents button { flex:none; padding:4px; }
 .popup header button { padding:4px; }
 .popup header svg { width:13px; height:13px; }
 .agents button[aria-pressed=true] { background:var(--selected); color:var(--accent-text); }

@@ -69,7 +69,9 @@ function describe(steps) {
   const others = steps.length - commands - edits.length - reads - searches
   const parts = []
   const complete = steps.every(step => step.status === 'completed')
-  const prefix = running(steps) ? '正在' : complete ? '已' : props.turn.interrupted ? '中断前 · ' : props.turn.stopped ? '已停止 · ' : '已'
+  const prefix = running(steps) ? '正在' : complete ? '已' :
+    props.live && steps.every(step => step.status === 'pending') ? '待执行 · ' :
+    props.turn.interrupted ? '中断前 · ' : props.turn.stopped ? '已停止 · ' : ''
   if (started) parts.push('运行 ' + started + ' 条命令')
   if (reads) parts.push('读取文件 ' + reads + ' 次')
   if (searches) parts.push('搜索 ' + searches + ' 次')
@@ -164,7 +166,7 @@ const WorkTimer = defineComponent({
     </div>
     </div>
     <div v-for="(instruction,index) in turn.steers" :key="index" class="question instruction" aria-label="追加指令" title="追加指令">{{ instruction }}</div>
-    <div class="author"><img :src="logos[agent]" alt="">{{ names[agent] }}
+    <div class="author"><img :data-provider="agent" :src="logos[agent]" alt="">{{ names[agent] }}
       <small v-if="turn.model">{{ turn.model }}</small>
       <small v-if="!live && !foldable && timeLabel" class="elapsed">{{ timeLabel }}</small>
       <small v-if="turn.stopped && !turn.interrupted">已停止</small>

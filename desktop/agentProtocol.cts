@@ -1,5 +1,8 @@
 import { TurnActivity, type Activity } from './assistantActivity.cjs'
 import { cursorCommand, cursorExecutable } from './cursorCli.cjs'
+import { deepseekExecutable, DeepSeekTools, type DeepSeekCli } from './deepseekCli.cjs'
+import { homedir } from 'node:os'
+import { kimiApproval, kimiUpdate } from './kimiCli.cjs'
 import { SessionControls } from './assistantOptions.cjs'
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { delimiter, isAbsolute, join, relative } from 'node:path'
@@ -10,7 +13,10 @@ export type Agent = keyof typeof agents
 export type Access = 'ask' | 'auto' | 'full'
 export type ImageInput = { mimeType: string; data: string }
 
+const traePermissions = { ask:'default', auto:'auto', full:'bypass_permissions' } as const
+
 export function launchOptions(agent: Agent, access: Access) {
+  if (agent === 'trae') return ['--permission-mode', traePermissions[access], ...agents.trae.args]
   if (agent === 'antigravity') return access === 'full'
     ? ['acp', '--disable-telemetry', '--dangerously-skip-permissions'] : agents.antigravity.args
   if (agent === 'cursor') {
@@ -18,9 +24,12 @@ export function launchOptions(agent: Agent, access: Access) {
       ['--sandbox','enabled', ...(access === 'auto' ? ['--auto-review'] : [])]
     return [...policy, ...agents.cursor.args]
   }
-  return agents.codex.args
+  return agents[agent].args
 }
 export const agents = {
+  trae: { transport: 'acp', label: 'TRAE', command: 'traex', args: ['acp','serve'] },
+  kimi: { transport: 'acp', label: 'Kimi Code', command: 'kimi', args: ['acp'] },
+  deepseek: { transport: 'acp', label: 'DeepSeek Harness', command: 'dsh', args: ['--profile', 'acp'] },
   cursor: { transport: 'acp', label: 'Cursor', command: 'cursor-agent', args: ['acp'] },
   antigravity: { transport: 'acp', label: 'Antigravity', command: 'agy', args: ['acp', '--disable-telemetry', '--sandbox'] },
   codex: { transport: 'app-server', label: 'Codex', command: 'codex', args: ['app-server', '--listen', 'stdio://'] },
@@ -28,11 +37,17 @@ export const agents = {
 
 export async function executable(agent: Agent, roots: string[]) {
   const { command } = agents[agent]
-  const name = process.platform === 'win32' ? command + '.exe' : command
+  const name = process.platform === 'win32' ? command + '.exe' : agent === 'trae' ? 'traecli' : command
   // Windows also searches the working directory when given a bare executable name.
   const paths = (process.env.PATH ?? '').split(delimiter)
+  if (agent === 'deepseek') return deepseekExecutable(paths, roots)
   if (agent === 'cursor') return cursorExecutable(paths, roots)
-  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+  if (agent === 'trae') {
+    if (process.platform === 'win32' && process.env.LOCALAPPDATA)
+      paths.push(join(process.env.LOCALAPPDATA, 'Programs', 'TraeCLI', 'bin'))
+    else paths.push(join(homedir(), '.local', 'bin'))
+  } else if (agent === 'kimi') paths.push(join(homedir(), '.local', 'bin'), join(homedir(), '.kimi-code', 'bin'))
+  else if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
     paths.push(join(process.env.LOCALAPPDATA, agent === 'antigravity' ? 'agy/bin' : 'Programs/OpenAI/Codex/bin'))
   }
   for (const item of paths) {
@@ -86,6 +101,8 @@ export class AgentLink {
   private turn = ''
   private acpSteering = false
   private active = false
+  private usageReceived = false
+  private onUsage?: () => void
   private cancelled = false
   private text = ''
   private buffer = ''
@@ -93,6 +110,7 @@ export class AgentLink {
   private stopTimer?: NodeJS.Timeout
   private completion?: Pending
   private readonly items = new Map<string, number>()
+  private readonly deepseekTools?: DeepSeekTools
   private readonly changes = new Map<string, string>()
   private early: Packet[] = []
   private earlySize = 0
@@ -107,23 +125,29 @@ export class AgentLink {
   constructor(
     readonly agent: Agent,
     readonly root: string,
-    file: string,
+    file: string | DeepSeekCli,
     private readonly emit: (event: AgentEvent) => void,
     launch = (program: string, args: string[]) => spawn(program, args, {
       cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      ...(agent === 'kimi' ? { env: { ...process.env, KIMI_DISABLE_TELEMETRY: '1' } } : {}),
+      ...(agent === 'deepseek' ? { env: { ...process.env,
+        DSH_PERMISSION_MODE: access === 'ask' ? 'read-only' : access === 'full' ? 'danger-full-access' : 'workspace-write',
+      } } : {}),
       ...(agent === 'cursor' ? { env: { ...process.env, NO_OPEN_BROWSER:'1', CURSOR_INVOKED_AS:'cursor-agent' } } : {}),
     }),
     readonly access: Access = 'ask',
     trustWorkspace = false,
   ) {
-    this.controls = new SessionControls(agent, file, root, (method, params, timeout) => this.call(method, params, timeout, true))
+    if (agent === 'deepseek') this.deepseekTools = new DeepSeekTools()
+    const program = typeof file === 'string' ? file : file.program
+    this.controls = new SessionControls(agent, program, root, (method, params, timeout) => this.call(method, params, timeout, true))
     this.activity = new TurnActivity(root, activity => {
       this.flush()
       this.emit({ type: 'activity', activity })
     })
     const options = launchOptions(agent, access)
-    const command = agent === 'cursor' ? cursorCommand(file, trustWorkspace ? ['--trust', ...options] : options) :
-      { program:file, args:options }
+    const command = agent === 'cursor' ? cursorCommand(program, trustWorkspace ? ['--trust', ...options] : options) :
+      { program, args:typeof file === 'string' ? options : [...file.args, ...options] }
     const child = this.child = launch(command.program, command.args)
     this.exited = new Promise(resolve => {
       child.once('exit', () => resolve())
@@ -194,6 +218,12 @@ export class AgentLink {
       : { clientInfo: { ...clientInfo, title: 'Chert' } })
     if (this.acp) {
       if (hello.protocolVersion !== 1) throw Error('不兼容的 ACP 协议版本。')
+      if (this.agent === 'deepseek' && hello.agentInfo?.name !== 'deepseek-harness-acp')
+        throw Error('未识别到 DeepSeek Harness ACP，请更新 CLI。')
+      if (this.agent === 'trae' && hello.agentInfo?.name !== 'traecli-acp')
+        throw Error('未识别到 TRAE CLI，请更新 CLI。')
+      if (this.agent === 'kimi' && hello.agentInfo?.name !== 'Kimi Code CLI')
+        throw Error('未识别到 Kimi Code CLI，请更新 CLI。')
       const capabilities = hello.agentCapabilities
       this.acpSteering = hello._meta?.steering?.supported === true
       this.images = capabilities?.promptCapabilities?.image === true
@@ -208,21 +238,28 @@ export class AgentLink {
       const method = previous ? (capabilities.sessionCapabilities?.resume ? 'session/resume' : 'session/load') : 'session/new'
       const result = await this.call(method, { cwd: this.root, mcpServers: [], sessionId: previous || undefined })
       if (previous && result.sessionId != null && result.sessionId !== previous) throw Error('助手恢复了其他会话，已终止连接。')
-      this.session = previous || result.sessionId
+      const sessionId = previous || result.sessionId
+      if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512)
+        throw Error('助手未返回有效会话。')
       this.controls.initialize(result)
-      const mode = this.access === 'auto' ? 'auto' : 'default'
+      const mode = this.agent === 'trae' ? traePermissions[this.access]
+        : this.agent === 'kimi' ? ({ ask: 'default', auto: 'yolo', full: 'auto' } as const)[this.access]
+        : this.access === 'auto' ? 'auto' : 'default'
       const option = result.configOptions?.find((entry: Packet) => entry.id === 'mode')
       const activeMode = option?.currentValue ?? result.modes?.currentModeId
-      if (this.agent === 'antigravity' && this.access !== 'full' && activeMode !== mode) {
+      if ((this.agent === 'trae' || this.agent === 'kimi' || (this.agent === 'antigravity' && this.access !== 'full')) && activeMode !== mode) {
+        const label = agents[this.agent].label
         if (option?.options?.some((entry: Packet) => entry.value === mode)) {
-          const changed = await this.call('session/set_config_option', { sessionId: this.session, configId: 'mode', value: mode })
+          const changed = await this.call('session/set_config_option', { sessionId, configId: 'mode', value: mode })
           if (changed.configOptions?.find((entry: Packet) => entry.id === 'mode')?.currentValue !== mode)
-            throw Error('Antigravity 未确认权限模式，请重新连接。')
+            throw Error(label + ' 未确认权限模式，请重新连接。')
           this.controls.config(changed.configOptions)
-        } else if (activeMode || this.access === 'auto') {
-          throw Error('此版本的 Antigravity 不支持所选权限，请改用「请求批准」或更新 CLI。')
+        } else if (this.agent === 'trae' || this.agent === 'kimi' || activeMode || this.access === 'auto') {
+          const fallback = this.agent === 'trae' ? '工作区编辑' : '请求批准'
+          throw Error('此版本的 ' + label + ' 不支持所选权限，请改用「' + fallback + '」或更新 CLI。')
         }
       }
+      this.session = sessionId
     } else {
       this.write({ method: 'initialized', params: {} })
       const account = await this.call('account/read', { refreshToken: false })
@@ -257,6 +294,7 @@ export class AgentLink {
       throw Error('当前模型未声明图片支持，请换一个支持图片的模型或移除图片。')
     onStart?.()
     this.active = true
+    this.usageReceived = false
     this.activity.start()
     this.cancelled = false
     this.text = ''
@@ -275,6 +313,14 @@ export class AgentLink {
         }, 0)
         if (result.stopReason === 'cancelled') this.cancelled = true
         else if (result.stopReason !== 'end_turn') throw failure('生成中断 · ' + result.stopReason)
+        // Kimi sends usage just after the prompt response, sometimes in a separate pipe read.
+        if (this.agent === 'kimi' && !this.cancelled && !this.usageReceived) {
+          await new Promise<void>(resolve => {
+            const timeout = setTimeout(resolve, 100)
+            this.onUsage = () => { clearTimeout(timeout); resolve() }
+          })
+          this.onUsage = undefined
+        }
       } else {
         const completed = new Promise<Packet>((resolve, reject) => { this.completion = { resolve, reject } })
         // A fast server may send the entire turn before the start response is awaited.
@@ -296,6 +342,7 @@ export class AgentLink {
       this.emit({ type: 'steerReady', enabled: false })
       this.items.clear()
       this.changes.clear()
+      this.deepseekTools?.clear()
       this.turn = ''
       this.early = []
       this.completion = undefined
@@ -348,6 +395,33 @@ export class AgentLink {
       if (packet.error && this.agent === 'cursor' && (packet.error.code === -32000 ||
           pending.method === 'authenticate' && /login|authenticate|browser|credentials/i.test(String(packet.error.data?.message || packet.error.message)))) {
         pending.reject(Error('请先登录 Cursor CLI，再重试。'))
+      } else if (packet.error && this.agent === 'trae') {
+        const message = [packet.error.data?.message,packet.error.message].filter(value => typeof value === 'string').join(' ')
+        if (/entitlement|subscription|会员可使用|升级权益|订阅权限/i.test(message))
+          pending.reject(Error('当前账号没有 TRAE CLI 使用权限，请切换至已开通的个人或企业账号。'))
+        else if (packet.error.code === -32000 || /authenticat|unauthorized|401\b|未登录/i.test(message))
+          pending.reject(Error('请先登录 TRAE，再重试。'))
+        else if (/quota|rate limit|429\b|额度/i.test(message)) pending.reject(failure('quota'))
+        else if (/403\b/i.test(message)) pending.reject(Error('TRAE 拒绝了本次请求，请检查账号权限。'))
+        else if (['session/resume','session/load'].includes(pending.method ?? ''))
+          pending.reject(Error('无法恢复 TRAE 会话，请确认工程与账号或新建对话。'))
+        else pending.reject(Error('TRAE 请求未完成，请检查账号权限、网络和 CLI 版本。'))
+      } else if (packet.error && this.agent === 'kimi') {
+        const message = String(packet.error.message ?? '')
+        if (packet.error.code === -32000 || /unauthorized|401\b|authenticat|log[ -]?in/i.test(message))
+          pending.reject(Error('请先登录 Kimi Code，再重试。'))
+        else if (/quota|rate limit|429\b/i.test(message)) pending.reject(failure('quota'))
+        else if (packet.error.data?.code === 'turn.agent_busy') pending.reject(Error('Kimi 正在处理上一条消息，请稍后重试。'))
+        else if (pending.method === 'session/resume' || pending.method === 'session/load')
+          pending.reject(Error('无法恢复 Kimi 会话，请确认工程与 CLI 版本或新建对话。'))
+        else pending.reject(Error('Kimi 请求未完成，请检查模型配置、网络和 CLI 版本。'))
+      } else if (packet.error && this.agent === 'deepseek') {
+        const message = String(packet.error.message ?? '')
+        if (/no api key|api.?key|unauthorized|credential|authenticat|401\b|log[ -]?in/i.test(message))
+          pending.reject(Error('DeepSeek 认证不可用。请在助手设置中打开「配置 DeepSeek」，登录或设置 API 密钥后重试。'))
+        else if (/quota|rate limit|429\b/i.test(message)) pending.reject(failure('quota'))
+        else if (pending.method === 'session/resume') pending.reject(Error('无法恢复 DeepSeek 会话，请确认工程与 CLI 版本或新建对话。'))
+        else pending.reject(Error('DeepSeek 请求未完成，请检查模型配置、网络和 CLI 版本。'))
       } else if (packet.error) pending.reject(failure(packet.error.message))
       else {
         if (pending.method === 'turn/start') {
@@ -395,10 +469,21 @@ export class AgentLink {
     if (!matches) return
     if (this.acp && method === 'session/update') {
       const update = params.update
-      if (this.agent === 'cursor' && update?.sessionUpdate === 'config_option_update') this.controls.config(update.configOptions)
-      if (update) this.activity.acp(update, this.text.length)
+      // The CLI sends this advisory as assistant text just before the actual RPC error.
+      if (this.agent === 'trae' && update?.sessionUpdate === 'agent_message_chunk' &&
+          typeof update.content?.text === 'string' && update.content.text.trim() === 'Warning: Automatic continuation of background results is paused after this turn failed. Resolve the error, then send a message to continue.') return
+      if (update?.sessionUpdate === 'config_option_update') this.controls.config(update.configOptions)
+      if (update?.sessionUpdate === 'usage_update') {
+        this.usageReceived = true
+        this.onUsage?.()
+      }
+      if (update) {
+        const event = this.agent === 'kimi' ? kimiUpdate(update, this.activity.review)
+          : this.deepseekTools?.update(update, this.activity.review) ?? update
+        this.activity.acp(event, this.text.length)
+      }
       if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text')
-        this.append(update.content.text)
+        this.append(update.content.text, typeof update.messageId === 'string' ? update.messageId : '')
     } else if (!this.acp) {
       this.activity.codex(method, params, this.text.length)
       const item = params.item
@@ -465,7 +550,20 @@ export class AgentLink {
       const allowOnce = option('allow_once')
       const rejectOnce = option('reject_once')
       const tool = params.toolCall
-      details = [tool?.title, tool?.rawInput && JSON.stringify(tool.rawInput, null, 2)].filter(Boolean).join('\n')
+      if (this.agent === 'trae' && (!rejectOnce || !allowOnce || rejectOnce === allowOnce ||
+          !tool?.rawInput || typeof tool.rawInput !== 'object' || Object.keys(tool.rawInput).length === 0)) {
+        this.write({ id, result: { outcome: { outcome: 'cancelled' } } })
+        this.emit({ type: 'warning', text: '无法确认 TRAE 的操作详情，已取消本次请求。' })
+        return true
+      }
+      if (this.agent === 'kimi' && (allowOnce !== 'approve_once' || rejectOnce !== 'reject')) {
+        this.write({ id, result: { outcome: { outcome: 'cancelled' } } })
+        this.emit({ type: 'warning', text: 'Kimi 请求了暂不支持的选项，已取消本次选择。' })
+        return true
+      }
+      details = this.agent === 'kimi' ? kimiApproval(tool, this.root, this.activity.review)
+        : this.deepseekTools ? this.deepseekTools.permission(tool?.toolCallId)
+        : [tool?.title, tool?.rawInput && JSON.stringify(tool.rawInput, null, 2)].filter(Boolean).join('\n')
       allowed = !!allowOnce && !!details
       answer = allow => {
         const optionId = allow ? allowOnce : rejectOnce

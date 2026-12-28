@@ -10,7 +10,7 @@ import { cursorCommand } from './cursorCli.cjs'
 const execute = promisify(execFile)
 const binaries = {
   cursor: 'dist-package/index.js', antigravity: 'agy.exe', codex: 'package/vendor/x86_64-pc-windows-msvc/bin/codex.exe',
-  kimi: 'kimi.exe', deepseek: 'app/node_modules/@deepseek-ai/dsh/lib/bin.js',
+  trae: 'traex.exe', kimi: 'kimi.exe', deepseek: 'app/node_modules/@deepseek-ai/dsh/lib/bin.js',
 }
 const slotName = /^build-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
 type Receipt = { slot: string; version: string; digest: string }
@@ -95,6 +95,11 @@ async function entry(folder: string, id: Provider) {
     if ((await checked(manifest)).size > 65536 || JSON.parse(await readFile(manifest, 'utf8')).name !== '@anysphere/agent-cli-runtime')
       throw Error('Cursor 安装包内容无效。')
   }
+  if (id === 'trae') {
+    for (const name of ['trae-installation.json', 'traex-code-mode-host.exe', 'bdms/metasecml.dll',
+      'dependencies/rg.exe', 'traecli-resources/traecli-command-runner.exe',
+      'traecli-resources/traecli-windows-sandbox-setup.exe', 'NOTICE']) await checked(join(folder, name))
+  }
   if (id === 'deepseek') await checked(join(folder, 'runtime', 'node.exe'))
   return path
 }
@@ -109,9 +114,10 @@ async function verify(id: Provider, folder: string, version: string, signal: Abo
   const file = await entry(folder, id)
   const { program, args } = command(id, folder, file, ['--version'])
   const home = join(folder, 'probe')
-  await mkdir(home)
+  if (id === 'trae') await mkdir(join(home, 'cli'), { recursive: true })
+  else await mkdir(home)
   const env = { ...cleanEnvironment(), HOME: home, USERPROFILE: home, LOCALAPPDATA: home, APPDATA: home,
-    CODEX_HOME: home, CURSOR_CONFIG_DIR: home, NO_OPEN_BROWSER: '1', NO_COLOR: '1' }
+    CODEX_HOME: home, CURSOR_CONFIG_DIR: home, TRAE_HOME: home, TRAECLI_HOME: join(home, 'cli'), NO_OPEN_BROWSER: '1', NO_COLOR: '1' }
   try {
     const { stdout, stderr } = await execute(program, args, { env, cwd: home, signal, windowsHide: true,
       timeout: 30000, maxBuffer: 131072 })
@@ -241,6 +247,12 @@ export class AgentPackages {
       if (release.node) await prepareDeepSeek(folder, archive, release.node, signal, progress, this.request)
       else if (id !== 'antigravity') await unpack(archive, folder, signal)
       if (id !== 'antigravity') await rm(archive)
+      if (id === 'trae') {
+        // Keep CLI updates inside Chert's versioned installation instead of modifying the user's PATH.
+        await writeFile(join(folder, 'trae-installation.json'), JSON.stringify({
+          channel: 'public', release_channel: 'stable', auto_update: false,
+        }), { flag: 'wx' })
+      }
       progress('验证版本')
       await verify(id, folder, release.version, signal)
       await writeFile(temporary, JSON.stringify({ slot, version: release.version, digest: release.artifact.digest }), { flag: 'wx' })

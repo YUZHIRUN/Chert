@@ -99,7 +99,7 @@ export class SessionControls {
     this.plan = short(plan)
     if (this.agent !== 'codex') {
       this.config(session.configOptions)
-      if (this.agent === 'cursor' && !this.models.length && session.models?.availableModels) {
+      if ((this.agent === 'cursor' || this.agent === 'trae') && !this.models.length && session.models?.availableModels) {
         this.legacyModels = true
         this.model = identifier(session.models.currentModelId)
         this.models = array(session.models.availableModels).map(entry => ({
@@ -115,14 +115,17 @@ export class SessionControls {
 
   config(options: unknown) {
     const entries = array(options)
-    if (this.agent === 'cursor') {
-      const mode = entries.find(entry => entry.category === 'mode' || entry.id === 'mode')
+    if (this.agent === 'cursor' || this.agent === 'trae') {
+      // TRAE's "mode" controls permissions, separate from the conversation's Plan toggle.
+      const mode = this.agent === 'trae' ? entries.find(entry => entry.id === 'collaboration_mode')
+        : entries.find(entry => entry.category === 'mode' || entry.id === 'mode')
+      const supported = this.agent === 'trae' ? ['default','plan'] : ['agent','plan','ask']
       this.modeKey = short(mode?.id)
       this.mode = short(mode?.currentValue)
-      this.modes = array(mode?.options).map(entry => short(entry.value)).filter(value => ['agent','plan','ask'].includes(value))
+      this.modes = array(mode?.options).map(entry => short(entry.value)).filter(value => supported.includes(value))
     }
     const model = entries.find(option => option.category === 'model' || option.id === 'model')
-    const effort = entries.find(option => ['thought_level','reasoning_effort'].includes(option.category ?? option.id))
+    const effort = entries.find(option => [option.category,option.id].some(key => key === 'thought_level' || key === 'reasoning_effort'))
     if (!model) return
     this.modelKey = short(model.id)
     this.legacyModels = false
@@ -130,16 +133,19 @@ export class SessionControls {
     this.effortKey = short(effort?.id)
     this.effort = short(effort?.currentValue)
     const efforts = array(effort?.options).map(item => short(item.value)).filter(Boolean)
-    // Cursor returns the parameters of the selected model only.
+    // Cursor and DeepSeek return parameters for the selected model only.
     const speed = entries.find(option => option.id === 'fast' && option.type === 'select')
     const hasFast = this.agent === 'cursor' && ['true','false'].every(value =>
       array(speed?.options).some(option => option.value === value)) && ['true','false'].includes(speed?.currentValue)
-    this.models = array(model.options).flatMap(item => item.options ? array(item.options) : [item])
+    const groups = array(model.options)
+    const distinguish = this.agent === 'deepseek' && groups.filter(group => group.options?.length).length > 1
+    this.models = groups.flatMap(item => item.options ? array(item.options).map(entry =>
+      distinguish ? { ...entry, name: [short(entry.name), short(item.name)].filter(Boolean).join(' · ') } : entry) : [item])
       .map(item => {
         const id = identifier(item.value)
         return {
           id, label: short(item.name) || short(item.value),
-          efforts: this.agent !== 'cursor' || id === this.model ? efforts : [],
+          efforts: this.agent === 'antigravity' || id === this.model ? efforts : [],
           ...(hasFast && id === this.model ? { fast:speed?.currentValue === 'true' } : {}),
         }
       }).filter(item => !!item.id)
@@ -277,6 +283,7 @@ export class SessionControls {
       })
       return { limits, at: Date.now(), plan: this.plan, count: 0, canUse: false }
     }
+    if (this.agent !== 'codex') throw Error('当前助手未提供账户用量。')
     const result = await this.call('account/rateLimits/read', {}, 12000)
     this.credit = creditState(result)
     const { count, canUse } = this.credit

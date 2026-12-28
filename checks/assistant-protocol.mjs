@@ -10,7 +10,9 @@ import childProcess, { execFileSync } from 'node:child_process'
 import { mock } from 'node:test'
 import { readDocument } from '../dist-shell/assistantDocuments.cjs'
 import { AgentLink, launchOptions } from '../dist-shell/agentProtocol.cjs'
-import { cursorCommand, cursorExecutable } from '../dist-shell/cursorCli.cjs'
+import { deepseekExecutable } from '../dist-shell/deepseekCli.cjs'
+import { TurnReview } from '../dist-shell/assistantReview.cjs'
+import { cursorCommand, cursorExecutable, loginAgent } from '../dist-shell/cursorCli.cjs'
 import { CursorUsageReader } from '../dist-shell/cursorUsage.cjs'
 import { TurnActivity } from '../dist-shell/assistantActivity.cjs'
 import { Assistant } from '../dist-shell/assistant.cjs'
@@ -135,6 +137,292 @@ function fake(agent, access = 'ask') {
     await opening
   }
   return { link, child, calls, events, send, answer, next, connect, update }
+}
+
+{
+  const commands = []
+  const login = mock.method(childProcess,'execFile',(program,args,options,done)=>{
+    commands.push([program,...args])
+    assert.equal(options.windowsHide,true)
+    assert.equal(options.env.NO_OPEN_BROWSER,undefined)
+    done(null)
+  })
+  try {
+    const {signal} = new AbortController()
+    await loginAgent('traex.exe','trae',signal)
+    await loginAgent('traex.exe','trae',signal,true)
+    await loginAgent('codex.exe','codex',signal)
+    assert.deepEqual(commands,[['traex.exe','login','--personal'],['traex.exe','login','--enterprise'],['codex.exe','login']])
+  } finally { login.mock.restore() }
+  const sessionId = 'session'
+  const hello = {protocolVersion:1,agentInfo:{name:'traecli-acp'},_meta:{steering:{supported:true}},
+    agentCapabilities:{sessionCapabilities:{resume:{}},promptCapabilities:{image:true}}}
+  const config = (access,collaboration='default',model='Auto') => ({sessionId,configOptions:[
+    {id:'mode',currentValue:access,options:['default','auto','bypass_permissions'].map(value=>({value}))},
+    {id:'collaboration_mode',currentValue:collaboration,options:[{value:'default'},{value:'plan'}]},
+    {id:'model',currentValue:model,options:[{value:'Auto'},{value:'Seed-Code'}]},
+  ]})
+  for (const failure of ['identity','login','mode','entitlement']) {
+    const {link,answer,next,send,update,events} = fake('trae')
+    const opening = link.connect('')
+    const check = error=>/未识别到 TRAE|请先登录 TRAE|所选权限|当前账号没有 TRAE CLI/.test(error.message) && !error.message.includes('private')
+    const rejected = failure === 'entitlement' ? null : assert.rejects(opening,check)
+    answer(1,failure === 'identity'?{...hello,agentInfo:{name:'other'}}:hello)
+    if (failure !== 'identity') {
+      const start = await next('session/new')
+      if (failure === 'login') send({id:start.id,error:{code:-32000,message:'private'}})
+      else if (failure === 'mode') answer(start.id,{sessionId})
+      else {
+        answer(start.id,config('default'))
+        await opening
+        const task = assert.rejects(link.prompt('test'),check)
+        const prompt = await next('session/prompt')
+        update('Warning: Automatic continuation of background results is paused after this turn failed. Resolve the error, then send a message to continue.\n\n')
+        send({id:prompt.id,error:{code:-32603,message:'Internal error',data:{message:'会员可使用 CLI 功能，请升级权益 (private)'}}})
+        await task
+        assert.equal(link.response,'')
+        assert.ok(!events.some(event=>event.type==='text'))
+      }
+    }
+    await rejected
+    await link.close()
+  }
+  for (const [access,mode] of Object.entries({ask:'default',auto:'auto',full:'bypass_permissions'})) {
+    assert.deepEqual(launchOptions('trae',access),['--permission-mode',mode,'acp','serve'])
+    const {link,answer,next,send,update,calls,events} = fake('trae',access)
+    const opening = link.connect(sessionId)
+    answer(1,hello)
+    const resume = await next('session/resume')
+    assert.equal(resume.params.sessionId,sessionId)
+    answer(resume.id,config(access==='ask'?'bypass_permissions':'default'))
+    const setting = await next('session/set_config_option')
+    assert.deepEqual(setting.params,{sessionId,configId:'mode',value:mode})
+    answer(setting.id,config(mode))
+    await opening
+    if (access !== 'ask') { await link.close(); continue }
+    assert.deepEqual(link.controls.snapshot().modes,['default','plan'])
+    await assert.rejects(link.controls.selectMode(sessionId,'bypass_permissions'),/不可用/)
+    const change = link.controls.selectMode(sessionId,'plan')
+    const plan = calls.at(-1)
+    assert.deepEqual(plan.params,{sessionId,configId:'collaboration_mode',value:'plan'})
+    answer(plan.id,config(mode,'plan'))
+    assert.equal((await change).mode,'plan')
+    const selection = link.controls.select(sessionId,'Seed-Code')
+    assert.equal(calls.at(-1).params.configId,'model')
+    answer(calls.at(-1).id,config(mode,'plan','Seed-Code'))
+    assert.equal((await selection).model,'Seed-Code')
+    await assert.rejects(link.controls.usage(),/未提供/)
+    const task = link.prompt('test',[{mimeType:'image/png',data:'123'}])
+    const prompt = await next('session/prompt')
+    assert.equal(prompt.params.prompt[1].type,'image')
+    const steer = link.steer('保留注释')
+    answer((await next('_session/steering')).id,{outcome:'injected'})
+    await steer
+    const request = (id,rawInput) => send({id,method:'session/request_permission',params:{sessionId,
+      toolCall:{toolCallId:'t1',title:'Shell',rawInput},options:[{kind:'allow_always',optionId:'always'},
+        {kind:'allow_once',optionId:'once'},{kind:'reject_once',optionId:'reject'}]}})
+    request(51,{})
+    assert.equal(calls.at(-1).result.outcome.outcome,'cancelled')
+    request(52,{command:'git status'})
+    const approval = events.find(event=>event.type==='approval')
+    assert.match(approval.details,/git status/)
+    link.decide(approval.token,true)
+    assert.equal(calls.at(-1).result.outcome.optionId,'once')
+    send({method:'session/update',params:{sessionId,update:{sessionUpdate:'usage_update',used:17,size:1000}}})
+    update('其他会话','other')
+    update('17 ms')
+    answer(prompt.id,{stopReason:'end_turn'})
+    await task
+    assert.equal(link.response,'17 ms')
+    assert.deepEqual(link.activity.record(1).context,{used:17,size:1000})
+    const cancelled = link.prompt('stop')
+    const last = calls.at(-1)
+    link.stop()
+    assert.equal(calls.at(-1).method,'session/cancel')
+    answer(last.id,{stopReason:'cancelled'})
+    await cancelled
+    assert.equal(link.stopped,true)
+    await link.close()
+  }
+  console.log('TRAE 模拟协议通过，覆盖身份、登录、权益、恢复权限、Plan、模型、审批、图片、追加、上下文和取消。')
+}
+
+{
+  assert.deepEqual(launchOptions('kimi','auto'),['acp'])
+  const hello = {protocolVersion:1,agentInfo:{name:'Kimi Code CLI'},_meta:{steering:{supported:true}},
+    agentCapabilities:{sessionCapabilities:{resume:{}},promptCapabilities:{image:true}}}
+  const sessionId = 'session'
+  const config = (mode,thinking='on') => ({sessionId,configOptions:[
+    {id:'mode',currentValue:mode,options:['default','plan','yolo','auto'].map(value=>({value}))},
+    {id:'model',category:'model',currentValue:'code/kimi',options:[{value:'code/kimi',name:'Kimi'}]},
+    {id:'thinking',category:'thought_level',currentValue:thinking,options:[{value:'off'},{value:'on'}]},
+  ]})
+  for (const failure of ['identity','login','mode','unconfirmed']) {
+    const {link,answer,next,send} = fake('kimi')
+    const opening = link.connect('')
+    const rejected = assert.rejects(opening,error=>/未识别到 Kimi|登录 Kimi|所选权限|未确认权限/.test(error.message) && !error.message.includes('secret'))
+    answer(1,failure === 'identity'?{...hello,agentInfo:{name:'other'}}:hello)
+    if (failure !== 'identity') {
+      const start = await next('session/new')
+      if (failure === 'login') send({id:start.id,error:{code:-32000,message:'secret'}})
+      else if (failure === 'mode') answer(start.id,{sessionId})
+      else {
+        answer(start.id,config('auto'))
+        answer((await next('session/set_config_option')).id,config('auto'))
+      }
+    }
+    await rejected
+    assert.equal(link.connected,false)
+    await link.close()
+  }
+
+  for (const [access,mode] of Object.entries({ask:'default',auto:'yolo',full:'auto'})) {
+    const {link,answer,next,send,events,calls} = fake('kimi',access)
+    const opening = link.connect(sessionId)
+    answer(1,hello)
+    const resume = await next('session/resume')
+    assert.equal(resume.params.sessionId,sessionId)
+    answer(resume.id,config(access==='ask'?'auto':'default'))
+    const setting = await next('session/set_config_option')
+    assert.deepEqual(setting.params,{sessionId,configId:'mode',value:mode})
+    answer(setting.id,config(mode))
+    await opening
+    if (access !== 'ask') { await link.close(); continue }
+    const change = link.controls.select(sessionId,'code/kimi','off')
+    const selection = await next('session/set_config_option')
+    assert.equal(selection.params.configId,'thinking')
+    answer(selection.id,config(mode,'off'))
+    assert.equal((await change).effort,'off')
+    await assert.rejects(link.controls.usage(),/未提供/)
+    const task = link.prompt('test',[{mimeType:'image/png',data:'123'}])
+    const prompt = await next('session/prompt')
+    assert.equal(prompt.params.prompt[1].type,'image')
+    const steer = link.steer('保留注释')
+    answer((await next('_session/steering')).id,{outcome:'injected'})
+    await steer
+    const request = (id, optionId, content) => send({id,method:'session/request_permission',params:{sessionId,
+      toolCall:{toolCallId:'edit',title:'Edit',content},
+      options:[{kind:'allow_once',optionId},{kind:'allow_always',optionId:'approve_always'},{kind:'reject_once',optionId:'reject'}]}})
+    request(51,'choice_0',[])
+    assert.equal(calls.at(-1).result.outcome.outcome,'cancelled')
+    request(52,'approve_once',[])
+    assert.equal(calls.at(-1).result.outcome.optionId,'reject')
+    const diff = {type:'diff',path:'signal.c',oldText:'period=10',newText:'period=20'}
+    request(53,'approve_once',[diff])
+    const approval = events.find(event=>event.type==='approval')
+    assert.match(approval.details,/period=10\n\+ period=20/)
+    link.decide(approval.token,false)
+    assert.equal(calls.at(-1).result.outcome.optionId,'reject')
+    answer(prompt.id,{stopReason:'end_turn'})
+    await wait(5)
+    const usage = sessionId=>send({method:'session/update',params:{sessionId,update:{sessionUpdate:'usage_update',used:149,size:262144}}})
+    usage('other')
+    assert.equal(link.activity.record(1).context,undefined)
+    usage(sessionId)
+    await task
+    assert.deepEqual(link.activity.record(1).context,{used:149,size:262144})
+    await link.close()
+  }
+  console.log('Kimi 身份、认证失败、恢复权限、强度、图片、追加、拒绝与异步上下文通过。')
+}
+
+{
+  assert.deepEqual(launchOptions('deepseek','auto'), ['--profile','acp'])
+  const root = await mkdtemp(join(tmpdir(),'chert-deepseek-'))
+  try {
+    const file = join(root,'signal.txt')
+    const review = new TurnReview(root,{})
+    await writeFile(file,'period=10\nunit=ms\n')
+    await review.capture(['signal.txt'])
+    if (process.platform === 'win32') {
+      await writeFile(join(root,'dsh.exe'),'')
+      await writeFile(join(root,'dsh.cmd'),'')
+      await assert.rejects(deepseekExecutable([root],[],''),/找不到 DeepSeek/)
+      const folder = join(root,'node_modules','@deepseek-ai','dsh')
+      await mkdir(join(folder,'lib'),{recursive:true})
+      await writeFile(join(folder,'package.json'),JSON.stringify({name:'@deepseek-ai/dsh',bin:{dsh:'lib/bin.js'}}))
+      await writeFile(join(folder,'lib','bin.js'),'')
+      await assert.rejects(deepseekExecutable([root],[],''),/找不到 Node/)
+      await writeFile(join(root,'node.exe'),'')
+      const cli = await deepseekExecutable([root],[],'')
+      assert.equal(cli.program,join(root,'node.exe'))
+      assert.deepEqual(cli.args,[join(folder,'lib','bin.js')])
+      await assert.rejects(deepseekExecutable([root],[root],''),/找不到/)
+    }
+    const {link,answer,next,send,events,calls} = fake('deepseek')
+    const opening = link.connect('session')
+    answer(1,{protocolVersion:1,agentInfo:{name:'deepseek-harness-acp'},authMethods:[],
+      agentCapabilities:{sessionCapabilities:{resume:{}}}})
+    const resume = await next('session/resume')
+    assert.equal(resume.params.sessionId,'session')
+    assert.equal(calls.some(call=>call.method==='authenticate'),false)
+    const flash = '["deepseek-official","deepseek-v4-flash"]'
+    const pro = '["deepseek-official","deepseek-v4-pro"]'
+    const config = (model,level) => ({configOptions:[
+      {id:'model',type:'select',category:'model',currentValue:model,options:[{group:'deepseek-official',name:'API',
+        options:[{value:flash,name:'Flash'},{value:pro,name:'Pro'}]}]},
+      {id:'reasoning_effort',type:'select',category:'thought_level',currentValue:level,options:[{value:'off'},{value:'high'}]},
+    ]})
+    answer(resume.id,config(flash,'high'))
+    await opening
+    assert.equal(link.controls.snapshot().models.length,2)
+    await assert.rejects(link.controls.usage(),/未提供/)
+    await assert.rejects(link.prompt('image',[{mimeType:'image/png',data:'x'}]),/图片/)
+    const change = link.controls.select('session',pro)
+    const select = await next('session/set_config_option')
+    assert.deepEqual(select.params,{sessionId:'session',configId:'model',value:pro})
+    answer(select.id,config(pro,'high'))
+    await change
+    const effort = link.controls.select('session',pro,'off')
+    const setting = await next('session/set_config_option')
+    assert.equal(setting.params.configId,'reasoning_effort')
+    answer(setting.id,config(pro,'off'))
+    assert.equal((await effort).effort,'off')
+    const sessionId = 'session'
+    const update = update => send({method:'session/update',params:{sessionId,update}})
+    const message = (messageId,text) => update({sessionUpdate:'agent_message_chunk',messageId,content:{type:'text',text}})
+    const permission = (id,toolCallId) => send({id,method:'session/request_permission',params:{sessionId,toolCall:{toolCallId},
+      options:[{kind:'allow_once',optionId:'allow-once'},{kind:'reject_once',optionId:'reject-once'}]}})
+    const prompt = link.prompt('adjust',[],()=>{link.activity.review=review})
+    message('one','先检查')
+    message('one','。')
+    permission(91,'unknown')
+    assert.equal(calls.at(-1).result.outcome.optionId,'reject-once')
+    update({sessionUpdate:'tool_call',kind:'other',title:'edit',toolCallId:'change',status:'in_progress',
+      rawInput:{file_path:'signal.txt',old_string:'period=10',new_string:'period=20',sandbox_permissions:'workspace-write'}})
+    permission(0,'change')
+    const approval = events.find(event=>event.type==='approval')
+    assert.match(approval.details,/修改 signal\.txt · 工作区写入/)
+    assert.match(approval.details,/− period=10\n\+ period=20/)
+    link.decide(approval.token,true)
+    assert.equal(calls.at(-1).result.outcome.optionId,'allow-once')
+    permission(92,'change')
+    assert.equal(calls.at(-1).result.outcome.optionId,'reject-once')
+    await writeFile(file,'period=20\nunit=ms\n')
+    update({sessionUpdate:'tool_call_update',toolCallId:'change',status:'completed',content:[]})
+    message('two','已更新。')
+    update({sessionUpdate:'usage_update',used:100,size:1000})
+    answer((await next('session/prompt')).id,{stopReason:'end_turn'})
+    await prompt
+    assert.equal(link.response,'先检查。\n\n已更新。')
+    const {changes,context} = link.activity.record(1)
+    assert.deepEqual(context,{used:100,size:1000})
+    assert.equal(changes[0].path,'signal.txt')
+    assert.equal((await review.finish(changes))[0].state,'ready')
+    await writeFile(file,'period=20\nunit=user\n')
+    assert.equal((await review.finish(changes))[0].state,'readonly')
+    const failed = link.prompt('failure')
+    send({id:(await next('session/prompt')).id,error:{code:-32603,message:'no API key for provider route secret'}})
+    await assert.rejects(failed,error=>error.message.includes('配置 DeepSeek')&&!error.message.includes('secret'))
+    const stopped = link.prompt('stop')
+    link.stop()
+    assert.equal((await next('session/cancel')).params.sessionId,'session')
+    answer((await next('session/prompt')).id,{stopReason:'cancelled'})
+    await stopped
+    assert.equal(link.stopped,true)
+    await link.close()
+  } finally { await rm(root,{recursive:true,force:true}) }
+  console.log('DeepSeek CLI 发现、恢复、模型与强度、单次授权、审阅保护、认证异常、停止通过。')
 }
 
 {

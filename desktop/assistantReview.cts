@@ -168,6 +168,19 @@ export class TurnReview {
     }
   }
 
+  // Some ACP servers report literal replacements but no diff. Reconstruct only an unambiguous edit
+  // against the captured version. finish() still requires an exact match with the file on disk.
+  literalEdit(file: unknown, from: unknown, to: unknown) {
+    const path = localPath(this.root, file)
+    if (!path || typeof from !== 'string' || !from || typeof to !== 'string' || from === to) return
+    const last = this.edits.get(key(path))?.at(-1)
+    const oldText = last ? ('after' in last ? last.after : null) : this.initial.get(key(path))
+    if (oldText == null || oldText.length + to.length > fileLimit) return
+    const index = oldText.indexOf(from)
+    if (index < 0 || oldText.lastIndexOf(from) !== index) return
+    return { type:'diff', path, oldText, newText:oldText.replace(from, () => to) }
+  }
+
   acp(id: string, status: string, content: unknown) {
     if (Array.isArray(content)) {
       const edits = []

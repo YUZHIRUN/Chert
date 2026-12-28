@@ -37,7 +37,7 @@ const stopping = ref(false)
 const connected = ref('')
 const access = ref('auto')
 const alert = ref('')
-const needsSetup = computed(() => !connected.value && /^(?:找不到 (?:codex|agy|Cursor)\b|请先登录 Cursor|Chert 管理的 CLI|请先在本机终端登录)/i.test(alert.value))
+const needsSetup = computed(() => !connected.value && /^(?:找不到 (?:codex|agy|Cursor|DeepSeek|kimi|traex|traecli|Node\.js)\b|DeepSeek 认证|请在助手设置中修复 DeepSeek|当前账号没有 TRAE CLI|未识别到 (?:DeepSeek|Kimi|TRAE)|请先登录 (?:Cursor|Kimi|TRAE)|Chert 管理的 CLI|请先在本机终端登录)/i.test(alert.value))
 const expandedError = ref(false)
 watch(alert, () => { expandedError.value = false })
 const queue = shallowRef([])
@@ -1231,7 +1231,7 @@ onBeforeUnmount(() => {
         <button aria-label="取消重发" title="取消重发" @click="finishRetry"><X/></button>
       </template>
       <template v-else>
-        <img :src="logos[agent]" alt=""><span>下一条交给 {{ names[agent] }}</span>
+        <img :data-provider="agent" :src="logos[agent]" alt=""><span>下一条交给 {{ names[agent] }}</span>
         <button :disabled="disabled" @click="change('agent',previousAgent)">撤销切换</button>
       </template>
     </div>
@@ -1245,7 +1245,7 @@ onBeforeUnmount(() => {
           <div class="handover-heading">
             <template v-if="decision.type === 'references'"><FileSearch :size="15"/><strong>引用已变化</strong></template>
             <template v-else>
-              <img :src="logos[agent]" alt="">
+              <img :data-provider="agent" :src="logos[agent]" alt="">
               <strong>{{ decision.type === 'handoff' ? '发送给 ' + names[agent] : '停止后发送？' }}</strong>
             </template>
             <button aria-label="取消发送" title="取消" @click="cancelDecision"><X/></button>
@@ -1315,6 +1315,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
+#assistant-panel img[data-provider="trae"] { border-radius:22%; }
+html[data-theme="dark"] #assistant-panel img[data-provider="kimi"] { content:url('./kimi-dark.svg'); }
 ::highlight(chert-chat-match) { background-color:light-dark(#ffe5a2,#765622); color:var(--title); }
 </style>
 

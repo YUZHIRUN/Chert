@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import executablePath from 'electron'
 import { _electron as electron } from 'playwright-core'
-import { AgentLink, executable } from '../dist-shell/agentProtocol.cjs'
+import { AgentLink, agents, executable } from '../dist-shell/agentProtocol.cjs'
 
 const live = process.argv.includes('--live')
 const agentLabels = { codex:'Codex', antigravity:'Antigravity', cursor:'Cursor' }
@@ -32,7 +32,7 @@ const sum = entries => +(entries.reduce((total, item) => total + item.privateWor
 async function sample(pid) {
   observer.stdin.write(pid + '\n')
   const items = JSON.parse((await rows.next()).value)
-  const cli = items.filter(item => /^(agy|codex)$/i.test(item.name))
+  const cli = items.filter(item => /^(agy|codex|traex)$/i.test(item.name))
   const family = new Set(cli.map(item => item.pid))
   for (let count = -1; count !== family.size;) {
     count = family.size
@@ -266,19 +266,19 @@ async function exercise() {
     await button(page, 'Chert Agent').click()
     await button(page, '安装 Antigravity CLI').waitFor()
     const wizard = page.locator('.wizard')
-    assert.equal(await wizard.locator('.choice').count(), 5)
-    assert.deepEqual(await wizard.locator('.choice small').allTextContents(), Array(5).fill('未安装'))
+    assert.equal(await wizard.locator('.choice').count(), Object.keys(agents).length)
+    assert.deepEqual(await wizard.locator('.choice small').allTextContents(), Array(Object.keys(agents).length).fill('未安装'))
     const sources = await wizard.locator('.choice img.avatar').evaluateAll(async images => {
       await Promise.all(images.map(image => image.decode()))
       return images.map(image => image.currentSrc)
     })
-    assert.equal(new Set(sources).size, 5)
-    assert.ok(sources.every(source => /^(data:image\/svg\+xml|file:)/.test(source)))
-    for (const name of ['DeepSeek Harness', 'Kimi Code', 'Cursor']) {
+    assert.equal(new Set(sources).size, Object.keys(agents).length)
+    assert.ok(sources.every(source => /^(data:image\/(?:svg\+xml|png)|file:)/.test(source)))
+    for (const name of ['DeepSeek Harness', 'Kimi Code', 'Cursor', 'TRAE']) {
       await wizard.locator('.choice').filter({ hasText: name }).click()
       await button(wizard, '安装 ' + name + ' CLI').waitFor()
       assert.equal(await button(wizard, '下一步').count(), 0)
-      if (name === 'Cursor') continue
+      if (name === 'Cursor' || name === 'TRAE') continue
       const dark = name === 'DeepSeek Harness'
       await button(page, '切换主题').click()
       await page.locator('.theme-menu').getByText(dark ? '深色' : '浅色', { exact:true }).click()
@@ -525,7 +525,7 @@ async function desktop(agent) {
     if (!await picker.count()) await button(page, '选择模型和强度').click()
     await picker.locator('.option').first().waitFor()
     assert.ok(await picker.locator('.option').count() > 1)
-    assert.equal(await picker.locator('.agents button').count(), 3)
+    assert.equal(await picker.locator('.agents button').count(), Object.keys(agents).length)
     assert.equal(await picker.locator('.option[aria-pressed=true]').count(), 1)
     await page.screenshot({path:join(output,agent+'-models.png')})
     const strength = picker.getByRole('slider',{name:'思考强度'})
@@ -631,7 +631,7 @@ async function switchAgents() {
       if (await error.count()) throw Error(await error.textContent())
       assert.equal(await model.getAttribute('data-agent'),agent)
       assert.equal(await chat.textContent(), draft)
-      assert.equal(await picker.locator('.agents img').count(),3)
+      assert.equal(await picker.locator('.agents img').count(), Object.keys(agents).length)
       const bounds = await picker.boundingBox()
       assert.ok(bounds.width <= 294 && bounds.height <= 246)
       await page.screenshot({path:join(output,agent+'-models.png')})
@@ -1028,7 +1028,7 @@ async function cursorCatalog(app, page, testSpeed = false) {
   if (!await picker.count() && !await error.count()) await button(page,'选择模型和强度').click()
   await active.or(error).waitFor()
   if (await error.count()) throw Error(await error.innerText())
-  assert.equal(await picker.locator('.agents button').count(),3)
+  assert.equal(await picker.locator('.agents button').count(), Object.keys(agents).length)
   assert.equal(await button(page,'查看使用量').count(),1)
   assert.equal(await button(page,'选择工作模式').count(),1)
   const original = await active.getAttribute('title')
@@ -2763,8 +2763,370 @@ async function exerciseHistory() {
   } finally {await app.close()}
 }
 
+async function traeDesktop(clean) {
+  const { AgentPackages } = await import('../dist-shell/agentPackages.cjs')
+  const extra = { PATH:join(process.env.SystemRoot,'System32')+';C:\\Program Files\\Git\\cmd' }
+  if (clean) {
+    const home = join(temp,'home')
+    const cliHome = join(home,'.trae','cli')
+    await mkdir(cliHome,{recursive:true})
+    for (const key of Object.keys(env)) if (/^TRAE/i.test(key)) delete env[key]
+    Object.assign(extra, { HOME:home, USERPROFILE:home, LOCALAPPDATA:home, APPDATA:home,
+      TRAE_HOME:join(home,'.trae'), TRAECLI_HOME:cliHome, NO_OPEN_BROWSER:'1' })
+    const packages = new AgentPackages(join(temp,'profile-trae','agent-cli'))
+    const install = await packages.manage('trae',[root],1,'installCli',async()=>true,()=>{})
+    assert.equal(install.installed,true)
+    assert.equal((await packages.manage('trae',[root],1,'checkCli',async()=>false,()=>{})).upToDate,true)
+    console.log('独立安装与更新检测通过',install.version)
+  } else {
+    const packages = new AgentPackages(join(process.env.APPDATA, 'Chert', 'agent-cli'))
+    const cli = await packages.resolve('trae', [root]) || await executable('trae',[root])
+    extra.PATH = join(cli,'..')+';'+extra.PATH
+  }
+  const code = join(root,'signal.c')
+  const original = '#include <stdint.h>\n#define SAMPLE_PERIOD_MS 17u\n#define ADC_CHANNEL 6u\n\nuint32_t sample_period(void) { return SAMPLE_PERIOD_MS; }\n'
+  await writeFile(code, original)
+  const {app,page} = await launch('trae',extra,code)
+  const panel = page.locator('#assistant-panel')
+  const processes = async () => (await sample(app.process().pid)).items.filter(item=>/^traex$/i.test(item.name))
+  const shot = name => panel.screenshot({path:join(output,'r13g-'+name+'.png'),animations:'disabled'})
+  const error = panel.locator('.error-message')
+  async function waitForResult(target) {
+    await target.or(error).first().waitFor({timeout:90000})
+    if (await error.isVisible()) throw Error(await error.textContent())
+  }
+  try {
+    page.setDefaultTimeout(30000)
+    assert.equal((await processes()).length,0)
+    await button(page,'Chert Agent').click()
+    await panel.locator('.choice').filter({hasText:'TRAE'}).click()
+    await button(panel,'个人登录').waitFor()
+    await button(panel,'企业登录').waitFor()
+    await shot(clean ? 'managed' : 'setup')
+    if (clean) await button(panel,'检查更新').waitFor()
+    assert.equal((await processes()).length,0)
+    await button(panel,'下一步').click()
+    await button(panel,'跳过，直接使用').or(button(panel,'开始使用')).click()
+    await button(panel,'权限模式').click()
+    await button(panel,'工作区编辑').click()
+    await button(panel,'选择模型和强度').click()
+    if (clean) {
+      await error.filter({hasText:/请先登录 TRAE/}).waitFor()
+      await button(panel,'打开助手设置').waitFor()
+      assert.equal((await processes()).length,0)
+      await shot('login')
+      console.log('无桌面版、无登录信息的 TRAE 安装、登录引导和进程回收通过')
+      return
+    }
+    const selected = panel.locator('.catalog .option[aria-pressed=true]')
+    await waitForResult(selected)
+    const options = panel.locator('.list .option[title]')
+    const initial = await selected.textContent()
+    const alternate = options.filter({hasNotText:initial}).first()
+    await alternate.click()
+    await waitForResult(selected.filter({hasText:await alternate.textContent()}))
+    await options.getByText(initial,{exact:true}).click()
+    await waitForResult(selected.filter({hasText:initial}))
+    await button(panel,'Plan').click()
+    await waitForResult(panel.locator('.modes button[aria-pressed=true]').filter({hasText:'Plan'}))
+    const clients = await processes()
+    assert.ok(clients.length)
+    console.log('TRAE models',await options.count(),'processes',clients.length,'private MiB',sum(clients))
+    await shot('models')
+    await button(panel,'选择模型和强度').click()
+    const input = panel.getByLabel('给助手发送消息')
+    async function ask(text, index) {
+      await input.fill(text)
+      await input.press('Enter')
+      const reply = panel.locator('.thread .reply').nth(index)
+      await waitForResult(reply)
+      await waitForResult(page.locator('#assistant-panel[data-busy=false]'))
+      return reply.innerText()
+    }
+    const response = await ask('只读查看 signal.c，告诉我采样周期和通道号，并给出源文件行号。仅用读取文件工具，不执行命令，不修改文件。请用中文简短回答。',0)
+    await shot('answer')
+    assert.match(response,/17/)
+    assert.match(response,/6/)
+    assert.equal(await readFile(code,'utf8'),original)
+    await button(page,'关闭助手').click()
+    await panel.waitFor({state:'hidden'})
+    await wait(1200)
+    assert.equal((await processes()).length,0)
+    await button(page,'Chert Agent').click()
+    await panel.locator('.thread .reply').first().waitFor()
+    assert.equal((await processes()).length,0)
+    const followUp = await ask('仅依据上一条回答，采样周期翻倍后是多少毫秒？不要调用工具，只回答数值和单位。',1)
+    await shot('resume')
+    assert.match(followUp,/34/)
+    assert.equal(await readFile(code,'utf8'),original)
+    console.log('TRAE read + resume verified, file unchanged')
+  } catch (reason) {
+    await shot('diagnostic')
+    if (process.argv.includes('--expect-trae-denied') && reason.message.includes('当前账号没有 TRAE CLI')) {
+      await button(panel,'打开助手设置').waitFor()
+      assert.doesNotMatch(await panel.innerText(),/Automatic continuation/)
+      assert.match(await panel.getByLabel('给助手发送消息').innerText(),/signal\.c/)
+      assert.equal(await readFile(code,'utf8'),original)
+      assert.equal((await processes()).length,0)
+      console.log('TRAE 权益不足，原问题保留，未修改文件，进程已退出')
+      return
+    }
+    throw reason
+  } finally { await app.close() }
+}
+
+async function cleanCli(agent) {
+  const kimi = agent === 'kimi'
+  const label = kimi ? 'Kimi Code' : 'DeepSeek Harness'
+  const { AgentPackages } = await import('../dist-shell/agentPackages.cjs')
+  const { createServer } = await import('node:http')
+  const { once } = await import('node:events')
+  if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('此安装验收需要 Windows x64。')
+  const packages = new AgentPackages(join(temp,'profile-'+agent,'agent-cli'))
+  const install = await packages.manage(agent,[root],1,'installCli',async()=>true,()=>{})
+  assert.equal(install.installed,true)
+  console.log('已在独立测试目录安装',label,install.version)
+  const home = join(temp,'home')
+  await mkdir(home)
+  const { skillStatus } = await import('../dist-shell/assistant.cjs')
+  assert.equal((await skillStatus(home,true)).installed,true)
+  const code = join(root,'signal.c')
+  const original = '#define CHANNEL_ID 3u\n#define SAMPLE_PERIOD_MS 10u\n\nunsigned sample_period(void) {\n    return SAMPLE_PERIOD_MS;\n}\n'
+  await writeFile(code,original)
+  const requests = []
+  const responses = ['我先核对采样周期的定义。','采样周期是 10 ms，我会只改这一项。',
+    '已将 **采样周期** 从 10 ms 改为 **20 ms**，保留了原来的通道号。\n\n修改位置 [signal.c:2](signal.c:2)。',
+    '通道号仍是 **3**，修改前的采样周期是 **10 ms**。']
+  const tools = kimi ? [
+    { name:'Read', input:{path:'signal.c'} },
+    { name:'Edit', input:{path:'signal.c',old_string:'SAMPLE_PERIOD_MS 10u',new_string:'SAMPLE_PERIOD_MS 20u'} },
+  ] : [
+    { name:'read', input:{file_path:'signal.c'} },
+    { name:'edit', input:{file_path:'signal.c',old_string:'SAMPLE_PERIOD_MS 10u',new_string:'SAMPLE_PERIOD_MS 20u',
+      sandbox_permissions:'workspace-write',justification:'只修改采样周期'} },
+  ]
+  const authorization = Promise.withResolvers()
+  const server = createServer(async (request,response) => {
+    if (kimi && request.url !== '/coding/v1/chat/completions') {
+      const route = new URL(request.url, 'http://127.0.0.1').pathname
+      const verify = 'http://127.0.0.1:' + server.address().port + '/verify'
+      let result = {}
+      if (route === '/api/oauth/device_authorization') result = {
+        device_code:'local-only',user_code:'TEST-1234',expires_in:180,interval:1,
+        verification_uri:verify,verification_uri_complete:verify+'?user_code=TEST-1234',
+      }
+      else if (route === '/api/oauth/token') {
+        await authorization.promise
+        result = {access_token:'chert-local-fixture',refresh_token:'local-refresh',expires_in:3600,token_type:'Bearer'}
+      } else if (route === '/coding/v1/models') {
+        result = {data:[{id:'kimi-for-coding',name:'Kimi for Coding',limit:{context:262144,output:16400}}]}
+      } else if (!['/coding/v1/client_configs','/coding/v1/me','/coding/v1/workspaces','/verify'].includes(route))
+        return response.writeHead(404).end()
+      response.setHeader('Content-Type','application/json')
+      return response.end(JSON.stringify(result))
+    }
+    if (request.method !== 'POST' || (!kimi && !request.url.startsWith('/anthropic/v1/messages'))) return response.writeHead(404).end()
+    if (request.headers['x-api-key'] !== 'chert-local-fixture' && request.headers.authorization !== 'Bearer chert-local-fixture')
+      return response.writeHead(401).end()
+    let data = ''
+    for await (const chunk of request) data += chunk
+    const body = JSON.parse(data)
+    const index = requests.length
+    requests.push(body)
+    const text = responses[index], tool = tools[index]
+    if (!text) return // Hold the last response until the user cancels.
+    if (kimi) {
+      response.writeHead(200,{'Content-Type':'text/event-stream'})
+      const send = (delta,finish_reason=null) => response.write('data: '+JSON.stringify({
+        id:'chatcmpl_'+index,object:'chat.completion.chunk',created:1780800000,model:body.model,
+        choices:[{index:0,delta,finish_reason}],...(finish_reason?{usage:{prompt_tokens:123,completion_tokens:26,total_tokens:149}}:{})})+'\n\n')
+      send({role:'assistant',content:text})
+      if(tool) send({tool_calls:[{index:0,id:'toolu_'+index,type:'function',function:{name:tool.name,arguments:JSON.stringify(tool.input)}}]})
+      send({},tool?'tool_calls':'stop')
+      response.end('data: [DONE]\n\n')
+      return
+    }
+    response.writeHead(200,{'Content-Type':'text/event-stream'})
+    const send = (type,fields) => response.write('event: '+type+'\ndata: '+JSON.stringify({type,...fields})+'\n\n')
+    send('message_start',{message:{id:'msg_'+index,type:'message',role:'assistant',model:body.model,content:[],
+      stop_reason:null,stop_sequence:null,usage:{input_tokens:123,output_tokens:1}}})
+    send('content_block_start',{index:0,content_block:{type:'text',text:''}})
+    send('content_block_delta',{index:0,delta:{type:'text_delta',text}})
+    send('content_block_stop',{index:0})
+    if (tool) {
+      send('content_block_start',{index:1,content_block:{type:'tool_use',id:'toolu_'+index,name:tool.name,input:{}}})
+      send('content_block_delta',{index:1,delta:{type:'input_json_delta',partial_json:JSON.stringify(tool.input)}})
+      send('content_block_stop',{index:1})
+    }
+    send('message_delta',{delta:{stop_reason:tool?'tool_use':'end_turn',stop_sequence:null},usage:{output_tokens:26}})
+    send('message_stop',{})
+    response.end()
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  let app
+  try {
+    const host = 'http://127.0.0.1:'+server.address().port
+    for (const key of Object.keys(env)) if (/^(KIMI|MOONSHOT|DEEPSEEK|DSH)_/i.test(key)) delete env[key]
+    const instance = await launch(agent,{
+      HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,DSH_HOME:join(home,'.dsh'),DSH_AGENTS_HOME:join(home,'.agents'),
+      DEEPSEEK_API_KEY:'',DEEPSEEK_BASE_URL:host+'/anthropic',
+      KIMI_CODE_HOME:join(home,'.kimi-code'),KIMI_DISABLE_TELEMETRY:'1',KIMI_CODE_REGION_MARKER:'off',
+      KIMI_CODE_OAUTH_HOST:host,KIMI_CODE_BASE_URL:host+'/coding/v1',NO_OPEN_BROWSER:'1',
+      PATH:process.env.SystemRoot+'\\System32;C:\\Program Files\\Git\\cmd',
+    },code)
+    app = instance.app
+    const { page } = instance
+    page.setDefaultTimeout(30000)
+    const panel = page.locator('#assistant-panel')
+    const shot = async (name,element=panel) => {
+      await page.mouse.move(50,90)
+      await element.screenshot({path:join(output,(kimi?'r13c-':'r13b-')+name+'.png'),animations:'disabled'})
+    }
+    if (!kimi) await app.evaluate(({BrowserWindow,shell})=>{
+      shell.openExternal = async url=>{
+        if (!/^http:\/\/127\.0\.0\.1:\d+\/\?token=/.test(url)) throw Error('配置地址必须是本机地址。')
+        const window = new BrowserWindow({show:false,webPreferences:{sandbox:true,nodeIntegration:false,contextIsolation:true,partition:'deepseek-test'}})
+        window.webContents.session.webRequest.onBeforeRequest((details,done)=>done({
+          cancel:!(/^(https?|ws):\/\/127\.0\.0\.1:/.test(details.url) || /^(data|blob):/.test(details.url))
+        }))
+        await window.loadURL(url)
+      }
+    })
+    await button(page,'Chert Agent').click()
+    await panel.locator('.choice').filter({hasText:label}).click()
+    const kimiProcesses = async () => (await sample(app.process().pid)).items.filter(item => /^kimi$/i.test(item.name))
+    if (kimi) {
+      await button(panel,'登录 Kimi Code').waitFor()
+      await shot('setup')
+      assert.equal((await kimiProcesses()).length,0)
+      const deviceCode = panel.locator('.device code').getByText('TEST-1234')
+      await button(panel,'登录 Kimi Code').click()
+      await deviceCode.waitFor()
+      await button(panel,'取消').click()
+      await button(panel,'登录 Kimi Code').waitFor()
+      await deviceCode.waitFor({state:'hidden'})
+      assert.equal(await button(panel,'已登录').count(),0)
+      await button(panel,'登录 Kimi Code').click()
+      await deviceCode.waitFor()
+      await shot('login')
+      authorization.resolve()
+      await button(panel,'已登录').waitFor()
+      assert.equal((await kimiProcesses()).length,0)
+    } else {
+      await button(panel,'配置 DeepSeek').waitFor()
+      await shot('setup')
+      const [config] = await Promise.all([
+        app.waitForEvent('window',{timeout:35000}),
+        button(panel,'配置 DeepSeek').click(),
+      ])
+      await button(panel,'关闭配置页').waitFor()
+      assert.match(await config.title(),/DeepSeek Harness/i)
+      const welcome = config.getByRole('button',{name:/^(继续|Continue)$/})
+      await welcome.waitFor({timeout:35000})
+      await welcome.click()
+      await config.getByRole('button',{name:/^(添加|Add).*API Key/i}).click()
+      const keyField = config.locator('input[type=password],input[placeholder*="API" i]').first()
+      await keyField.fill('chert-local-fixture')
+      await config.getByRole('button',{name:/保存.*继续|Save and continue/i}).click()
+      await keyField.waitFor({state:'hidden'})
+      await config.close()
+      await button(panel,'关闭配置页').click()
+    }
+    await button(panel,'下一步').click()
+    await button(panel,'开始使用').click()
+    await button(panel,'权限模式').click()
+    await button(panel,'请求批准').click()
+    await button(panel,'选择模型和强度').click()
+    if (kimi) {
+      await panel.locator('.catalog .option[aria-pressed=true]').filter({hasText:/kimi-for-coding/i}).waitFor()
+      assert.equal(await panel.locator('.agents button').count(), Object.keys(agents).length)
+      const connected = await kimiProcesses()
+      assert.ok(connected.length > 0)
+      console.log('Kimi 选择与登录结束后各 0 个进程，载入模型后',connected.length,'个进程，私有工作集',sum(connected),'MiB')
+      await shot('models')
+    } else {
+      const strength = panel.locator('input[aria-label="思考强度"]')
+      await strength.waitFor()
+      const model = panel.locator('.catalog .option').filter({hasText:/v4-pro/i}).first()
+      await model.click()
+      await panel.locator('.catalog .option[aria-pressed=true]').filter({hasText:/v4-pro/i}).waitFor()
+      await shot('models')
+      await strength.press('ArrowLeft')
+    }
+    await panel.locator('.model:not([disabled])').waitFor()
+    const input = panel.getByLabel('给助手发送消息')
+    await input.fill('把采样周期改成 20 ms，保留我的通道号。')
+    await input.press('Enter')
+    await button(panel,'仅本次允许').waitFor()
+    assert.equal(await readFile(code,'utf8'),original)
+    assert.match(await panel.locator('.permission').innerText(),/SAMPLE_PERIOD_MS 20u/)
+    if (kimi) {
+      assert.match(await panel.locator('.permission').innerText(),/修改 signal\.c/)
+      assert.doesNotMatch(await panel.innerText(),/已编辑 1 次/)
+    }
+    await shot('permission')
+    await button(panel,'仅本次允许').click()
+    await button(panel,'审阅变更 signal.c').waitFor()
+    assert.equal(await readFile(code,'utf8'),original.replace('10u','20u'))
+    assert.equal(await button(panel,'查看使用量').count(),0)
+    await shot('answer')
+    await button(panel,'审阅变更 signal.c').click()
+    const review = page.locator('.agent-review')
+    await button(review,'撤销修改').waitFor()
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setSize(1440,780))
+    await shot('review',page)
+    await button(review,'撤销修改').click()
+    await page.getByRole('alertdialog').getByText('撤销修改',{exact:true}).click()
+    await review.getByText('已撤销').waitFor()
+    assert.equal(await readFile(code,'utf8'),original)
+    assert.match(requests[0].model,kimi?/kimi-for-coding/:/pro/)
+    assert.ok(JSON.stringify(requests[0]).includes('chert-workbench'),'工作台技能未加载')
+    await button(panel,'查看上下文用量').click()
+    await panel.locator('.popup.context .meter').waitFor()
+    await shot('context')
+    if (kimi) {
+      await button(page, '切换主题').click()
+      await page.getByRole('menuitemradio', { name: /深色/ }).click()
+      await page.locator('html[data-theme=dark]').waitFor()
+      await button(panel,'选择模型和强度').click()
+      await panel.locator('.agents img[data-provider=kimi]').waitFor()
+      await shot('dark')
+      await button(panel,'选择模型和强度').click()
+    }
+    await page.evaluate(({root,agent})=>window.chert.assistant({action:'disconnect',root,agent}),{root,agent})
+    if (kimi) assert.equal((await kimiProcesses()).length,0)
+    await input.fill('刚才通道号和初始周期是多少？')
+    await input.press('Enter')
+    await panel.getByText(/通道号仍是/).waitFor()
+    assert.ok(JSON.stringify(requests.at(-1).messages).includes('保留我的通道号'))
+    await input.fill('现在停止测试')
+    await input.press('Enter')
+    for(let count=0;count<200 && requests.length<5;count++) await wait(50)
+    assert.equal(requests.length,5)
+    await button(panel,'停止回复').click()
+    await button(panel,'停止回复').waitFor({state:'hidden'})
+    if (kimi) {
+      const beforeClose = timer()
+      await button(page,'关闭助手').click()
+      for (let count=0;count<40 && (await kimiProcesses()).length;count++) await wait(100)
+      assert.equal((await kimiProcesses()).length,0)
+      console.log('关闭面板后确认 Kimi 进程清零，含采样耗时',beforeClose(),'ms')
+    }
+    console.log(label,'独立安装、配置入口、模型、工具、审阅撤销、重连续问和停止通过。授权和模型使用本机模拟服务。')
+  } finally {
+    authorization.resolve()
+    server.closeAllConnections()
+    server.close()
+    await app?.close()
+  }
+}
+
 try {
-  if (process.argv.includes('--live-cursor-usage')) await liveCursorUsage()
+  if (process.argv.includes('--clean-trae') || process.argv.includes('--live-trae')) await traeDesktop(process.argv.includes('--clean-trae'))
+  else if (process.argv.includes('--clean-kimi')) await cleanCli('kimi')
+  else if (process.argv.includes('--clean-deepseek')) await cleanCli('deepseek')
+  else if (process.argv.includes('--live-cursor-usage')) await liveCursorUsage()
   else if (process.argv.includes('--cursor-usage')) await exerciseCursorUsage()
   else if (process.argv.includes('--clean-cursor')) await cleanCursor()
   else if (process.argv.includes('--live-models')) await liveModels()
@@ -2782,7 +3144,7 @@ try {
   else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!['--reliability','--discovery','--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+  if (!['--live-trae','--clean-trae','--clean-kimi','--clean-deepseek','--reliability','--discovery','--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
     if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) {
       await exerciseCursorUsage()
       await exerciseContinuity()

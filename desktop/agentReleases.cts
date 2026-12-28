@@ -4,6 +4,7 @@ import { pipeline } from 'node:stream/promises'
 
 export const providers = {
   cursor: { label: 'Cursor', source: 'Cursor' },
+  trae: { label: 'TRAE', source: 'TRAE 中国版' },
   antigravity: { label: 'Antigravity', source: 'Google' },
   codex: { label: 'Codex', source: 'OpenAI · npm' },
   deepseek: { label: 'DeepSeek Harness', source: 'DeepSeek · npm / Node.js' },
@@ -119,16 +120,31 @@ export async function latest(id: Provider, parent: AbortSignal, request: Transpo
       || !data.url.includes('/' + data.version + '-')) invalid()
     return { version: data.version, artifact: { url: data.url, digest: data.sha512.toLowerCase(), algorithm: 'sha512' } }
   }
+  if (id === 'trae') {
+    const base = 'https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2'
+    const data = await json(base + '/public/stable/latest.json')
+    if (data?.product !== 'traecli' || data.schema_version !== 1 || data.distribution !== 'public' ||
+        data.channel !== 'public' || data.release_channel !== 'stable' || typeof data.version !== 'string' ||
+        !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(data.version) || !Array.isArray(data.artifacts)) invalid()
+    const files = data.artifacts.filter((item: { platform?: string }) => item?.platform === 'windows-x86_64')
+    const file = files[0]
+    const url = base + '/releases/' + data.version + '/traex-windows-x86_64.zip'
+    if (files.length !== 1 || file.layout_version !== 1 || file.compression !== 'zip' ||
+        file.filename !== 'traex-windows-x86_64.zip' || file.url !== url ||
+        typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(file.sha256)) invalid()
+    return { version: data.version, artifact: { url, digest: file.sha256.toLowerCase(), algorithm: 'sha256' } }
+  }
   if (id === 'kimi') {
     // GitHub's "latest" can refer to the desktop app in this repository.
     const { version } = await npm('@moonshot-ai/kimi-code')
-    const tag = '@moonshot-ai/kimi-code@' + version
-    const data = await json('https://api.github.com/repos/MoonshotAI/kimi-code/releases/tags/' + encodeURIComponent(tag))
-    const name = 'kimi-code-win32-x64.zip'
-    const asset = Array.isArray(data?.assets) && data.assets.find((item: { name?: string }) => item?.name === name)
-    if (data?.tag_name !== tag || data.draft || data.prerelease || !/^sha256:[a-f0-9]{64}$/.test(asset?.digest)) invalid()
-    const url = 'https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%40' + version + '/' + name
-    return { version, artifact: { url, digest: asset.digest.slice(7), algorithm: 'sha256' } }
+    if (version.includes('-')) invalid()
+    const tag = encodeURIComponent('@moonshot-ai/kimi-code@' + version)
+    const url = 'https://github.com/MoonshotAI/kimi-code/releases/download/' + tag + '/kimi-code-win32-x64.zip'
+    // GitHub's public API quota is shared by everyone behind the same proxy.
+    const checksum = (await text(url + '.sha256')).trim()
+    const digest = /^([a-f0-9]{64})[ \t]+\*?kimi-code-win32-x64\.zip$/i.exec(checksum)?.[1]
+    if (!digest) invalid()
+    return { version, artifact: { url, digest: digest.toLowerCase(), algorithm: 'sha256' } }
   }
   const name = id === 'codex' ? '@openai/codex' : '@deepseek-ai/dsh'
   const data = await npm(name)

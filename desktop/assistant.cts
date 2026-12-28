@@ -13,7 +13,15 @@ export { isProvider } from './agentReleases.cjs'
 export function supportsChat(agent: Provider): agent is Agent { return Object.hasOwn(agents, agent) }
 
 export async function locate(agent: Agent, roots: string[], packages?: AgentPackages) {
-  return await packages?.resolve(agent, roots) ?? executable(agent, roots)
+  if (agent === 'deepseek') {
+    const managed = await packages?.installed(agent, roots)
+    if (managed?.broken) throw Error('请在助手设置中修复 DeepSeek CLI。')
+    if (managed?.launch) return managed.launch
+  } else {
+    const file = await packages?.resolve(agent, roots)
+    if (file) return file
+  }
+  return executable(agent, roots)
 }
 
 const originalSkill = `---
@@ -68,7 +76,10 @@ export async function setupInfo(roots: string[], packages: AgentPackages) {
     try {
       const installed = await packages.installed(agent, roots)
       if (installed) return { ...info, managed: true, ...installed }
-      if (supportsChat(agent)) return { ...info, path: await executable(agent, roots) }
+      if (supportsChat(agent)) {
+        const cli = await executable(agent, roots)
+        return { ...info, path: typeof cli === 'string' ? cli : cli.args[0] }
+      }
       return info
     } catch (error) { return { ...info, error: (error as Error).message } }
   }))
@@ -142,11 +153,16 @@ async function preferences(path: string): Promise<Preferences> {
   }
 }
 
-async function projectKey(root: string, file: string) {
+type Cli = Awaited<ReturnType<typeof locate>>
+function cliName(file: Cli) {
+  return typeof file === 'string' ? file : [file.program, ...file.args].join('\n')
+}
+
+async function projectKey(root: string, file: Cli) {
   if (relative(root, await realpath(root)) !== '') throw Error('工程已变化，请重新打开。')
   const info = await stat(root, { bigint: true })
   if (!info.isDirectory()) throw Error('工程目录不存在。')
-  return createHash('sha256').update([file, info.dev, info.ino, info.birthtimeNs].join('\0')).digest('hex')
+  return createHash('sha256').update([cliName(file), info.dev, info.ino, info.birthtimeNs].join('\0')).digest('hex')
 }
 
 function validateTitle(value: unknown) {
@@ -356,7 +372,7 @@ export class Assistant {
         if (access === 'full') {
           const file = await locate(agent, client.roots, this.packages)
           trusted = await projectKey(root, file)
-          if (!client.current() || !await client.confirmFull(agents[agent].label, file))
+          if (!client.current() || !await client.confirmFull(agents[agent].label, cliName(file)))
             return { cancelled: true, access: old.access }
           if (trusted !== await projectKey(root, file)) throw Error('工程已变化，请重新打开。')
         }
@@ -438,7 +454,7 @@ export class Assistant {
       if (relative(root, await realpath(root)) !== '' || !valid()) throw Error('工程已关闭或变化。')
       if (agent === 'cursor') {
         const identity = await projectKey(root, file)
-        if (!valid() || !await client.confirmCursor(identity, file)) return { cancelled: true }
+        if (!valid() || !await client.confirmCursor(identity, cliName(file))) return { cancelled: true }
         if (!valid() || await projectKey(root, file) !== identity || await locate(agent, client.roots, this.packages) !== file || !valid())
           throw Error('工程或 Cursor CLI 已变化，请重新连接。')
       }

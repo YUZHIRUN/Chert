@@ -224,10 +224,28 @@ handle('assistant', async (state, query) => {
       const controller = new AbortController()
       agentLogin = { owner: win.id, controller }
       try {
-        const { loginAgent } = await import('./cursorCli.cjs')
         const file = await locate(agent, workspace.roots, packages)
         if (!enabled() || controller.signal.aborted) return { cancelled: true }
-        await loginAgent(file, agent === 'cursor', controller.signal)
+        if (typeof file !== 'string') {
+          const { configureDeepSeek } = await import('./deepseekCli.cjs')
+          await configureDeepSeek(file, controller.signal, async url => {
+            if (!enabled() || controller.signal.aborted) return
+            await shell.openExternal(url)
+            if (enabled() && !controller.signal.aborted)
+              win.webContents.send('chert:assistantEvent', { type:'cliProgress', agent, stage:'在浏览器中配置 DeepSeek' })
+          })
+          return { cancelled:true }
+        }
+        if (agent === 'kimi') {
+          const { loginKimi } = await import('./kimiCli.cjs')
+          await loginKimi(file, controller.signal, deviceCode => {
+            if (enabled() && !controller.signal.aborted)
+              win.webContents.send('chert:assistantEvent', { type: 'cliProgress', agent, stage: '等待浏览器授权', deviceCode })
+          })
+        } else {
+          const { loginAgent } = await import('./cursorCli.cjs')
+          await loginAgent(file, agent, controller.signal, agent === 'trae' && query.enterprise === true)
+        }
         return { loggedIn: true }
       } catch (error) {
         if (controller.signal.aborted) return { cancelled: true }
@@ -317,7 +335,9 @@ handle('assistant', async (state, query) => {
     },
     confirmFull: (label, file) => confirmAction(state, {
       title: '允许 ' + label + ' 完全访问？',
-      detail: query.root + '\n' + file + '\n将关闭 CLI 沙箱和操作审批，助手可读写工程外文件并执行命令。此选择将在此工程中保留。',
+      detail: query.root + '\n' + file + (query.agent === 'kimi'
+        ? '\nKimi 将自动批准包括敏感操作在内的工具调用，仍遵守明确的拒绝规则。此选择将在此工程中保留。'
+        : '\n将关闭 CLI 沙箱和操作审批，助手可读写工程外文件并执行命令。此选择将在此工程中保留。'),
       confirmLabel: '允许完全访问', cancelLabel: '取消',
     }),
     send: event => {

@@ -196,7 +196,7 @@ onBeforeUnmount(() => {
         </form>
         <template v-else>
           <button class="open" :title="entry.title" :aria-current="selected(entry)" :disabled="loading" @click="$emit('choose',entry)">
-            <img alt="" :src="logos[entry.lastAgent || entry.agent]" :class="entry.lastAgent || entry.agent" />
+            <img alt="" :data-provider="entry.lastAgent || entry.agent" :src="logos[entry.lastAgent || entry.agent]" :class="entry.lastAgent || entry.agent" />
             <span><b>{{ entry.title }}</b><small><em v-if="attention(entry)" class="attention">{{ attention(entry) }}</em><em v-if="entry.draft">草稿</em>{{ names[entry.lastAgent || entry.agent] }}<template v-if="entry.count"> · {{ entry.count }} 轮</template>
               <template v-if="entry.updated"> · {{ date.format(entry.updated) }}</template></small></span>
           </button>
@@ -207,7 +207,7 @@ onBeforeUnmount(() => {
       <button class="more" v-if="matches.length > limit" @click="limit+=40">显示更多</button>
       <div v-if="hits.length" class="group">{{ only ? '当前会话' : '消息' }}</div>
       <button v-for="hit in hits" :key="hit.agent + hit.key + hit.turn" class="hit" :disabled="loading || !!editor" @click="$emit('choose',hit)">
-        <span class="caption"><img alt="" :src="logos[hit.speaker || hit.agent]"/><b>{{ hit.title }}</b>
+        <span class="caption"><img alt="" :data-provider="hit.speaker || hit.agent" :src="logos[hit.speaker || hit.agent]"/><b>{{ hit.title }}</b>
           <span>第 {{ hit.position }} 轮 · {{ hit.role }}</span></span>
         <span class="snippet">{{ snippet(hit,hit.prefix) }}<mark>{{ hit.match }}</mark>{{ snippet(hit,hit.suffix) }}</span>
       </button>

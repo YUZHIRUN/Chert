@@ -9,14 +9,20 @@ import { latest } from '../dist-shell/agentReleases.cjs'
 
 const local = new AbortController().signal
 const fixtures = {
-  cursor: '2026.12.23-abc1234', codex: '1.2.3', antigravity: '1.2.3', kimi: '1.2.3', deepseek: '0.3.0-rc.4',
+  cursor: '2026.12.23-abc1234', trae:'0.226.0', codex: '1.2.3', antigravity: '1.2.3', kimi: '1.2.3', deepseek: '0.3.0-rc.4',
 }
 const cursorRoot = 'https://downloads.cursor.com/lab/'
 const archive = cursorRoot + fixtures.cursor + '/windows/x64/agent-cli-package.zip'
 const integrity = 'sha512-' + Buffer.alloc(64, 1).toString('base64')
 const codex = { name:'@openai/codex', version:'1.2.3-win32-x64', dist:{ integrity,
   tarball:'https://registry.npmjs.org/@openai/codex/-/codex-1.2.3-win32-x64.tgz' } }
+const traeBase = 'https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/v2'
+const traeManifest = traeBase + '/public/stable/latest.json'
+const traeFile = {platform:'windows-x86_64',filename:'traex-windows-x86_64.zip',compression:'zip',layout_version:1,
+  url:traeBase + '/releases/' + fixtures.trae + '/traex-windows-x86_64.zip',sha256:'3'.repeat(64)}
 const release = {
+  [traeManifest]: {product:'traecli',schema_version:1,distribution:'public',channel:'public',release_channel:'stable',
+    version:fixtures.trae,artifacts:[traeFile]},
   'https://cursor.com/install': 'DOWNLOAD_URL="' + cursorRoot + fixtures.cursor + '/ignored"',
   [archive+'.sha256']: '1'.repeat(64) + '  agent-cli-package.zip',
   'https://registry.npmjs.org/@openai%2fcodex/latest': { name:'@openai/codex', version:'1.2.3' },
@@ -25,8 +31,8 @@ const release = {
     dist:{ integrity, tarball:'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.3.0-rc.4.tgz' } },
   'https://nodejs.org/dist/latest-v26.x/SHASUMS256.txt':'2'.repeat(64) + '  node-v26.1.2-win-x64.zip',
   'https://registry.npmjs.org/@moonshot-ai%2fkimi-code/latest':{name:'@moonshot-ai/kimi-code',version:'1.2.3'},
-  'https://api.github.com/repos/MoonshotAI/kimi-code/releases/tags/%40moonshot-ai%2Fkimi-code%401.2.3': {
-    tag_name:'@moonshot-ai/kimi-code@1.2.3', assets:[{ name:'kimi-code-win32-x64.zip',digest:'sha256:'+'1'.repeat(64) }] },
+  'https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai%2Fkimi-code%401.2.3/kimi-code-win32-x64.zip.sha256':
+    '1'.repeat(64) + '  kimi-code-win32-x64.zip\n',
 }
 const google = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json'
 release[google] = {version:'1.2.3',url:'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.2.3-1/windows-x64/cli_windows_x64.exe',
@@ -41,13 +47,21 @@ await assert.rejects(latest('cursor',local,async()=>new Response('<html>install<
 await assert.rejects(latest('antigravity',local,async()=>respond({...release[google],url:'https://example.org/other.exe'})),/发布信息/)
 await assert.rejects(latest('codex',local,async url=>respond(url.endsWith('latest') ? release[url] :
   {...codex, dist:{...codex.dist,tarball:'https://example.com/app.tgz'}})),/发布信息/)
+for (const checksum of ['broken', '0'.repeat(64) + '  kimi-desktop-win32-x64.zip', '1'.repeat(64) + '  kimi-code-win32-x64.zip\nextra']) {
+  await assert.rejects(latest('kimi',local,async url => respond(url.endsWith('latest') ? release[url] : checksum)),/发布信息/)
+}
+for (const patch of [{channel:'private'},{version:'../0.226.0'},{artifacts:[traeFile,traeFile]},
+  ...[{url:'https://example.org/bad'},{sha256:''},{layout_version:2},{platform:'windows-aarch64'}]
+    .map(change=>({artifacts:[{...traeFile,...change}]}))]) {
+  await assert.rejects(latest('trae',local,async()=>respond({...release[traeManifest],...patch})),/发布信息/)
+}
 let cancelled=false
 await assert.rejects(latest('cursor',local,async()=>new Response(new ReadableStream({
   start(controller) { controller.enqueue(new Uint8Array(1024 * 1024 + 1)) },
   cancel() { cancelled=true },
 }))),/大小限制/)
 assert.equal(cancelled,true)
-console.log('五个发布渠道的版本解析、超大响应中止、无效安装页和非官方来源拒绝通过。')
+console.log('六个发布渠道的版本解析、超大响应中止、无效安装页和非官方来源拒绝通过。')
 
 async function installation() {
   const root = await mkdtemp(join(tmpdir(),'chert-cli-check-'))
