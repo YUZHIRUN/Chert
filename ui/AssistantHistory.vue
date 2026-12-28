@@ -4,7 +4,7 @@ import { Check, Pencil, Search, Trash2, X } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 import { logos, names } from './assistantAgents.js'
 
-const props = defineProps({ agent: String, session: String, request: Function })
+const props = defineProps({ agent: String, session: String, request: Function, drafts: Array })
 const emit = defineEmits(['close', 'choose', 'deleted', 'renamed'])
 const entries = shallowRef([])
 const loading = ref(false)
@@ -18,8 +18,11 @@ const card = ref(null)
 const search = ref(null)
 const matches = computed(() => {
   const text = filter.value.trim().toLowerCase()
-  return entries.value.filter(entry => (entry.title + ' ' + entry.agent).toLowerCase().includes(text))
+  const drafts = new Set(props.drafts.map(item => item.key))
+  const rows = entries.value.map(entry => ({ ...entry, draft: drafts.has(entry.key) }))
+  return [...props.drafts.filter(item => item.unsent).map(item => ({...item,draft:true})), ...rows].filter(entry => (entry.title + ' ' + entry.agent + ' ' + (entry.lastAgent || '')).toLowerCase().includes(text))
 })
+const same = (left,right) => left?.agent === right.agent && left?.key === right.key
 const selected = entry => props.agent === entry.agent && props.session === entry.key
 const date = new Intl.DateTimeFormat('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' })
 
@@ -54,12 +57,12 @@ async function save(entry) {
   notice.value = ''
   try {
     const name = title.value.trim()
-    await props.request(mode.value, { agent: entry.agent, session: entry.key, title: name })
+    if (!entry.unsent) await props.request(mode.value, { agent: entry.agent, session: entry.key, title: name })
     if (mode.value === 'deleteSession') {
-      entries.value = entries.value.filter(item => item !== entry)
+      entries.value = entries.value.filter(item => !same(item, entry))
       emit('deleted', entry.key, selected(entry))
     } else {
-      entries.value = entries.value.map(item => item === entry ? { ...entry, title: name } : item)
+      entries.value = entries.value.map(item => same(item, entry) ? { ...entry, title: name } : item)
       if (selected(entry)) emit('renamed', name)
     }
     await edit(null)
@@ -92,7 +95,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
     <p v-else-if="!matches.length">{{ loading ? '正在读取…' : filter ? '没有匹配的会话' : '本工程还没有会话' }}</p>
     <div class="results">
       <div v-for="entry in matches.slice(0,limit)" :key="entry.agent + entry.key" class="entry" :class="{ selected:selected(entry) }">
-        <form v-if="editor?.key === entry.key && editor.agent === entry.agent" @submit.prevent="save(entry)">
+        <form v-if="same(editor,entry)" @submit.prevent="save(entry)">
           <div v-if="mode === 'renameSession'" class="rename">
             <input aria-label="会话名称" maxlength="80" v-model="title" :disabled="loading" />
             <button type="submit" aria-label="保存名称" :disabled="loading || !title.trim()"><Check/></button>
@@ -106,11 +109,11 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
         </form>
         <template v-else>
           <button class="open" :title="entry.title" :aria-current="selected(entry)" :disabled="loading" @click="$emit('choose',entry)">
-            <img alt="" :src="logos[entry.agent]" :class="entry.agent" />
-            <span><b>{{ entry.title }}</b><small>{{ names[entry.agent] }} · {{ entry.count }} 轮
+            <img alt="" :src="logos[entry.lastAgent || entry.agent]" :class="entry.lastAgent || entry.agent" />
+            <span><b>{{ entry.title }}</b><small><em v-if="entry.draft">草稿</em>{{ names[entry.lastAgent || entry.agent] }}<template v-if="entry.count"> · {{ entry.count }} 轮</template>
               <template v-if="entry.updated"> · {{ date.format(entry.updated) }}</template></small></span>
           </button>
-          <button class="action" title="重命名" :aria-label="'重命名 ' + entry.title" :disabled="loading" @click="edit(entry,'renameSession')"><Pencil/></button>
+          <button v-if="!entry.unsent" class="action" title="重命名" :aria-label="'重命名 ' + entry.title" :disabled="loading" @click="edit(entry,'renameSession')"><Pencil/></button>
           <button class="action danger" title="删除" :aria-label="'删除 ' + entry.title" :disabled="loading" @click="edit(entry,'deleteSession')"><Trash2/></button>
         </template>
       </div>
@@ -120,6 +123,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
 </template>
 
 <style scoped>
+em { font-style:normal; margin-right:6px; color:var(--accent-text); }
 section { position:absolute; z-index:10; inset:42px 8px auto; max-height:min(70%,492px); display:flex; flex-direction:column; gap:8px; padding:10px; background:var(--panel); border:1px solid var(--line); border-radius:13px; box-shadow:0 10px 30px #0002,0 2px 6px #0001; }
 header, label, button, .entry, .rename, .remove { display:flex; align-items:center; }
 header { color:var(--title); justify-content:space-between; padding-left:6px; }

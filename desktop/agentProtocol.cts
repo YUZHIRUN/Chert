@@ -62,6 +62,7 @@ export type AgentEvent =
   | { type: 'approval'; token: string; details: string }
   | { type: 'ready'; version: string }
   | { type: 'quotaChanged' }
+  | { type: 'steerReady'; enabled: boolean }
 
 function failure(message: unknown) {
   const text = String(message ?? '')
@@ -83,6 +84,7 @@ export class AgentLink {
   private version = ''
   private session = ''
   private turn = ''
+  private acpSteering = false
   private active = false
   private cancelled = false
   private text = ''
@@ -192,6 +194,7 @@ export class AgentLink {
     if (this.acp) {
       if (hello.protocolVersion !== 1) throw Error('不兼容的 ACP 协议版本。')
       const capabilities = hello.agentCapabilities
+      this.acpSteering = hello._meta?.steering?.supported === true
       this.images = capabilities?.promptCapabilities?.image === true
       this.canResume = !!capabilities?.sessionCapabilities?.resume || !!capabilities?.loadSession
       if (previous && !this.canResume) throw Error('此版本不能恢复对话，请新建对话。')
@@ -262,6 +265,7 @@ export class AgentLink {
     this.messageId = ''
     try {
       if (this.acp) {
+        if (this.acpSteering) this.emit({ type: 'steerReady', enabled: true })
         const result = await this.call('session/prompt', {
           sessionId: this.session, prompt: [{ type: 'text', text: input },
             ...images.map(image => ({ type: 'image', mimeType: image.mimeType, data: image.data }))],
@@ -286,6 +290,7 @@ export class AgentLink {
     } finally {
       clearTimeout(this.stopTimer)
       this.active = false
+      this.emit({ type: 'steerReady', enabled: false })
       this.items.clear()
       this.changes.clear()
       this.turn = ''
@@ -294,6 +299,24 @@ export class AgentLink {
       this.activity.flush()
       this.flush()
       this.dismissApprovals()
+    }
+  }
+
+  async steer(text: string) {
+    if (!this.active || this.cancelled || !this.connected) throw Error('本轮已结束，追加内容未发送。')
+    if (this.acp) {
+      if (!this.acpSteering) throw Error('当前助手不支持即时追加。')
+      const result = await this.call('_session/steering', {
+        sessionId: this.session, prompt: [{ type: 'text', text }],
+      }, 10000)
+      if (result.outcome !== 'injected') throw Error('助手未确认追加，请检查当前回复。')
+    } else {
+      const turn = this.turn
+      if (!turn) throw Error('请等待当前回合开始。')
+      const result = await this.call('turn/steer', {
+        threadId: this.session, expectedTurnId: turn, input: [{ type: 'text', text, text_elements: [] }],
+      }, 10000)
+      if (result.turnId !== turn) throw Error('未能确认追加到当前回合，请检查回复。')
     }
   }
 
@@ -397,6 +420,7 @@ export class AgentLink {
   private beginTurn(id: unknown) {
     if (!this.turn && typeof id === 'string' && id) {
       this.turn = id
+      if (!this.cancelled) this.emit({ type: 'steerReady', enabled: true })
       if (this.cancelled) this.interrupt()
       for (const packet of this.early.splice(0)) {
         if ((packet.params.turnId ?? packet.params.turn?.id) === id) this.receive(packet)

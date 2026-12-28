@@ -1,12 +1,12 @@
 <script setup>
 import { logos, names } from './assistantAgents.js'
 import { computed, h, ref, watch } from 'vue'
-import { Check, ChevronRight, Copy, FileCode, LoaderCircle, CircleAlert, FileText, SquareTerminal, ListChecks, Wrench, RotateCw, Search, BookOpen } from '@lucide/vue'
+import { Check, ChevronRight, Copy, FileCode, LoaderCircle, CircleAlert, FileText, SquareTerminal, ListChecks, Wrench, RotateCw, Pencil, Search, BookOpen } from '@lucide/vue'
 import { renderMessage } from './assistantMarkdown.js'
 import { messageParts } from './assistantAttachments.js'
 
-const props = defineProps({ turn: Object, live: Boolean, agent: String, project: String })
-const emit = defineEmits(['open-file','error','review'])
+const props = defineProps({ turn: Object, live: Boolean, editable: Boolean, agent: String, project: String })
+const emit = defineEmits(['open-file','error','review','retry'])
 const copied = ref(false)
 const expanded = ref(new Set())
 function toggle(key, event) {
@@ -104,17 +104,22 @@ const timeline = computed(() => {
 <template>
   <article>
     <div v-if="turn.first && !live" class="separator">新对话</div>
-    <div class="question">
+    <div class="prompt-row">
+      <button v-if="editable" title="编辑并重发" aria-label="编辑并重发" @click="$emit('retry','edit')"><Pencil/></button>
+      <div class="question">
       <template v-for="(part,index) in question" :key="index">
         <span v-if="part.inline" class="inline agent-reference" :title="part.name"><span class="reference-label">{{ part.label }}</span></span>
         <span v-else-if="part.name" :title="part.name"><FileText/>{{ part.label }}</span>
         <template v-else>{{ part.text }}</template>
       </template>
     </div>
+    </div>
+    <div v-for="(instruction,index) in turn.steers" :key="index" class="question instruction" aria-label="追加指令" title="追加指令">{{ instruction }}</div>
     <div class="author"><img :src="logos[agent]" alt="">{{ names[agent] }}
       <small v-if="turn.model">{{ turn.model }}</small>
       <span v-if="live" class="typing" role="status" aria-label="正在回复"><i/><i/><i/></span>
       <small v-if="turn.stopped">已停止</small>
+      <button v-if="editable" title="重新生成" aria-label="重新生成" @click="$emit('retry','retry')"><RotateCw/></button>
       <button v-if="!live && turn.text" title="复制回复" aria-label="复制回复" @click="copy"><Check v-if="copied"/><Copy v-else /></button>
     </div>
     <details class="outline" v-if="turn.summary">
@@ -192,8 +197,8 @@ const timeline = computed(() => {
 article { flex:none; min-width:0; overflow-wrap:anywhere; margin-bottom:16px; line-height:1.62; color:var(--text); }
 article:first-of-type .separator { display:none; }
 .separator { font-size:11px; text-align:center; color:var(--muted); margin:0 0 14px; }
-.question { margin:0 0 10px auto; padding:9px 12px; background:color-mix(in srgb,var(--selected) 66%,transparent); border-radius:12px 12px 4px 12px; width:fit-content; max-width:94%; white-space:pre-wrap; max-height:205px; overflow:auto; }
-.question > span:not(.inline) { display:flex; gap:5px; align-items:center; font-size:11px; color:var(--accent-text); margin-top:5px; }
+.question { margin:0 0 10px auto; padding:9px 12px; background:var(--agent-bubble); border-radius:12px 12px 4px 12px; width:fit-content; max-width:94%; white-space:pre-wrap; max-height:205px; overflow:auto; }
+.question > span:not(.inline) { display:flex; gap:5px; align-items:center; font-size:11px; color:var(--muted); margin-top:5px; }
 .question:has(.inline) { text-wrap:balance; }
 .question span.inline { padding:0 5px; overflow-wrap:anywhere; }
 .author,button,.step,.waiting,summary,.file-row { display:flex; align-items:center; gap:7px; min-width:0; }
@@ -207,7 +212,11 @@ article:first-of-type .separator { display:none; }
   @keyframes pulse { 0%,80%,100% {opacity:.25} 40% {opacity:1} }
 }
 .author img { height:16px; width:16px; }
-.author button { margin-left:auto; }
+.author button:first-of-type { margin-left:auto; }
+.prompt-row { display:flex; justify-content:flex-end; align-items:flex-start; gap:4px; }
+.prompt-row .question { margin-left:0; min-width:0; }
+.prompt-row button { flex:none; margin-top:4px; opacity:0; }
+.prompt-row:hover button,.prompt-row button:focus-visible { opacity:1; }
 .author small,.trace .detail,.file-row button span,.file-row button small,.summary,.command span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 svg { width:14px; height:14px; flex:none; }
 small,button,.waiting,.patch { font-size:12px; color:var(--muted); font-weight:400; }
@@ -245,15 +254,15 @@ summary:hover { color:var(--accent-text); }
 .step-body pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:7px; font-size:11px; max-height:145px; }
 .reply { min-width:0; }
 .plain { white-space:pre-wrap; }
-.timeline :deep(.source-link) { display:inline; padding:0 3px; background:color-mix(in srgb,var(--selected) 55%,transparent); border-radius:4px; color:var(--accent-text); font:inherit; font-size:.94em; vertical-align:baseline; overflow-wrap:anywhere; text-align:left; }
-.timeline :deep(.source-link:hover) { background:var(--selected); text-decoration:underline; }
+.timeline :deep(.source-link) { display:inline; padding:0 3px; background:var(--agent-chip); border-radius:4px; box-shadow:inset 0 0 0 1px var(--fine); color:var(--title); font:inherit; font-size:.94em; vertical-align:baseline; overflow-wrap:anywhere; text-align:left; }
+.timeline :deep(.source-link:hover) { background:var(--selected); color:var(--accent-text); text-decoration:underline; }
 .timeline :deep(.formatted > :last-child) { margin-bottom:0; }
 .timeline :deep(blockquote) { margin:5px 0; border-left:2px solid var(--line); padding-left:10px; color:var(--muted); }
 .timeline :deep(p),.timeline :deep(ul),.timeline :deep(ol) { margin:0 0 .55em; }
 .timeline :deep(ul),.timeline :deep(ol) { padding-left:1.6em; }
 .timeline :deep(:is(h1,h2,h3,h4,h5,h6)) { font-size:14px; margin:12px 0 4px; color:var(--title); }
 .timeline :deep(code),pre { font:12px/1.6 'JetBrains Mono',Consolas,monospace; }
-.timeline :deep(code) { background:var(--hover); padding:1px 3px; border-radius:4px; }
+.timeline :deep(code) { background:var(--agent-chip); padding:1px 3px; border-radius:4px; }
 .timeline :deep(pre code) { padding:0; background:none; }
 .timeline :deep(pre),pre { background:var(--canvas); border:1px solid var(--fine); padding:10px; border-radius:7px; overflow:auto; max-height:300px; }
 .timeline :deep(table) { display:block; overflow:auto; border-collapse:collapse; }

@@ -33,10 +33,8 @@ function select(agent) {
 
 function description(item) {
   if (item.broken) return '需要修复'
-  if (item.managed) return item.version
-  if (!item.path) return item.chat ? '未安装' : info.value?.supported ? '可安装' : '暂不支持'
-  if (item.agent === 'cursor' && item.path.toLowerCase().includes('\\orca\\agent-runtimes\\')) return 'Orca 随附'
-  return '本机已有'
+  if (item.path) return '已安装'
+  return info.value?.supported ? '未安装' : '暂不支持'
 }
 
 async function run(action) {
@@ -106,10 +104,10 @@ onBeforeUnmount(() => {
         <div class="choices">
           <button v-for="item in info?.choices" :key="item.agent" class="choice"
             :aria-pressed="selected === item.agent" :disabled="!!pending" @click="select(item.agent)">
-            <img v-if="logos[item.agent]" class="avatar" :src="logos[item.agent]" alt="">
+            <img v-if="logos[item.agent]" class="avatar" :class="{ kimi: item.agent === 'kimi' }" :src="logos[item.agent]" alt="">
             <Terminal v-else class="avatar" />
             <strong>{{ item.label }}</strong>
-            <small :title="item.path || item.error">{{ description(item) }}</small>
+            <small :title="[item.version, item.path, item.error].filter(Boolean).join('\n')">{{ description(item) }}</small>
             <CheckCircle2 v-if="selected === item.agent" />
           </button>
         </div>
@@ -125,7 +123,7 @@ onBeforeUnmount(() => {
           </div>
           <template v-else>
             <div class="line">
-              <small>{{ choice.managed || !choice.path ? '来源 · ' + choice.source : '使用已有 CLI' }}</small>
+              <small v-if="choice.managed || !choice.path">{{ choice.managed && choice.version ? choice.version : choice.source }}</small>
               <template v-if="choice.managed">
                 <button v-if="choice.broken || update" @click="run('installCli')">{{ choice.broken ? '修复' : '更新至 ' + update }}</button>
                 <button v-else @click="run('checkCli')">{{ notice || '检查更新' }}</button>
@@ -198,10 +196,12 @@ button :deep(svg),.login > svg { flex:none; width:15px; height:15px; }
 .choice small,.line small,.scope { color:var(--muted); font-size:12px; }
 .choice small { max-width:47%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .choice[aria-pressed=true] { border-color:var(--primary); background:var(--selected); color:var(--accent-text); }
-.skill-icon { flex:none; display:grid; place-items:center; border-radius:10px; background:var(--selected); color:var(--accent-text); }
+.skill-icon { flex:none; display:grid; place-items:center; border-radius:10px; background:var(--agent-chip); color:var(--text); }
 .choice .avatar { width:21px; height:21px; margin:0 2px; flex:none; object-fit:contain; }
 .line { margin:9px 0; color:var(--muted); font-size:12px; min-height:32px; flex-wrap:wrap; }
-.line > :first-child { margin-right:auto; }
+:global(html[data-theme='dark'] .wizard .choice .avatar.kimi) { content:url('./kimi-dark.svg'); }
+.line > small { margin-right:auto; }
+.line > button:only-child { margin-left:auto; }
 .line button { color:var(--accent-text); font-size:12px; }
 .transfer progress { display:block; width:100%; height:4px; accent-color:var(--primary); }
 .skill-icon { width:43px; height:43px; margin-bottom:15px; }

@@ -12,6 +12,12 @@ const short = (value: unknown) => typeof value === 'string' ? value.trim().slice
 const array = (items: unknown): Packet[] => Array.isArray(items) ? items.filter(item => item && typeof item === 'object').slice(0, 200) : []
 const resetTime = (value: number) => Number.isFinite(value) && value > 0 && value < 8e15 ? value : undefined
 
+export function antigravityUsageError(stderr: string, timedOut: boolean) {
+  if (timedOut) return '用量查询超时，请重试。'
+  if (/not (?:currently )?available in your location/i.test(stderr)) return 'Antigravity 暂不支持当前地区。'
+  return '暂时无法获取用量，请稍后重试。'
+}
+
 export function googleLimits(response: Packet) {
   const limits: Limit[] = []
   for (const group of array(response.command?.data?.groups)) {
@@ -262,9 +268,9 @@ export class SessionControls {
       const limits = await new Promise<Limit[]>((resolve, reject) => {
         this.reading = execFile(this.file, ['usage', '--json'], {
           cwd: this.root, windowsHide: true, encoding: 'utf8', timeout: 12000, maxBuffer: 524288,
-        }, (error, output) => {
+        }, (error, output, stderr) => {
           this.reading = undefined
-          if (error) return reject(Error('无法获取用量，请检查 CLI 版本和登录方式。'))
+          if (error) return reject(Error(antigravityUsageError(stderr, error.killed === true)))
           try { resolve(googleLimits(JSON.parse(output))) }
           catch { reject(Error('无法读取 Antigravity 用量。')) }
         })

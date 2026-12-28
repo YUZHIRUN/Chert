@@ -107,7 +107,7 @@ function fake(agent, access = 'ask') {
   child.stdin.on('data', chunk => calls.push(JSON.parse(chunk)))
   child.stdin.on('end', () => child.emit('close', 0))
   const link = new AgentLink(agent, process.cwd(), '', event => events.push(event), () => child, access)
-  const connect = async () => {
+  const connect = async (steering = false) => {
     const opening = link.connect('')
     if (agent === 'codex') {
       answer(1, { userAgent: 'Codex' })
@@ -120,7 +120,7 @@ function fake(agent, access = 'ask') {
       answer(start.id, { thread: { id: 'session' }, cwd: process.cwd(), approvalPolicy:start.params.approvalPolicy,
         approvalsReviewer:start.params.approvalsReviewer, sandbox: {type:sandbox[1]} })
     } else {
-      answer(1, { protocolVersion: 1, agentCapabilities: { loadSession:true, promptCapabilities:{ image:true } } })
+      answer(1, { protocolVersion: 1, _meta:{steering:{supported:steering}}, agentCapabilities: { loadSession:true, promptCapabilities:{ image:true } } })
       const start = await next('session/new')
       assert.deepEqual(start.params.mcpServers, [])
       answer(start.id, { sessionId:'session', configOptions:[{id:'mode',currentValue:'default',options:[{value:'auto'}]}] })
@@ -365,6 +365,23 @@ if (process.platform === 'win32') {
   await link.close()
 }
 {
+  const {link,connect,answer,next} = fake('antigravity')
+  await connect(true)
+  const current = link.prompt('检查输入范围')
+  const initial = await next('session/prompt')
+  const direct = link.steer('只读')
+  const request = await next('_session/steering')
+  assert.deepEqual(request.params,{sessionId:'session',prompt:[{type:'text',text:'只读'}]})
+  answer(request.id,{outcome:'injected'})
+  await direct
+  const failure = link.steer('不允许自动重试')
+  answer((await next('_session/steering')).id,{outcome:'promptRequired'})
+  await assert.rejects(failure,/未确认/)
+  answer(initial.id,{stopReason:'end_turn'})
+  await current
+  await link.close()
+}
+{
   const { link, events, calls, send, answer, next, connect } = fake('codex')
   await connect()
   const input = link.prompt('first')
@@ -515,7 +532,10 @@ console.log('双协议握手、消息分片、单次授权与拒绝、取消、�
   } finally { await rm(home,{recursive:true,force:true}) }
 }
 {
-  const { SessionControls, googleLimits } = await import('../dist-shell/assistantOptions.cjs')
+  const { SessionControls, googleLimits, antigravityUsageError } = await import('../dist-shell/assistantOptions.cjs')
+  assert.equal(antigravityUsageError('Eligibility check failed: it is not currently available in your location.',false), 'Antigravity 暂不支持当前地区。')
+  assert.match(antigravityUsageError('',true), /超时/)
+  assert.equal(antigravityUsageError('unknown failure: private information',false), '暂时无法获取用量，请稍后重试。')
   const cli = {
     accountId: 'test',
     rateLimits: { limitId: 'codex', primary: { usedPercent: 23, windowDurationMins: 300, resetsAt: 1900000000 } },
@@ -709,6 +729,7 @@ async function checkRestore() {
         releaseUsage = () => reply({rateLimits:{primary:{usedPercent:20,windowDurationMins:300}}})
         waitForUsage?.()
       }
+      if (method === 'turn/steer') reply({turnId:'step'})
       if (method === 'turn/start') {
         reply({turn:{id:'step'}})
         complete = () => send({method:'turn/completed',params:{threadId,turn:{id:'step',status:'completed'}}})
@@ -744,10 +765,15 @@ async function checkRestore() {
     assert.equal(requests.at(-1).params.input.length,1)
     const started = new Promise(resolve => {waitForUsage=resolve})
     complete = undefined
-    const pending = host.request(client,{...query,revision:result.key,input:'while running'})
+    const pending = host.request(client,{...query,revision:result.key,input:'while running',requestId:'active'})
     for (let index=0; index<100 && !complete; index++) await wait(5)
     assert.ok(complete)
     assert.equal(requests.at(-1).params.input[0].text,'while running')
+    const steer = { ...query, action:'steer', requestId:'active', input:'不要改源文件' }
+    await assert.rejects(host.request(client,{...steer,requestId:'old'}), /已变化/)
+    assert.equal((await host.request(client,steer)).delivered,true)
+    assert.deepEqual(requests.at(-1),{method:'turn/steer',params:{threadId:'stored',expectedTurnId:'step',
+      input:[{type:'text',text:'不要改源文件',text_elements:[]}]}})
     const usage = () => host.request(client,{...query,action:'usage'})
     const reads = Promise.all([usage(),usage()])
     await started
@@ -757,6 +783,8 @@ async function checkRestore() {
     complete()
     await pending
     const history = await host.request(client,{...query,action:'history'})
+    assert.deepEqual(history.turns.at(-1).steers,['不要改源文件'])
+    await assert.rejects(host.request(client,steer), /已变化/)
     assert.deepEqual(history.turns[0].attachments,['a.c#L2-L2','wave.png'])
     assert.ok(!JSON.stringify(history).includes('int reading = 3;'))
     assert.ok(!JSON.stringify(history).includes(picture))
@@ -792,6 +820,27 @@ async function checkRestore() {
     assert.deepEqual(surviving.turns.map(turn=>turn.input),['第二段会话'])
     assert.equal(surviving.session,second.session)
     assert.equal(surviving.title,'自定义会话名')
+    const digest = createHash('sha256').update(process.platform === 'win32' ? root.toLowerCase() : root).digest('hex')
+    await writeFile(join(folder,digest+'-cursor.jsonl'),JSON.stringify({
+      key:'old',id:'private-cursor-thread',input:'private question',text:'private answer',first:true,
+    })+'\n')
+    const handoff = {...query,session:'old',logAgent:'cursor',revision:'old',input:'继续'}
+    nextThread = 'continued'
+    await assert.rejects(host.request(client,handoff),/确认/)
+    await host.request(client,{...handoff,handoff:'只检查采样周期'})
+    assert.doesNotMatch(JSON.stringify(requests),/private question|private answer|private-cursor-thread/)
+    assert.match(requests.at(-1).params.input[0].text,/只检查采样周期.*继续/s)
+    await host.shutdown()
+    const mixed = await host.request(client,{...query,action:'history',agent:'cursor',session:'old'})
+    assert.equal(mixed.turns.length,2)
+    assert.equal(mixed.turns.at(-1).agent,'codex')
+    assert.equal(mixed.title,'private question')
+    await host.request(client,{...handoff,revision:mixed.turns.at(-1).key,input:'again'})
+    assert.equal(requests.findLast(item=>item.method==='thread/resume').params.threadId,'continued')
+    assert.doesNotMatch(requests.at(-1).params.input[0].text,/只检查采样周期/)
+    await host.shutdown()
+    assert.equal((await host.request(client,{...query,action:'sessions'})).length,1)
+    console.log('原回合追加、过期追加拒绝、跨助手显式交接、原生 ID 隔离、单历史和重连通过。')
     console.log('旧记录兼容、多会话续接、跨会话防串、三处行内引用顺序、改名与删除持久化通过。')
     console.log('过期模型拦截、混合附件、自动恢复线程与模型、历史附件脱敏通过。')
   } finally {

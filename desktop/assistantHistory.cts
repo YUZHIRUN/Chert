@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { appendFile, open, rename, stat, unlink, type FileHandle } from 'node:fs/promises'
 
+import type { Agent } from './agentProtocol.cjs'
+
 export type Turn = {
+  agent?: Agent
+  steers?: string[]
   key: string; id: string; input: string; text: string; stopped: boolean; first: boolean
   session?: string; updated?: number; title?: string; attachments?: string[]; offsets?: (number | null)[]
 }
 type Span = { start: number; end: number }
-type Conversation = { key: string; title: string; updated?: number; spans: Span[] }
+type Conversation = { key: string; title: string; lastAgent?: Agent; updated?: number; spans: Span[] }
 type Index = { size: number; modified: number; sessions: Map<string, Conversation>; latest: string; lastId: string }
 const pageBytes = 4 * 1024 * 1024
 
@@ -32,6 +36,7 @@ function add(index: Index, turn: Turn, end: number) {
   }
   session.spans.push({ start: index.size, end })
   session.updated = turn.updated
+  session.lastAgent = turn.agent
   if (index.latest !== key) {
     index.sessions.delete(key)
     index.sessions.set(key, session)
@@ -85,8 +90,8 @@ export class ConversationLog {
 
   async list(path: string) {
     const index = await this.index(path)
-    return Array.from(index.sessions.values(), ({ key, title, updated, spans }) =>
-      ({ key, title, updated, count: spans.length })).reverse()
+    return Array.from(index.sessions.values(), ({ key, title, updated, spans, lastAgent }) =>
+      ({ key, title, updated, count: spans.length, lastAgent })).reverse()
   }
 
   async page(path: string, requested?: string, before?: number) {

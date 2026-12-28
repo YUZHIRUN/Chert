@@ -159,7 +159,17 @@ async function captureComposer(page, name) {
   }})
 }
 
+async function checkNeutralSurface(locator) {
+  const colors = await locator.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor))
+  assert.ok(colors.length, String(locator))
+  for (const color of colors) {
+    const channels = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/)
+    assert.ok(channels && channels[1] === channels[2] && channels[2] === channels[3], String(locator)+' '+color)
+  }
+}
+
 async function checkReferenceAlignment(container) {
+  await checkNeutralSurface(container.locator('.agent-reference'))
   // A Range measures the font box, so it can miss a visibly lower Latin filename beside CJK text.
   const screenshot = await container.screenshot({ caret:'hide' })
   const metrics = await container.evaluate(async (node,bytes) => {
@@ -234,6 +244,7 @@ async function exercise() {
     await button(page, '安装 Antigravity CLI').waitFor()
     const wizard = page.locator('.wizard')
     assert.equal(await wizard.locator('.choice').count(), 5)
+    assert.deepEqual(await wizard.locator('.choice small').allTextContents(), Array(5).fill('未安装'))
     const sources = await wizard.locator('.choice img.avatar').evaluateAll(async images => {
       await Promise.all(images.map(image => image.decode()))
       return images.map(image => image.currentSrc)
@@ -597,7 +608,7 @@ async function switchAgents() {
       await page.keyboard.press('Escape')
       await button(page,'查看使用量').click()
       await page.locator('.quota').first().waitFor({timeout:20000})
-      if(agent==='codex')await page.locator('.previous').waitFor()
+      assert.doesNotMatch(await page.getByRole('dialog',{name:'账户用量'}).innerText(),/快照/)
       await page.screenshot({path:join(output,agent+'-quota.png')})
       await page.locator('#assistant-panel').screenshot({path:join(output,agent+'-usage-panel.png')})
       await captureComposer(page,agent+'-usage')
@@ -646,7 +657,7 @@ async function switchAgents() {
     await button(page,'刷新模型').click()
     await page.locator('.model[data-connected=true]').waitFor({ timeout:40000 })
     assert.equal(await confirm.count(),0)
-    console.log('真实双 CLI 模型切换、刷新免重复授权、草稿保留、用量快照、完全访问取消、按助手记住权限、窗口重载与回收通过。')
+    console.log('真实双 CLI 模型切换、刷新免重复授权、草稿保留、用量隔离、完全访问取消、按助手记住权限、窗口重载与回收通过。')
   } catch (error) {
     await page.screenshot({path:join(output,'switch-error.png')})
     throw error
@@ -1416,8 +1427,16 @@ async function exerciseCursorUsage() {
             models:[{id:'auto',label:'Auto',efforts:[]}],model:'auto',modes:['agent','plan','ask'],mode:'agent',
           }}
         }
+        if (query.action === 'setup') return {supported:true,choices:[
+          {agent:'cursor',label:'Cursor',chat:true,path:'C:\\Orca\\agent-runtimes\\cursor.exe'},
+          {agent:'antigravity',label:'Antigravity',chat:true,path:'C:/local/agy.exe'},
+          {agent:'codex',label:'Codex',chat:true,path:'C:/managed/codex.exe',managed:true,version:'1.2.3'},
+          {agent:'deepseek',label:'DeepSeek Harness'},
+          {agent:'kimi',label:'Kimi Code'},
+        ]}
         if (query.action !== 'usage') throw Error(query.action)
         const at = Date.now() - 65000
+        if (query.agent === 'antigravity') throw Error('Antigravity 暂不支持当前地区。')
         if (globalThis.error) throw Error('Cursor 用量查询失败，请稍后重试。')
         return {at,plan:'Free',resetLabel:'1月2日',limits:[
           {name:'套餐',left:91-globalThis.reads++},
@@ -1469,6 +1488,23 @@ async function exerciseCursorUsage() {
     await dialog.locator('.quota').first().waitFor()
     assert.equal(await input.textContent(),'检查一下采样数据的单位。')
     assert.equal(await button(panel,'选择工作模式').innerText(),'Agent')
+    await page.keyboard.press('Escape')
+    await connect(page, 'antigravity')
+    await panel.locator('.model[data-agent="antigravity"]').waitFor()
+    await page.getByRole('dialog',{name:'模型与强度'}).waitFor()
+    await page.keyboard.press('Escape')
+    await usage.click()
+    await dialog.getByText(/暂不支持当前地区/).waitFor()
+    assert.doesNotMatch(await dialog.innerText(), /Cursor|快照|%/)
+    assert.doesNotMatch(await usage.innerText(), /Cursor|%/)
+    await captureComposer(page,'antigravity-usage-unavailable')
+    await page.keyboard.press('Escape')
+    await button(panel,'助手设置').click()
+    const wizard = panel.locator('.wizard')
+    await wizard.locator('.choice').filter({hasText:'Cursor'}).click()
+    assert.deepEqual(await wizard.locator('.choice small').allTextContents(), ['已安装','已安装','已安装','未安装','未安装'])
+    await page.mouse.move(50,50)
+    await wizard.screenshot({path:join(output,'agent-setup-status.png')})
     console.log('Cursor 用量卡片（模拟数据）、手动和合并刷新、模式、错误恢复与草稿保留通过。')
   } catch (error) {
     await page.screenshot({path:join(output,'cursor-usage-error.png')})
@@ -1709,6 +1745,229 @@ async function exerciseConversation() {
   } finally {await app.close()}
 }
 
+async function liveContinuity() {
+  const directory=join(temp,'profile-live-continuity','assistant-v1')
+  await mkdir(directory,{recursive:true})
+  const digest=createHash('sha256').update(process.platform==='win32'?root.toLowerCase():root).digest('hex')
+  await writeFile(join(directory,digest+'-cursor.jsonl'),JSON.stringify({
+    key:'sample',id:'fixture',first:true,title:'采样周期换算',input:'示例传感器的周期是多少？',
+    text:'示例传感器的采样周期为 25 ms。',model:'离线示例',
+  })+'\n')
+  const {app,page}=await launch('live-continuity')
+  const panel=page.locator('#assistant-panel')
+  const chat=page.getByLabel('给助手发送消息')
+  const issue=panel.locator('.error-message')
+  async function waitFor(target) {
+    await target.or(issue).first().waitFor({timeout:90000})
+    if(await issue.count()) throw Error(await issue.innerText())
+  }
+  try {
+    await page.evaluate(root=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','cursor')
+      localStorage.setItem('chert.assistantWidth','418')
+      localStorage.setItem('chert.chat.models.'+JSON.stringify([root,'cursor']),
+        JSON.stringify({version:2,models:[{id:'auto',label:'Auto',efforts:[]}],model:'auto'}))
+    },root)
+    await open(page,'cursor')
+    await panel.locator('article').waitFor()
+    await connect(page,'codex')
+    assert.equal((await sample(app.process().pid)).cli,0)
+    await button(panel,'加载 Codex 模型').click()
+    await waitFor(panel.locator('.model[data-agent="codex"][data-connected=true]:enabled'))
+    await page.keyboard.press('Escape')
+    await chat.fill('把示例中的采样周期换算成频率。只用一行纯文本回答，单位用 Hz，不用工具。')
+    await chat.press('Enter')
+    await button(panel,'附带摘录发送').click()
+    await waitFor(page.locator('#assistant-panel[data-steering=true]'))
+    await chat.fill('请在结尾附上“换算完成”。')
+    await chat.press('Control+Enter')
+    await waitFor(panel.locator('.instruction'))
+    await waitFor(page.locator('#assistant-panel[data-busy=false]'))
+    const answer=await panel.locator('article').last().innerText()
+    assert.match(answer,/40[\\\s]*Hz/i)
+    assert.match(await panel.locator('article').last().locator('.reply').innerText(),/换算完成/)
+    await page.mouse.move(50,50)
+    await panel.screenshot({path:join(output,'continuity-live-codex.png')})
+    await button(page,'关闭助手').click()
+    await panel.waitFor({state:'hidden'})
+    assert.equal((await sample(app.process().pid)).cli,0)
+    await open(page,'cursor')
+    await panel.locator('.instruction').waitFor()
+    assert.equal(await panel.locator('article').count(),2)
+    assert.equal(await panel.locator('.model').getAttribute('data-agent'),'codex')
+    console.log('真实 Codex 接收离线摘录并回答 40 Hz，追加指令生效、历史重开与进程回收通过。')
+  } catch(error) {
+    await panel.screenshot({path:join(output,'continuity-live-error.png')})
+    throw error
+  } finally {await app.close()}
+}
+
+async function exerciseContinuity() {
+  const {app,page} = await launch('continuity')
+  const panel = page.locator('#assistant-panel')
+  const chat = page.getByLabel('给助手发送消息')
+  const shot = async name => {
+    await page.mouse.move(50,50)
+    await panel.screenshot({path:join(output,'continuity-'+name+'.png'), animations:'disabled'})
+  }
+  const errors = []
+  page.on('pageerror', error=>errors.push(error.message))
+  try {
+    await app.evaluate(({ipcMain})=>{
+      ipcMain.removeHandler('chert:assistant')
+      const turns = [{key:'a',input:'检查采样周期的单位',text:'采样周期为 **10 ms**。建议将配置值和注释的单位统一为毫秒。',model:'GPT-5.5',agent:'codex',session:'one'}]
+      globalThis.requests = []
+      ipcMain.handle('chert:assistant',async ({sender},q)=>{
+        const emit = event=>sender.send('chert:assistantEvent',{root:q.root,agent:q.agent,...event})
+        if (q.action==='preferences') return {access:'auto'}
+        if (q.action==='history') return {session:'one',title:'采样周期与边界检查',turns,before:0}
+        if (q.action==='sessions') return q.agent==='codex' ? [{key:'one',title:'采样周期与边界检查',count:turns.length}] : []
+        if (q.action==='disconnect') return
+        if (q.action==='usage') return {limits:[],at:Date.now()}
+        if (q.action==='steer') {globalThis.steered=q.input; return {delivered:true}}
+        if (q.action==='stop') {globalThis.finish(true); return}
+        if (q.action!=='send') throw Error(q.action)
+        globalThis.requests.push(q)
+        emit({type:'ready',version:'test'})
+        const hold=q.input.startsWith('检查边界') || q.input==='检查输入'
+        const reply=hold?'我会先核对零值、上限和溢出情况。':q.input==='仅列出问题'?'已停止之前的任务。':'建议覆盖 **0 ms**、**10 ms** 和最大周期，分别验证禁用、常规采样和上限处理。'
+        const result={key:'r'+turns.length,input:q.input,session:'one',agent:q.agent,model:q.model,connected:true,text:reply}
+        if (hold) {
+          emit({type:'steerReady',enabled:q.input!=='检查输入'})
+          emit({type:'text',text:reply})
+          result.stopped=await new Promise(resolve=>{globalThis.finish=resolve})
+        }
+        turns.push(result)
+        return result
+      })
+    })
+    await page.evaluate(root=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+      localStorage.setItem('chert.assistantWidth','417')
+      for (const [agent,model] of [['codex','GPT-5.5'],['cursor','Composer 2.5']]) {
+        localStorage.setItem('chert.chat.models.'+JSON.stringify([root,agent]),JSON.stringify({model,models:[{id:model,label:model,efforts:[]}],version:2}))
+      }
+    },root)
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText('浅色',{exact:true}).click()
+    await open(page,'codex')
+    await panel.locator('.question').waitFor()
+    await chat.fill('保留这份草稿和引用')
+    await button(page,'添加上下文').click()
+    await page.getByRole('button',{name:/当前文件.*signal.txt/}).click()
+    await button(page,'新建对话').click()
+    await panel.locator('.empty').waitFor()
+    await chat.fill('检查诊断报文')
+    await button(page,'历史会话').click()
+    const history=panel.locator('#agent-history')
+    await history.getByText('草稿',{exact:true}).waitFor()
+    await history.locator('.open').first().click()
+    await panel.locator('.attachment').waitFor()
+    assert.equal(await chat.textContent(),'保留这份草稿和引用')
+    await button(page,'历史会话').click()
+    await history.getByText('检查诊断报文',{exact:true}).waitFor()
+    await shot('drafts')
+    await button(history,'删除 检查诊断报文').click()
+    await button(history,'确认删除').click()
+    await history.getByText('检查诊断报文',{exact:true}).waitFor({state:'detached'})
+    await button(page,'关闭会话列表').click()
+    await button(panel,'编辑并重发').first().click()
+    assert.equal(await chat.textContent(),'检查采样周期的单位')
+    await chat.fill('检查采样周期，并补充边界测试建议。')
+    await shot('edit')
+    await button(page,'取消重发').click()
+    assert.equal(await chat.textContent(),'保留这份草稿和引用')
+    await button(panel,'重新生成').first().click()
+    await connect(page,'cursor')
+    const picker=page.getByRole('dialog',{name:'模型与强度'})
+    const option=button(picker,'Composer 2.5')
+    await option.waitFor()
+    assert.equal(await panel.locator('.model').getAttribute('data-agent'),'codex')
+    await option.click()
+    await panel.locator('.model[data-agent=cursor]').waitFor()
+    await page.keyboard.press('Escape')
+    await chat.fill('再帮我梳理一下边界用例。')
+    await chat.press('Enter')
+    const excerpt=panel.getByLabel('交接内容')
+    const confirmation=panel.getByRole('dialog',{name:'发送确认'})
+    await confirmation.waitFor()
+    assert.equal(await excerpt.count(),0)
+    await shot('handoff')
+    await checkNeutralSurface(panel.locator('.excerpt'))
+    await confirmation.screenshot({path:join(output,'continuity-card.png')})
+    await button(confirmation,'编辑').click()
+    assert.match(await excerpt.inputValue(),/10 ms/)
+    assert.equal(await excerpt.evaluate(node=>getComputedStyle(node).resize),'none')
+    await shot('edit-handoff')
+    const divider=page.getByRole('separator',{name:'调整助手宽度'})
+    await divider.press('Home')
+    await excerpt.fill('很长的摘录 '.repeat(800))
+    assert.ok(await excerpt.evaluate(node=>node.scrollHeight>node.clientHeight))
+    assert.ok(await confirmation.evaluate(node=>node.scrollWidth<=node.clientWidth+1))
+    await divider.press('End')
+    await divider.dblclick()
+    await button(panel,'取消发送').click()
+    assert.equal(await app.evaluate(()=>globalThis.requests.length),0)
+    await chat.press('Enter')
+    await button(confirmation,'编辑').click()
+    await excerpt.fill('采样周期为 10 ms。')
+    await button(confirmation,'完成').click()
+    await button(panel,'附带摘录发送').click()
+    await panel.locator('article').nth(1).waitFor()
+    const first=await app.evaluate(()=>globalThis.requests[0])
+    assert.deepEqual([first.session,first.agent,first.logAgent,first.handoff,first.model],['one','cursor','codex','采样周期为 10 ms。','Composer 2.5'])
+    await panel.locator('.attachment').waitFor()
+    for (const theme of ['浅色','深色']) {
+      if (theme === '深色') {
+        await button(page,'切换主题').click()
+        await page.locator('.theme-menu').getByText('深色',{exact:true}).click()
+      }
+      await shot(theme === '浅色' ? 'mixed' : 'mixed-dark')
+      await checkNeutralSurface(panel)
+      for (const selector of ['.composer','.question','.attachment']) await checkNeutralSurface(panel.locator(selector))
+    }
+    await button(panel,'移除 signal.txt').click()
+    await chat.fill('检查边界条件')
+    await chat.press('Enter')
+    await panel.getByText('我会先核对零值、上限和溢出情况。').waitFor()
+    await chat.fill('下一步补充测试')
+    await chat.press('Enter')
+    await chat.fill('先不要修改文件，只给出结论。')
+    await chat.press('Control+Enter')
+    await panel.locator('.instruction').waitFor()
+    assert.equal(await app.evaluate(()=>globalThis.steered),'先不要修改文件，只给出结论。')
+    assert.equal(await panel.locator('.queued > div').count(),1)
+    await chat.fill('也检查一下负数')
+    await shot('steer')
+    const bubbles = await panel.locator('article').last().locator('.question').evaluateAll(nodes=>nodes.map(node=>{
+      const style = getComputedStyle(node)
+      return [style.backgroundColor,style.borderRadius,style.padding,style.borderLeftWidth]
+    }))
+    assert.equal(bubbles.length,2)
+    assert.deepEqual(bubbles[0],bubbles[1])
+    assert.equal(bubbles[1][3],'0px')
+    await button(panel,'取消排队').click()
+    await app.evaluate(()=>globalThis.finish(false))
+    await panel.locator('.typing').waitFor({state:'detached'})
+    await chat.fill('检查输入')
+    await chat.press('Enter')
+    await panel.locator('.typing').waitFor()
+    await chat.fill('仅列出问题')
+    await button(page,'立即追加').click()
+    await button(page,'停止并发送').click()
+    await panel.getByText('已停止之前的任务。',{exact:true}).waitFor()
+    assert.deepEqual(await app.evaluate(()=>globalThis.requests.map(q=>q.input)),['再帮我梳理一下边界用例。','检查边界条件','检查输入','仅列出问题'])
+    assert.equal((await sample(app.process().pid)).cli,0)
+    assert.deepEqual(errors,[])
+    console.log('跨助手预览和交接、历史编辑、重发、草稿与附件、追加和排队、停止后接续通过。模拟环境未启动 CLI。')
+  } catch(error) {
+    await shot('error')
+    throw error
+  } finally { await app.close() }
+}
+
 async function exerciseHistory() {
   const directory = join(temp,'profile-history','assistant-v1')
   await mkdir(directory,{recursive:true})
@@ -1859,12 +2118,15 @@ try {
   else if (process.argv.includes('--live-review')) await liveReview(process.argv[process.argv.indexOf('--live-review') + 1])
   else if (process.argv.includes('--context')) await exerciseContext()
   else if (process.argv.includes('--review')) await exerciseReview()
+  else if (process.argv.includes('--live-continuity')) await liveContinuity()
+  else if (process.argv.includes('--continuity')) await exerciseContinuity()
   else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!['--context','--review','--switch','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+  if (!['--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
     if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) {
       await exerciseCursorUsage()
+      await exerciseContinuity()
       await exerciseReview()
     }
     if (!process.argv.includes('--stream')) await exerciseHistory()

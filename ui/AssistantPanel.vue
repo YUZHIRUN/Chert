@@ -1,12 +1,12 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 import {
   ArrowDown, Check, CircleAlert, History, FileSearch, ListOrdered, Pause, Play, Undo2,
   Plus, ShieldCheck, Settings2, TextSelect, Pencil, X,
 } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 import { within, workspaceRootLabels } from './workspacePaths.js'
-import { names } from './assistantAgents.js'
+import { names, logos } from './assistantAgents.js'
 import AssistantSetup from './AssistantSetup.vue'
 import AssistantHistory from './AssistantHistory.vue'
 import AssistantComposer from './AssistantComposer.vue'
@@ -44,6 +44,77 @@ let nextId = 0, scrollFrame = 0
 const approval = shallowRef(null)
 const fresh = ref(false)
 const session = ref('')
+const logAgent = ref(agent.value)
+const previousAgent = computed(() => turns.value.at(-1)?.agent || logAgent.value)
+const switching = computed(() => !!session.value && !!turns.value.length && previousAgent.value !== agent.value && !browsing.value)
+const drafts = shallowReactive(new Map())
+let unsentKey = crypto.randomUUID()
+const draftKey = () => session.value || unsentKey
+const decision = shallowRef(null)
+const handoff = ref('')
+const editingExcerpt = ref(false)
+const excerptEditor = ref(null)
+function toggleExcerpt() {
+  editingExcerpt.value = !editingExcerpt.value
+  if (editingExcerpt.value) nextTick(() => excerptEditor.value?.focus())
+}
+const steering = ref(false)
+const delivering = ref(false)
+const retry = shallowRef(null)
+const snapshots = new Map()
+let interruptItem
+function currentDraft() {
+  return { content:draft.value, attachments:input.value?.attachments || [] }
+}
+function restoreDraft(item) {
+  draft.value = item?.content || ''
+  input.value?.restore(item?.attachments || [], draft.value, false)
+}
+function draftSize(item) {
+  return item.attachments.reduce((size,file) => size + (file.data?.length || 0) + (file.text?.length || 0) * 2, item.content.length * 2)
+}
+function parkDraft() {
+  const item = currentDraft()
+  if (!item.content && !item.attachments.length && !retry.value && (session.value || !sessionTitle.value)) return true
+  const size = draftSize(item) + (retry.value ? draftSize(retry.value.saved) : 0)
+  if (drafts.size >= 32 || [...drafts.values()].reduce((sum, entry) => sum + entry.size, size) > 24 * 1024 * 1024) {
+    alert.value = '草稿空间已满，请先处理历史会话中的草稿。'
+    return false
+  }
+  const key = draftKey()
+  drafts.set(key, { ...item, key, size, root:project.value, agent:agent.value, unsent:!session.value,
+    title:sessionTitle.value || item.content.trim().slice(0,60) || item.attachments[0]?.name || '新对话',
+    customTitle:sessionTitle.value, updated:Date.now(), retry:retry.value })
+  return true
+}
+function listDrafts() {
+  return [...drafts.values()].filter(entry => entry.root === project.value).reverse()
+}
+function deleted(key, current) {
+  drafts.delete(key)
+  for (const [id, snapshot] of snapshots) if (snapshot.session === key) snapshots.delete(id)
+  emit('forget', key)
+  if (current) { connected.value = ''; change('deleted') }
+}
+async function editMessage(turn, mode) {
+  if (disabled.value) return
+  const root = project.value
+  const key = session.value
+  if (browsing.value) await change('latest')
+  if (project.value !== root || session.value !== key || !ready.value || locked.value) return
+  const cached = snapshots.get(turn.key)
+  const missing = cached ? [] : turn.attachments || []
+  const content = [turn.input,...(turn.steers || [])].join('\n')
+  retry.value = { mode, saved:retry.value?.saved || currentDraft(), missing }
+  restoreDraft({ content, attachments:cached?.attachments })
+  input.value?.focus()
+}
+function finishRetry() {
+  if (!retry.value) return
+  const saved = retry.value.saved
+  retry.value = null
+  restoreDraft(saved)
+}
 const sessionTitle = ref('')
 const titleInput = ref(null)
 const titleButton = ref(null)
@@ -61,10 +132,10 @@ const displayTitle = computed(() => {
 })
 const before = ref(0)
 const browsing = ref(false)
-const context = computed(() => pending.value?.context || turns.value.at(-1)?.context)
-const canCompose = computed(() => !!project.value && !loading.value && !savingTitle.value && !browsing.value)
+const context = computed(() => pending.value?.context || (!switching.value && turns.value.at(-1)?.context))
+const canCompose = computed(() => !!project.value && !loading.value && !savingTitle.value && !browsing.value && !decision.value && !delivering.value)
 const ready = computed(() => canCompose.value && !busy.value && !input.value?.loading)
-const locked = computed(() => busy.value || !!queue.value.length)
+const locked = computed(() => busy.value || !!queue.value.length || !!decision.value || delivering.value)
 const disabled = computed(() => !!(locked.value || loading.value || savingTitle.value || input.value?.loading))
 const displayed = computed(() => pending.value ? [...turns.value,pending.value] : turns.value)
 const maximum = ref(480)
@@ -111,7 +182,7 @@ async function saveTitle() {
   const key = session.value
   savingTitle.value = true
   try {
-    if (key) await request('renameSession', { title })
+    if (key) await request('renameSession', { title, agent:logAgent.value })
     if (project.value !== root || session.value !== key) return
     sessionTitle.value = title
     if (!key) fresh.value = true
@@ -179,16 +250,20 @@ async function reveal(path, line = 0, column = 1) {
   if (within(target,root)) emit('open-file', target, line, column)
 }
 
-async function history(offset, reuse = false) {
+async function history(offset, reuse = false, preferredAgent) {
   if (!project.value || !props.visible || wizard.value) return
   const requestId = ++generation
   loading.value = true
   alert.value = ''
   try {
-    const [result, settings] = await Promise.all([
-      request('history', { before: offset, revision: reuse && !browsing.value && !offset ? turns.value.at(-1)?.key : undefined }),
-      request('preferences'),
-    ])
+    const result = await request('history', { agent:logAgent.value, before:offset,
+      revision:reuse && !browsing.value && !offset ? turns.value.at(-1)?.key : undefined })
+    if (generation !== requestId) return
+    if (!offset && (!reuse || !session.value)) {
+      const target = preferredAgent || drafts.get(result.session)?.agent || result.turns?.at(-1)?.agent || logAgent.value
+      agent.value = Object.hasOwn(names,target) ? target : logAgent.value
+    }
+    const settings = await request('preferences')
     if (generation !== requestId) return
     access.value = settings.access
     if (result.title !== undefined) sessionTitle.value = result.title
@@ -214,31 +289,59 @@ async function disconnect() {
 async function change(type, value) {
   if (disabled.value) return
   historyOpen.value = false
-  if (type === 'session' && (draft.value || input.value?.hasAttachments)) {
-    alert.value = '请先处理输入框里的草稿，再切换会话。'
-    return
-  }
   const activeProject = project.value
   loading.value = true
   try {
+    if (type === 'agent') {
+      const settings = await request('preferences', {agent:value})
+      if (activeProject !== project.value) return
+      await disconnect()
+      if (activeProject !== project.value) return
+      agent.value = value
+      access.value = settings.access
+      if (!session.value) logAgent.value = value
+      localStorage.setItem('chert.assistant', logAgent.value)
+      alert.value = ''
+      return
+    }
+    if (type === 'latest') { await history(undefined,true); return }
+    if (type === 'session' && value.key === draftKey()) {
+      if (browsing.value) await history(undefined,true)
+      return
+    }
     await disconnect()
     if (activeProject !== project.value) return
-    if (type === 'agent' || type === 'session') {
-      agent.value = type === 'session' ? value.agent : value
-      localStorage.setItem('chert.assistant', agent.value)
-    } else if (type === 'project') project.value = value
-    if (type === 'project') { draft.value = ''; input.value?.clear() }
-    if (type !== 'latest') {
-      session.value = type === 'session' ? value.key : ''
-      sessionTitle.value = type === 'session' ? value.title : ''
-    }
+    if (type !== 'deleted' && !parkDraft()) return
+    if (type === 'project') project.value = value
+    const entry = type === 'session' ? value : null
+    const saved = entry && drafts.get(entry.key)
+    logAgent.value = entry?.agent || agent.value
+    agent.value = saved?.agent || entry?.lastAgent || logAgent.value
+    session.value = entry && !entry.unsent ? entry.key : ''
+    unsentKey = entry?.unsent ? entry.key : crypto.randomUUID()
+    sessionTitle.value = entry?.unsent ? saved?.customTitle || '' : entry?.title || ''
     pending.value = null
     turns.value = []
     before.value = 0
     browsing.value = false
     alert.value = ''
-    fresh.value = type === 'new'
-    if (!fresh.value) await history()
+    fresh.value = type === 'new' || type === 'deleted' || !!entry?.unsent
+    retry.value = null
+    restoreDraft()
+    const destination = project.value
+    if (!fresh.value) await history(undefined,false,saved?.agent)
+    else {
+      const settings = await request('preferences')
+      if (project.value !== destination) return
+      access.value = settings.access
+    }
+    if (project.value !== destination || (entry && draftKey() !== entry.key)) return
+    const target = drafts.get(draftKey())
+    if (target?.root === project.value) {
+      drafts.delete(target.key)
+      retry.value = target.retry
+      restoreDraft(target)
+    }
   } catch (error) {
     alert.value = errorText(error)
   } finally {
@@ -277,6 +380,7 @@ function receive(event) {
   }
   if (event.agent !== agent.value) return
   switch (event.type) {
+    case 'steerReady': steering.value = event.enabled; break
     case 'ready': connected.value = event.version; break
     case 'activity':
       if (pending.value) Object.assign(pending.value, event.activity)
@@ -295,14 +399,79 @@ function receive(event) {
   }
 }
 
-function submit(content, attachments) {
+function submit(content, attachments, immediate = false) {
   if (!canCompose.value || connecting.value || stopping.value || input.value?.loading) return
-  if (queue.value.length >= 12) { alert.value = '最多排队 12 条消息。'; return }
+  if (retry.value?.missing.length && !attachments.length) {
+    alert.value = '原附件已释放，请重新添加或选择仅用文字。'
+    return
+  }
   const item = { id: ++nextId, content, attachments }
+  if (busy.value && immediate) {
+    if (!pending.value || approval.value) { alert.value = '请先处理当前授权或等待助手就绪。'; return }
+    if (steering.value && !attachments.length) return steer(item)
+    decision.value = { type:'interrupt', item, turn:pending.value.localId }
+    return
+  }
+  if (queue.value.length >= 12) { alert.value = '最多排队 12 条消息。'; return }
+  if (switching.value && !busy.value) {
+    editingExcerpt.value = false
+    handoff.value = turns.value.slice(-4).map(turn => [
+      '我 · ' + turn.input.slice(0,480),
+      ...(turn.steers || []).map(text => '追加 · ' + text.slice(0,120)),
+      names[turn.agent || logAgent.value] + ' · ' + turn.text.slice(0,900),
+    ].join('\n')).join('\n\n').slice(-6000)
+    decision.value = { type:'handoff', item }
+    return
+  }
+  deliver(item)
+}
+
+function deliver(item) {
   draft.value = ''
   input.value?.clear()
+  finishRetry()
   if (busy.value || queue.value.length) queue.value = [...queue.value, item]
   else run('send', item)
+}
+
+function confirmHandoff(include) {
+  const { item } = decision.value
+  decision.value = null
+  deliver({ ...item, handoff:include ? handoff.value.trim() : '' })
+  handoff.value = ''
+}
+
+function cancelDecision() {
+  handoff.value = ''
+  decision.value = null
+  nextTick(() => input.value?.focus())
+}
+
+async function steer(item) {
+  const turn = pending.value
+  delivering.value = true
+  try {
+    const result = await request('steer', { requestId:turn.requestId, input:item.content })
+    if (!result?.delivered) throw Error('助手未确认追加，请检查回复。')
+    if (pending.value === turn) turn.steers.push(item.content)
+    if (draft.value.trim() === item.content) { draft.value = ''; input.value?.clear() }
+    alert.value = ''
+  } catch (error) { alert.value = errorText(error) }
+  finally { delivering.value = false; nextTick(() => input.value?.focus()) }
+}
+
+function deliverQueued() {
+  const item = decision.value.item
+  cancelDecision()
+  submit(item.content,item.attachments)
+}
+
+function interrupt() {
+  const { item, turn } = decision.value
+  cancelDecision()
+  if (turn !== pending.value?.localId || stopping.value || approval.value) return
+  interruptItem = item
+  stop()
 }
 
 function withdraw(item, edit = false) {
@@ -320,6 +489,11 @@ function withdraw(item, edit = false) {
 
 watch([ready, paused, queue], () => {
   if (!ready.value || paused.value || !queue.value.length) return
+  if (switching.value) {
+    paused.value = true
+    alert.value = '请撤回排队消息，确认交接后再发送。'
+    return
+  }
   const [item, ...others] = queue.value
   queue.value = others
   run('send', item)
@@ -337,17 +511,20 @@ async function run(action, item, refresh = false) {
   if (!ready.value) return
   const { content: message, attachments = [] } = item || {}
   const root = project.value
+  let followUp
+  steering.value = false
   connecting.value = action === 'connect'
   busy.value = true
   alert.value = ''
   try {
     if (action === 'disconnect') return await disconnect()
     if (action === 'send') {
-      pending.value = { localId:item.id, input:message, attachments:attachments.map(entry => entry.name),
+      pending.value = { localId:item.id, requestId:crypto.randomUUID(), agent:agent.value, steers:[], input:message, attachments:attachments.map(entry => entry.name),
         offsets:attachments.map(entry => entry.offset ?? null), text:'' }
       bottom(true)
     }
     const result = await request(action, {
+      requestId:pending.value?.requestId, logAgent:logAgent.value, handoff:item?.handoff,
       fresh: fresh.value, revision: turns.value.at(-1)?.key ?? '',
       title: !session.value && sessionTitle.value ? sessionTitle.value : undefined,
       access: access.value, ...(!refresh && input.value?.selection()),
@@ -369,10 +546,17 @@ async function run(action, item, refresh = false) {
     }
     if (action === 'send') {
       if (result.stopped || stopping.value) paused.value = !!queue.value.length
+      if (interruptItem && result.stopped) followUp = interruptItem
+      if (result.key && attachments.length) {
+        snapshots.set(result.key, { attachments, session:result.session, size:draftSize(item) })
+        while (snapshots.size > 8 || [...snapshots.values()].reduce((sum,s) => sum + s.size,0) > 12 * 1024 * 1024)
+          snapshots.delete(snapshots.keys().next().value)
+      }
       input.value?.scheduleUsage()
       const { catalog, ...summary } = result
       if (result.title) sessionTitle.value = result.title
       session.value = result.session || session.value
+      if (session.value) localStorage.setItem('chert.assistant', logAgent.value)
       const turn = { ...pending.value, ...summary, steps:pending.value.steps ?? result.steps,
         changes:result.changes?.map(file => ({ ...pending.value.changes?.find(item => item.path === file.path), ...file })) ?? pending.value.changes }
       pending.value = null
@@ -391,10 +575,23 @@ async function run(action, item, refresh = false) {
     alert.value = stopping.value ? '已停止' : errorText(error)
   } finally {
     pending.value = null
+    steering.value = false
+    interruptItem = undefined
+    if (decision.value?.type === 'interrupt') {
+      cancelDecision()
+      paused.value = !!queue.value.length
+    }
     approval.value = null
     stopping.value = false
     busy.value = false
     connecting.value = false
+    if (followUp && project.value === root && ready.value) {
+      if (draft.value.trim() === followUp.content.trim()) {
+        draft.value = ''
+        input.value?.clear()
+      }
+      run('send', followUp)
+    }
     bottom()
   }
 }
@@ -412,6 +609,7 @@ async function stop() {
   paused.value = !!queue.value.length
   try { await request('stop') }
   catch (error) {
+    interruptItem = undefined
     stopping.value = false
     alert.value = errorText(error)
   }
@@ -437,7 +635,7 @@ function markReviewed(key, file) {
     changes: turn.changes?.map(change => change.path === file.path ? { ...change, review:file.state } : change) })
 }
 function review(turn, file) {
-  emit('review', { root:project.value, agent:agent.value, session:turn.session || session.value, turn:turn.key, path:file.path,
+  emit('review', { root:project.value, agent:logAgent.value, session:turn.session || session.value, turn:turn.key, path:file.path,
     files:turn.changes.filter(change => change.review).map(({ path, added, removed }) => ({ path, added, removed })) })
 }
 defineExpose({ hide, markReviewed })
@@ -448,7 +646,7 @@ watch([() => props.reference, () => props.visible, wizard, input, loading, savin
   emit('referenced')
   if (!props.roots.includes(reference.project)) { alert.value = '引用的工程已关闭。'; return }
   if (project.value !== reference.project) {
-    if (locked.value || draft.value || input.value.hasAttachments) { alert.value = '当前草稿属于其他工程，请先处理草稿。'; return }
+    if (locked.value) { alert.value = '当前草稿属于其他工程，请先处理草稿。'; return }
     await change('project', reference.project)
     await nextTick()
   }
@@ -479,13 +677,22 @@ function show() {
     configured.value = true
     wizard.value = false
     agent.value = localStorage.getItem('chert.assistant') || agent.value
+    logAgent.value = agent.value
   }
-  if (!fresh.value) history(undefined, true)
+  if (!fresh.value && !wizard.value) history(undefined, true)
   input.value?.focus()
 }
 
 watch(() => props.roots, roots => {
+  for (const [key, entry] of drafts) if (!roots.includes(entry.root)) drafts.delete(key)
   if (project.value && roots.includes(project.value)) return
+  snapshots.clear()
+  decision.value = retry.value = null
+  handoff.value = ''
+  interruptItem = undefined
+  input.value?.clear()
+  logAgent.value = agent.value
+  unsentKey = crypto.randomUUID()
   generation++
   pending.value = approval.value = null
   queue.value = []
@@ -512,7 +719,7 @@ onBeforeUnmount(suspend)
 <template>
   <PaneDivider v-show="visible" class="agent-divider" controls="assistant-panel" label="调整助手宽度" reverse
     :minimum="minimum" :maximum="maximum" :value="width" @resize="resize" @reset="resize(360)" />
-  <aside :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" aria-label="助手面板" :style="{ width: width + 'px' }">
+  <aside :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" :data-steering="steering" aria-label="助手面板" :style="{ width: width + 'px' }">
     <div class="heading">
       <AgentIcon :size="17" />
       <form v-if="editingTitle" class="title-editor" @submit.prevent="saveTitle"
@@ -537,10 +744,10 @@ onBeforeUnmount(suspend)
     </div>
     <AssistantSetup v-if="wizard" :agent="agent" :configured="configured" @finish="finishSetup" @cancel="wizard=false"/>
     <template v-else>
-    <AssistantHistory v-if="historyOpen && !disabled" :key="project" :agent="agent" :session="session" :request="request"
+    <AssistantHistory v-if="historyOpen && !disabled" :key="project" :agent="logAgent" :session="session" :drafts="listDrafts()" :request="request"
       @renamed="sessionTitle=$event"
       @choose="change('session', $event)" @close="historyOpen=false; historyButton?.focus()"
-      @deleted="(key, current) => { emit('forget', key); if (current) { connected=''; change('new') } }" />
+      @deleted="deleted" />
     <div ref="feed" class="thread" role="log" aria-label="助手对话"
       @scroll="trackScroll">
       <button v-if="browsing" class="earlier" :disabled="disabled" @click="change('latest')">返回最近对话</button>
@@ -553,7 +760,8 @@ onBeforeUnmount(suspend)
         </template>
         <button v-else @click="emit('open-project')">打开工程</button>
       </div>
-      <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="agent"
+      <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
+        :editable="!disabled" @retry="mode => editMessage(turn,mode)"
         :project="project" :live="turn === pending" @open-file="reveal" @review="file => review(turn, file)" @error="alert=$event"/>
     </div>
     <div v-if="!following" class="latest">
@@ -579,11 +787,54 @@ onBeforeUnmount(suspend)
       </div>
     </section>
     </template>
-    <AssistantComposer v-if="project && configured" v-show="!wizard" ref="input" v-model="draft" :document="document" :editor-state="editorState" :open-document="openDocument" :connecting="connecting" :project="project" :agent="agent"
+    <div v-if="!decision && !wizard && !busy && (retry || switching)" class="resend">
+      <template v-if="retry">
+        <Pencil/><span :title="retry.missing.join('、')">{{ retry.missing.length ? '需重新添加 · ' + retry.missing.join('、') : retry.mode === 'edit' ? '编辑并重发 · 保留原消息' : '重新生成 · 可切换模型' }}</span>
+        <button v-if="retry.missing.length" @click="retry={...retry,missing:[]}">仅用文字</button>
+        <button aria-label="取消重发" title="取消重发" @click="finishRetry"><X/></button>
+      </template>
+      <template v-else>
+        <img :src="logos[agent]" alt=""><span>下一条交给 {{ names[agent] }}</span>
+        <button :disabled="disabled" @click="change('agent',previousAgent)">撤销切换</button>
+      </template>
+    </div>
+    <AssistantComposer :confirming="!!decision" @cancel-decision="cancelDecision" :conversation="!!session" v-if="project && configured" v-show="!wizard" ref="input" v-model="draft" :document="document" :editor-state="editorState" :open-document="openDocument" :connecting="connecting" :project="project" :agent="agent"
       :visible="visible && !wizard" :context="context" :browsing="browsing" :busy="busy" :ready="canCompose" :locked="locked" :stopping="stopping"
       :access="access" @access="setAccess" :connected="connected" :connect="connect" :folders="folders" @send="submit"
       @disconnect="run('disconnect')" @project="change('project', $event)"
       @stop="stop" @setup="setup" @error="alert=$event">
+      <template v-if="decision" #confirmation>
+        <div class="handover">
+          <div class="handover-heading">
+            <img :src="logos[agent]" alt="">
+            <strong>{{ decision.type === 'handoff' ? '发送给 ' + names[agent] : '停止后发送？' }}</strong>
+            <button aria-label="取消发送" title="取消" @click="cancelDecision"><X/></button>
+          </div>
+          <div v-if="decision.type === 'handoff'" class="excerpt">
+            <div class="excerpt-heading">
+              <History/>最近对话摘录
+              <button :aria-pressed="editingExcerpt" @click="toggleExcerpt">
+                <Check v-if="editingExcerpt"/><Pencil v-else/>{{ editingExcerpt ? '完成' : '编辑' }}
+              </button>
+            </div>
+            <textarea v-if="editingExcerpt" ref="excerptEditor" v-model="handoff" aria-label="交接内容" maxlength="6000" spellcheck="false"/>
+            <div v-else class="excerpt-body" tabindex="0">{{ handoff.replace(/\*\*([^*\n]+)\*\*/g,'$1') || '未添加摘录' }}</div>
+          </div>
+          <p v-else>{{ decision.item.attachments.length ? '带附件的消息需要新一轮回复。' : '当前回合暂不支持直接追加。' }}</p>
+        </div>
+      </template>
+      <template v-if="decision" #actions>
+        <div class="send-options">
+          <template v-if="decision.type === 'handoff'">
+            <button @click="confirmHandoff(false)">仅发本条</button>
+            <button class="primary" :disabled="!handoff.trim()" @click="confirmHandoff(true)">附带摘录发送</button>
+          </template>
+          <template v-else>
+            <button @click="deliverQueued">排队发送</button>
+            <button class="primary" :disabled="!!approval" @click="interrupt">停止并发送</button>
+          </template>
+        </div>
+      </template>
       <template #notice>
         <div v-if="alert" role="alert" class="error">
           <CircleAlert :size="15" aria-hidden="true" />
@@ -602,6 +853,20 @@ onBeforeUnmount(suspend)
 
 <style scoped>
 #assistant-panel {
+  --canvas: light-dark(#fff, #191919);
+  --surface: light-dark(#fcfcfc, #212121);
+  --panel: light-dark(#f5f5f5, #1b1b1b);
+  --bar: light-dark(#fafafa, #202020);
+  --title: light-dark(#1a1a1a, #f2f2f2);
+  --text: light-dark(#343434, #dedede);
+  --muted: light-dark(#686868, #aaa);
+  --line: light-dark(#dcdcdc, #424242);
+  --fine: light-dark(#00000017, #ffffff1c);
+  --input: light-dark(#00000020, #ffffff26);
+  --hover: light-dark(#0000000a, #ffffff0d);
+  --selected: light-dark(#00000012, #ffffff18);
+  --agent-bubble: light-dark(#eee, #343434);
+  --agent-chip: light-dark(#f3f3f3, #2b2b2b);
   position: relative;
   container-type: size;
   display: flex;
@@ -645,6 +910,27 @@ button :deep(svg) { width: 15px; height: 15px; }
 }
 .latest { height:0; flex:none; position:relative; display:flex; justify-content:center; z-index:1; }
 .latest button { position:absolute; bottom:8px; background:var(--canvas); color:var(--title); border-radius:50%; border:1px solid var(--fine); box-shadow:0 2px 8px #0002; }
+.handover { margin:0 0 7px; }
+.handover-heading,.excerpt-heading,.send-options,.resend { display:flex; align-items:center; gap:7px; }
+.handover-heading { color:var(--title); padding:0 0 6px 3px; font-size:13px; }
+.handover img,.resend img { width:16px; height:16px; }
+.handover button { margin-left:auto; padding:4px; gap:4px; }
+.handover p,.resend { color:var(--muted); font-size:12px; }
+.excerpt { padding:5px 10px 9px; border-radius:9px; background:var(--panel); }
+.excerpt-heading { font-size:11.5px; color:var(--muted); margin-bottom:3px; }
+.excerpt-heading :deep(svg) { width:13px; height:13px; }
+.excerpt-heading button { font-size:11.5px; }
+.excerpt textarea,.excerpt-body { display:block; width:100%; border:0; resize:none; padding:0; background:transparent; color:var(--text); font:inherit; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; overflow:auto; overscroll-behavior:contain; max-height:min(112px,15cqh); }
+.excerpt textarea { field-sizing:content; min-height:64px; max-height:min(184px,25cqh); outline:none; }
+.excerpt:focus-within { box-shadow:0 0 0 1px var(--line); }
+.send-options { justify-content:flex-end; flex-wrap:wrap; margin-top:6px; }
+.send-options button { font-size:12px; border-radius:8px; padding:6px 10px; }
+.send-options .primary { color:var(--action-color); background:var(--action-background); }
+.send-options .primary:hover:not(:disabled) { color:var(--action-color); background:var(--action-background-hover); }
+.resend { padding:0 15px; }
+.resend span { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.resend button { color:var(--accent-text); }
+.resend :deep(svg) { width:14px; height:14px; }
 .queued { margin:6px 12px 0; padding:3px 8px 4px 10px; background:var(--canvas); border:1px solid var(--fine); border-radius:11px; max-height:22%; overflow:auto; font-size:12px; }
 .queued header, .queued > div { display:flex; align-items:center; gap:5px; min-width:0; }
 .queued header,.queued small { color:var(--muted); flex:none; }
@@ -656,9 +942,9 @@ button :deep(svg) { width: 15px; height: 15px; }
 #assistant-panel :deep(.agent-reference) {
   display:inline-flex; vertical-align:baseline; align-items:baseline;
   margin:0 2px; max-width:calc(100% - 4px); font-size:12px; line-height:17px; font-weight:500;
-  color:color-mix(in srgb,var(--accent-text) 64%,var(--title));
-  background:color-mix(in srgb,var(--primary) 6%,var(--canvas));
-  border:1px solid color-mix(in srgb,var(--primary) 18%,var(--canvas));
+  color:var(--text);
+  background:var(--agent-chip);
+  border:1px solid var(--fine);
   border-radius:5px;
 }
 /* The Latin x-height sits below the CJK visual centre. Keep the hit area and close icon on the original line. */

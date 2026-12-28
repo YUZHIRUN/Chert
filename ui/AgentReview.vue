@@ -150,11 +150,11 @@ button:enabled:hover { background:var(--hover); }
 button:disabled { opacity:.46; }
 button svg,.result svg { width:15px; height:15px; }
 .accept,.result { color:var(--accent-text); }
-.accept { background:var(--selected); padding:0 11px; font-weight:600; }
-.accept:enabled:hover { background:color-mix(in srgb,var(--accent-text) 18%,var(--selected)); }
+.accept { background:light-dark(#f3f3f3,#303030); padding:0 11px; font-weight:600; }
+.accept:enabled:hover { background:var(--hover); }
 .totals { font:12px/1.4 Consolas,monospace; }
 .plus { color:light-dark(#0c7743,#59d395); }
 .minus { color:var(--diagnostic-error); }
-.guard { padding-block:5px; min-height:33px; color:var(--muted); background:var(--hover); }
+.guard { padding-block:5px; min-height:33px; color:var(--muted); background:light-dark(#f5f5f5,#212121); }
 .guard button { margin-left:auto; color:var(--accent-text); }
 </style>

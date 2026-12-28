@@ -12,9 +12,9 @@ import AssistantInput from './AssistantInput.vue'
 import { within } from './workspacePaths.js'
 const props = defineProps({
   agent: String, access: String, project: String, document: Object, editorState: Function, openDocument: Function, connecting: Boolean, connected: String, ready: Boolean, busy: Boolean,
-  locked: Boolean, stopping: Boolean, visible: Boolean, context: Object, browsing: Boolean, connect: Function, folders: Map,
+  confirming: Boolean, conversation: Boolean, locked: Boolean, stopping: Boolean, visible: Boolean, context: Object, browsing: Boolean, connect: Function, folders: Map,
 })
-const emit = defineEmits(['send','stop','error','setup','project','disconnect','access'])
+const emit = defineEmits(['cancelDecision','send','stop','error','setup','project','disconnect','access'])
 const draft = defineModel()
 const panel = ref(null), input = ref(null), search = ref(null)
 const menu = ref('')
@@ -46,18 +46,20 @@ const policies = {
   full: { name:'完全访问', icon:ShieldAlert, description:'关闭沙箱和审批' },
 }
 const policy = computed(() => policies[props.access] || policies.auto)
-const cached = ref({})
 const modeLabels = { agent:'Agent', plan:'Plan', ask:'Ask' }
 const modes = computed(() => props.agent === 'cursor' && Array.isArray(profile.value?.modes)
   ? profile.value.modes.filter(value => Object.hasOwn(modeLabels, value)) : [])
 const query = computed(() => filter.value.trim().toLowerCase())
 const matchesAgent = id => names[id].toLowerCase().includes(query.value)
-const otherAgents = computed(() => Object.keys(names).filter(id => id !== props.agent && query.value && matchesAgent(id)))
+const browsingAgent = ref('')
+const viewed = computed(() => browsingAgent.value || props.agent)
+const otherAgents = computed(() => Object.keys(names).filter(id => id !== viewed.value && query.value && matchesAgent(id)))
 const levels = { none:'关闭', minimal:'极低', low:'低', medium:'中', high:'高', xhigh:'超高', max:'最大', ultra:'Ultra', persistent:'持续' }
 const choices = computed(() => profile.value?.models || [])
 const hasModels = computed(() => !!choices.value.length)
-const models = computed(() => matchesAgent(props.agent) ? choices.value :
-  choices.value.filter(model => (model.label + ' ' + model.id).toLowerCase().includes(query.value)))
+const available = computed(() => browsingAgent.value ? storedModels(browsingAgent.value)?.models || [] : choices.value)
+const models = computed(() => matchesAgent(viewed.value) ? available.value :
+  available.value.filter(model => (model.label + ' ' + model.id).toLowerCase().includes(query.value)))
 const current = computed(() => choices.value.find(m => m.id === profile.value?.model))
 const effort = computed(() => profile.value?.effort)
 const canSwitchSpeed = computed(() => typeof current.value?.fast === 'boolean')
@@ -68,7 +70,7 @@ const preview = ref('')
 const shownLevel = computed(() => preview.value || effort.value)
 const position = computed(() => Math.max(0, strengths.value.indexOf(shownLevel.value)))
 const label = computed(() => current.value?.label || profile.value?.model || names[props.agent])
-const quota = computed(() => cached.value[props.agent])
+const quota = ref(null)
 const querying = ref(false)
 const quotaIssue = ref('')
 let usageTimer, usageEpoch = 0
@@ -80,10 +82,10 @@ async function refreshUsage() {
   quotaIssue.value = ''
   try {
     const result = await api('usage')
-    if (epoch === usageEpoch) cached.value[props.agent] = result
+    if (epoch === usageEpoch) quota.value = result
   } catch (error) {
     if (epoch === usageEpoch) {
-      if (props.agent === 'cursor') delete cached.value.cursor
+      quota.value = null
       quotaIssue.value = errorText(error)
     }
   } finally {
@@ -103,7 +105,7 @@ async function openCursorUsage() {
 watch([() => props.connected, () => props.agent, () => props.project, () => props.visible], ([version,,,visible], _, dispose) => {
   querying.value = false
   quotaIssue.value = ''
-  delete cached.value.cursor
+  quota.value = null
   if (!visible || !version) return
   refreshUsage()
   const timer = props.agent === 'cursor' ? undefined : setInterval(refreshUsage,60000)
@@ -151,9 +153,10 @@ function remove(index) {
   if (inspected.value === files.value[index]) close()
   files.value = files.value.filter((_, position) => position !== index)
 }
-function close() { inspected.value = null; resetLookup(); menu.value = ''; filter.value = ''; notices.value = ''; preview.value = '' }
+function close() { browsingAgent.value = ''; inspected.value = null; resetLookup(); menu.value = ''; filter.value = ''; notices.value = ''; preview.value = '' }
 function focus() { input.value?.focus() }
-const cacheKey = computed(() => 'chert.chat.models.' + JSON.stringify([props.project, props.agent]))
+const modelKey = agent => 'chert.chat.models.' + JSON.stringify([props.project, agent])
+const cacheKey = computed(() => modelKey(props.agent))
 function remember(result) {
   if (!result?.models?.length) {
     if (result?.models && props.agent === 'cursor') {
@@ -191,14 +194,17 @@ watch(cacheKey, () => {
   close()
   serial++
   loading.value = ''
-  profile.value = null
-  try {
-    const stored = JSON.parse(localStorage.getItem(cacheKey.value) || 'null')
-    if (Array.isArray(stored?.models) && stored.models.every(model => typeof model?.id === 'string' &&
-        typeof model.label === 'string' && Array.isArray(model.efforts))) profile.value = stored
-  } catch { localStorage.removeItem(cacheKey.value) }
+  profile.value = storedModels(props.agent)
 }, { immediate:true })
-watch(() => props.project, () => { clear(); cached.value = {} })
+function storedModels(agent) {
+  const key = modelKey(agent)
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) || 'null')
+    if (Array.isArray(stored?.models) && stored.models.every(model => typeof model?.id === 'string' &&
+        typeof model.label === 'string' && Array.isArray(model.efforts))) return stored
+  } catch { localStorage.removeItem(key) }
+  return null
+}
 watch(() => props.connected, value => { if (!value) close() })
 watch(() => props.visible, visible => { if (!visible) close() })
 watch(() => props.busy, busy => {
@@ -217,7 +223,6 @@ onBeforeUnmount(() => { clearTimeout(lookupTimer); serial++; window.removeEventL
 async function update(action, args) {
   if (loading.value || !props.connected || (action === 'resetCredit' && (props.locked || querying.value))) return
   const id = ++serial
-  const agent = props.agent
   loading.value = action
   notices.value = ''
   try {
@@ -225,16 +230,16 @@ async function update(action, args) {
     if (id !== serial) return
     if (action === 'resetCredit') {
       if (response.cancelled) return
-      delete cached.value[agent]
+      quota.value = null
       notices.value = response.notice
       const result = await api('usage')
-      if (id === serial) cached.value[agent] = result
+      if (id === serial) quota.value = result
     } else {
       remember(response)
     }
   } catch (e) {
     if (id !== serial) return
-    if (action === 'resetCredit') delete cached.value[agent]
+    if (action === 'resetCredit') quota.value = null
     if (menu.value) notices.value = [notices.value, errorText(e)].filter(Boolean).join(' · ')
     else emit('error',errorText(e))
   } finally { if (id === serial) loading.value = '' }
@@ -276,8 +281,15 @@ async function refresh(name) {
   if (name === 'models') await catalog()
   else await refreshUsage()
 }
-async function chooseAgent(agent) {
-  if (!props.ready || props.locked || (agent === props.agent && choices.value.length)) return
+async function chooseAgent(agent, load = false) {
+  if (!props.ready || props.locked) return
+  if (props.conversation && !load && agent !== props.agent) {
+    browsingAgent.value = agent
+    filter.value = ''
+    return
+  }
+  browsingAgent.value = ''
+  if (agent === props.agent && choices.value.length) return
   close()
   await props.connect(agent)
   await openModels()
@@ -304,6 +316,13 @@ async function toggleFast() {
 }
 async function pick(model, level) {
   if (loading.value) return
+  if (browsingAgent.value) {
+    const targetAgent = browsingAgent.value
+    close()
+    await props.connect(targetAgent)
+    if (props.agent !== targetAgent) return
+    await openModels()
+  }
   if (model === current.value?.id && (!level || level === effort.value)) return
   if (props.connected) await update('select',{model,effort:level})
   else {
@@ -419,7 +438,7 @@ async function referenceFile(path) {
   } catch (error) { if (serial === id) emit('error',errorText(error)) }
   finally { if (serial === id) { loading.value = ''; await nextTick(); focus() } }
 }
-function send() {
+function send(immediate = false) {
   if (menu.value === 'files') return referenceFile(candidates.value[selectedFile.value])
   if (!canSend.value) return
   if (draft.value === '/' || draft.value === '@') { menu.value = 'attach'; return }
@@ -429,7 +448,7 @@ function send() {
   catch (error) { emit('error', errorText(error)); return }
   close()
   focus()
-  emit('send', content, snapshot)
+  emit('send', content, snapshot, immediate)
 }
 function suggest(selection) {
   if (!doc.value) return
@@ -443,7 +462,7 @@ function suggest(selection) {
     input.value.reset(text, snippets.value, true)
   }
 }
-defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addReferences, remember, selection,
+defineExpose({ focus, clear, restore, attachments, scheduleUsage, loading, suggest, addReferences, remember, selection,
   canAttach:computed(()=>!!doc.value), hasModels, hasAttachments:computed(()=>!!attachments.value.length) })
 </script>
 <template>
@@ -452,28 +471,29 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
       <template v-if="menu === 'models'">
         <header class="search"><Search/><input ref="search" v-model="filter" placeholder="搜索模型和助手" aria-label="搜索模型"
           @keydown.enter.prevent="models.length === 1 ? pick(models[0].id) : !models.length && otherAgents.length === 1 && chooseAgent(otherAgents[0])" />
-          <button title="刷新模型" aria-label="刷新模型" :disabled="!!loading || !ready" @click="refresh('models')"><RefreshCw :class="{spin:loading}"/></button>
+          <button title="刷新模型" aria-label="刷新模型" :disabled="!!loading || !ready" @click="browsingAgent ? chooseAgent(viewed,true) : refresh('models')"><RefreshCw :class="{spin:loading}"/></button>
         </header>
         <div class="catalog">
           <div class="agents" role="group" aria-label="切换助手">
-            <button v-for="(name, id) in names" :key="id" :aria-label="'选择 ' + name" :title="name" :aria-pressed="agent === id"
+            <button v-for="(name, id) in names" :key="id" :aria-label="'选择 ' + name" :title="name" :aria-pressed="viewed === id"
               :disabled="locked || !!loading || !ready" @click="chooseAgent(id)"><img :src="logos[id]" alt=""/></button>
           </div>
-          <div class="list" role="group" :aria-label="names[agent]">
-            <button v-if="!connecting && !connected && !choices.length && matchesAgent(agent)" class="option connect" @click="chooseAgent(agent)">重新检测 {{ names[agent] }}</button>
+          <div class="list" role="group" :aria-label="names[viewed]">
+            <button v-if="browsingAgent && !available.length" class="option connect" @click="chooseAgent(viewed,true)"><RefreshCw/>加载 {{ names[viewed] }} 模型</button>
+            <button v-else-if="!browsingAgent && !connecting && !connected && !choices.length && matchesAgent(agent)" class="option connect" @click="chooseAgent(agent)">重新检测 {{ names[agent] }}</button>
             <button v-for="model in models" :key="model.id" class="option" :disabled="!!loading" :title="model.label"
-              :aria-pressed="current?.id === model.id" @click="pick(model.id)">
+              :aria-pressed="!browsingAgent && current?.id === model.id" @click="pick(model.id)">
               <span>{{ model.label }}</span>
-              <Check v-if="current?.id === model.id"/>
+              <Check v-if="!browsingAgent && current?.id === model.id"/>
             </button>
             <button v-for="id in otherAgents" :key="id" class="option" :disabled="locked" @click="chooseAgent(id)">
               <img :src="logos[id]" alt=""/>切换到 {{ names[id] }}
             </button>
             <p v-if="connecting && !choices.length">正在读取模型…</p>
-            <p v-else-if="!models.length && !otherAgents.length && (connected || !matchesAgent(agent))">{{ loading ? '正在读取模型…' : query ? '无匹配模型' : '当前服务未提供模型列表' }}</p>
+            <p v-else-if="!models.length && !otherAgents.length && (browsingAgent ? available.length : connected || !matchesAgent(agent))">{{ loading ? '正在读取模型…' : query ? '无匹配模型' : '当前服务未提供模型列表' }}</p>
           </div>
         </div>
-        <div v-if="modes.length || showParameters" class="model-controls">
+        <div v-if="!browsingAgent && (modes.length || showParameters)" class="model-controls">
           <div v-if="modes.length" class="modes" role="group" aria-label="工作模式">
             <button v-for="mode in modes" :key="mode" :aria-pressed="mode === profile.mode"
               :disabled="locked || !!loading" @click="chooseMode(mode)">{{ modeLabels[mode] }}</button>
@@ -520,10 +540,6 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
             <small v-if="quota">{{ querying ? '正在更新…' : (connected ? '更新于 ' : '上次更新 ') + stamp(quota.at) }}</small>
             <button v-if="agent === 'cursor'" @click="openCursorUsage">在 Cursor 查看</button>
           </div>
-          <div v-for="(result,key) in cached" :key="key">
-            <div v-if="key !== agent" class="previous"><img :src="logos[key]" alt="">{{ names[key] }} · {{ stamp(result.at) }} 快照
-              <b v-if="result.limits.length">{{ result.limits[0].left }}%</b></div>
-          </div>
         </div>
       </template>
       <template v-if="menu === 'preview' && inspected">
@@ -563,7 +579,9 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
       <p v-if="notices" role="status">{{ notices }}</p>
     </div>
     <slot name="notice" />
-    <div class="composer" @dragover.prevent.stop @drop.prevent.stop="addFiles($event.dataTransfer.files)">
+    <div class="composer" :class="{confirming}" :role="confirming ? 'dialog' : undefined"
+      :aria-label="confirming ? '发送确认' : undefined" @keydown.esc="confirming && $emit('cancelDecision')" @dragover.prevent.stop @drop.prevent.stop="addFiles($event.dataTransfer.files)">
+      <slot name="confirmation" />
       <input type="file" ref="upload" aria-label="添加图片或文件" multiple hidden @change="addFiles($event.target.files); $event.target.value=''">
       <div v-if="files.length || loading === 'files'" class="references">
         <div v-for="(item,index) in files" :key="index" class="attachment">
@@ -575,12 +593,13 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
         </div>
         <small v-if="loading === 'files'" role="status">正在读取附件…</small>
       </div>
-      <AssistantInput ref="input" :readonly="(!ready && !connecting) || !!loading"
+      <AssistantInput ref="input" :readonly="stopping || (!ready && !connecting) || !!loading"
         :placeholder="browsing ? '返回最近对话后继续' : locked && !connecting ? '追加问题，按 Enter 排队' : '输入问题，@ 引用代码，/ 查看操作'"
         @change="changed" @inspect="inspect" @files="addFiles" @error="emit('error',$event)"
         @keydown.up="cycle($event,-1)" @keydown.down="cycle($event,1)"
-        @focus="menu && close()" @keydown.enter="!$event.shiftKey && !$event.isComposing && ($event.preventDefault(),send())" />
-      <div class="tools">
+        @focus="menu && close()" @keydown.enter="!$event.shiftKey && !$event.isComposing && ($event.preventDefault(),send($event.ctrlKey || $event.metaKey))" />
+      <slot v-if="confirming" name="actions" />
+      <div v-else class="tools">
         <button aria-label="添加上下文" title="添加上下文" :disabled="!ready || !!loading" @click="toggle('attach')"><Plus/></button>
         <button aria-label="权限模式" class="policy" :class="access" :title="policy.name + ' · ' + policy.description" :disabled="locked || !ready || !!loading"
           :aria-expanded="menu === 'access'" @click="toggle('access')"><component :is="policy.icon"/></button>
@@ -591,8 +610,9 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
         <button class="ring" aria-label="查看上下文用量" title="上下文" @click="toggle('context')">
           <i :class="{known:percent != null}" :style="{'--degrees':(percent || 0)*3.6+'deg'}"></i>
         </button>
+        <button v-if="busy && canSend" class="direct" aria-label="立即追加" title="立即追加 (Ctrl+Enter)" @click="send(true)"><Zap/></button>
         <button v-if="busy" class="submit stop" title="停止" aria-label="停止回复" :disabled="stopping" @click="$emit('stop')"><Square /></button>
-        <button v-if="!busy || canSend" class="submit" :title="locked ? '追加提问' : '发送'" :aria-label="locked ? '追加提问' : '发送消息'" :disabled="!canSend" @click="send">
+        <button v-if="!busy || canSend" class="submit" :title="locked ? '排队发送 (Enter)' : '发送'" :aria-label="locked ? '追加提问' : '发送消息'" :disabled="!canSend" @click="send()">
           <ListPlus v-if="locked"/><ArrowUp v-else/>
         </button>
       </div>
@@ -618,19 +638,21 @@ defineExpose({ focus, clear, restore, scheduleUsage, loading, suggest, addRefere
 .foot .usage img { width:14px; height:14px; }
 .foot .usage span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .foot .usage[aria-expanded=true] { color:var(--accent-text); background:var(--hover); }
-.composer:focus-within { border-color:color-mix(in srgb,var(--primary) 65%,var(--line)); box-shadow:0 0 0 2px var(--focus); }
-button,.foot,.foot span,.tools,header,.credits,.strength,.quota > div,.previous,.workspace { display:flex; align-items:center; gap:6px; min-width:0; }
+.composer.confirming { max-height: max(180px,64cqh); overflow:auto; }
+.composer.confirming :deep(.agent-input) { min-height:30px; cursor:default; }
+.composer:not(.confirming):focus-within { border-color:var(--muted); box-shadow:0 0 0 2px var(--hover); }
+button,.foot,.foot span,.tools,header,.credits,.strength,.quota > div,.workspace { display:flex; align-items:center; gap:6px; min-width:0; }
 header,.quota > div,.foot { justify-content:space-between; }
 button { justify-content:center; border-radius:6px; padding:6px; color:var(--muted); }
 button:disabled { opacity:.55; cursor:default; }
-button:hover:not(:disabled),button[aria-pressed=true],.attachment { background:var(--hover); color:var(--accent-text); }
+button:hover:not(:disabled),button[aria-pressed=true] { background:var(--hover); color:var(--accent-text); }
 svg { width:15px; height:15px; flex:none; }
 input { display:block; width:100%; min-width:0; resize:none; border:0; outline:0; background:transparent; font:inherit; color:var(--title); }
 input::placeholder { color:var(--muted); }
-.attachment,.option span,.model span,.attachment span,.previous span,.file { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.attachment,.option span,.model span,.attachment span,.file { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 input[hidden] { display:none; }
 .references { display:flex; gap:5px; flex-wrap:wrap; max-height:min(100px,16cqh); overflow:auto; margin-bottom:7px; }
-.attachment { display:flex; align-items:center; max-width:100%; min-height:26px; border-radius:6px; }
+.attachment { background:var(--agent-chip); color:var(--text); box-shadow:inset 0 0 0 1px var(--fine); display:flex; align-items:center; max-width:100%; min-height:26px; border-radius:6px; }
 .attachment button { padding:4px; font-size:11.5px; gap:4px; color:inherit; }
 .attachment button:first-child { padding-left:6px; padding-right:1px; }
 .attachment button:last-child { flex:none; margin-right:2px; }
@@ -660,7 +682,7 @@ button.model { margin-left:auto; padding:5px 3px; color:var(--text); gap:4px; }
 .ring i:not(.known) { background:var(--muted); opacity:.45; }
 .submit { border-radius:100%; padding:7px; background:var(--action-background); color:var(--action-color); }
 .submit:hover:not(:disabled) { background:var(--action-background-hover); color:var(--action-color); }
-.submit:disabled { background:var(--hover); color:var(--text); }
+.submit:disabled { background:var(--agent-chip); color:var(--text); }
 .foot { color:var(--muted); padding:4px 3px 5px; font-size:11px; flex-wrap:wrap; }
 .foot svg { width:13px;height:13px; }
 .popup { position:absolute; bottom:calc(100% + 5px); right:0; display:flex; flex-direction:column; gap:3px; overflow:auto; background:var(--panel); padding:5px; border-radius:10px; box-shadow:0 6px 24px #0002,0 1px 4px #0001; z-index:6; width:min(100%,292px); }
@@ -669,7 +691,7 @@ button.model { margin-left:auto; padding:5px 3px; color:var(--text); gap:4px; }
 .files .option[aria-selected=true] { background:var(--selected); }
 .files .option svg { margin:0; }
 .dock > .popup { max-block-size:min(var(--menu-limit,244px), max(92px, calc(100cqh - 100% - 55px))); }
-.submit.stop { background:var(--hover); color:var(--title); }
+.submit.stop { background:var(--agent-chip); color:var(--title); }
 .submit.stop svg { fill:currentColor; width:12px; height:12px; }
 @container (max-width:322px) {
   .tools { gap:1px; }
@@ -692,7 +714,7 @@ header span { color:var(--muted);margin-left:auto; }
 .search:focus-within { border-color:var(--primary); }
 .list { min-height:40px; overflow:auto; overscroll-behavior:contain; }
 .option { padding:7px 9px; width:100%; gap:9px; color:var(--text); text-align:left; justify-content:flex-start; }
-.option svg:last-child:not(:first-child),.file,.previous b { margin-left:auto; }
+.option svg:last-child:not(:first-child),.file { margin-left:auto; }
 .option[aria-pressed=true] { background:var(--selected); }
 .popup.models:has(.modes) { --menu-limit:281px; }
 .popup.models:has(.modes):has(.strength) { --menu-limit:303px; }
@@ -745,11 +767,9 @@ header span { color:var(--muted);margin-left:auto; }
 .quota b { flex:none; font-variant-numeric:tabular-nums; }
 .quota small { margin-left:auto; }
 .quota { padding:7px 0; }
-.credits,.previous { padding:6px 0; border-top:1px solid var(--fine); }
+.credits { padding:6px 0; border-top:1px solid var(--fine); }
 .quota .meter { height:4px; margin:5px 0 1px; }
-.quotas .previous { margin:4px 0 0; font-size:11px; }
-.credits button { margin-left:auto; background:var(--selected); }
-.previous { color:var(--muted); margin-top:8px; }
+.credits button { margin-left:auto; background:var(--agent-chip); }
 p { color:var(--muted); margin:5px 8px; overflow-wrap:anywhere; }
 @media(prefers-reduced-motion:no-preference){.spin {animation:rotate 1.5s linear infinite} @keyframes rotate{to{transform:rotate(360deg)}}}
 </style>
