@@ -12,7 +12,7 @@ import AssistantInput from './AssistantInput.vue'
 import { within } from './workspacePaths.js'
 const props = defineProps({
   agent: String, access: String, project: String, document: Object, editorState: Function, openDocument: Function, connecting: Boolean, connected: String, ready: Boolean, busy: Boolean,
-  confirming: Boolean, conversation: Boolean, locked: Boolean, stopping: Boolean, visible: Boolean, context: Object, browsing: Boolean, connect: Function, folders: Map,
+  preparing:Boolean, confirming: Boolean, conversation: Boolean, locked: Boolean, stopping: Boolean, visible: Boolean, context: Object, browsing: Boolean, connect: Function, folders: Map,
 })
 const emit = defineEmits(['cancelDecision','send','stop','error','setup','project','disconnect','access'])
 const draft = defineModel()
@@ -39,7 +39,7 @@ const snippets = shallowRef([])
 const attachments = computed(() => [...snippets.value,...files.value])
 const upload = ref(null)
 const inspected = shallowRef(null)
-const canSend = computed(() => props.ready && !props.connecting && !props.stopping && !loading.value && !!(draft.value.trim() || attachments.value.length))
+const canSend = computed(() => !props.preparing && props.ready && !props.connecting && !props.stopping && !loading.value && !!(draft.value.trim() || attachments.value.length))
 const policies = {
   ask: { name:'请求批准', icon:Hand, description:'需要授权时由你确认' },
   auto: { name:'替我批准', icon:ShieldCheck, description:'由助手审批，必要时询问你' },
@@ -462,11 +462,11 @@ function suggest(selection) {
     input.value.reset(text, snippets.value, true)
   }
 }
-defineExpose({ focus, clear, restore, attachments, scheduleUsage, loading, suggest, addReferences, remember, selection,
+defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loading, suggest, addReferences, remember, selection,
   canAttach:computed(()=>!!doc.value), hasModels, hasAttachments:computed(()=>!!attachments.value.length) })
 </script>
 <template>
-  <div class="dock" ref="panel" @keydown.esc.stop="close(); focus()">
+  <div class="dock" :class="{preparingDraft:preparing}" ref="panel" @keydown.esc.stop="close(); focus()">
     <div v-if="menu" :class="['popup', menu]" role="dialog" :aria-label="({preview:'附件预览',files:'引用工程文件',access:'权限模式',models:'模型与强度',usage:'账户用量',context:'上下文用量',attach:'添加上下文'})[menu]">
       <template v-if="menu === 'models'">
         <header class="search"><Search/><input ref="search" v-model="filter" placeholder="搜索模型和助手" aria-label="搜索模型"
@@ -594,13 +594,15 @@ defineExpose({ focus, clear, restore, attachments, scheduleUsage, loading, sugge
         <small v-if="loading === 'files'" role="status">正在读取附件…</small>
       </div>
       <AssistantInput ref="input" :readonly="stopping || (!ready && !connecting) || !!loading"
-        :placeholder="browsing ? '返回最近对话后继续' : locked && !connecting ? '追加问题，按 Enter 排队' : '输入问题，@ 引用代码，/ 查看操作'"
+        :placeholder="preparing ? '起草下一条消息…' : browsing ? '返回最近对话后继续' : locked && !connecting ? '追加问题，按 Enter 排队' : '输入问题，@ 引用代码，/ 查看操作'"
         @change="changed" @inspect="inspect" @files="addFiles" @error="emit('error',$event)"
         @keydown.up="cycle($event,-1)" @keydown.down="cycle($event,1)"
         @focus="menu && close()" @keydown.enter="!$event.shiftKey && !$event.isComposing && ($event.preventDefault(),send($event.ctrlKey || $event.metaKey))" />
       <slot v-if="confirming" name="actions" />
       <div v-else class="tools">
         <button aria-label="添加上下文" title="添加上下文" :disabled="!ready || !!loading" @click="toggle('attach')"><Plus/></button>
+        <span v-if="preparing" class="preparing">草稿</span>
+        <template v-else>
         <button aria-label="权限模式" class="policy" :class="access" :title="policy.name + ' · ' + policy.description" :disabled="locked || !ready || !!loading"
           :aria-expanded="menu === 'access'" @click="toggle('access')"><component :is="policy.icon"/></button>
         <button class="model" :title="names[agent] + (connected ? ' · ' + connected : '')" aria-label="选择模型和强度"
@@ -615,9 +617,10 @@ defineExpose({ focus, clear, restore, attachments, scheduleUsage, loading, sugge
         <button v-if="!busy || canSend" class="submit" :title="locked ? '排队发送 (Enter)' : '发送'" :aria-label="locked ? '追加提问' : '发送消息'" :disabled="!canSend" @click="send()">
           <ListPlus v-if="locked"/><ArrowUp v-else/>
         </button>
+        </template>
       </div>
     </div>
-    <div class="foot">
+    <div v-if="!preparing" class="foot">
       <button class="usage" aria-label="查看使用量" :disabled="loading==='resetCredit' || (!ready && !busy)" :aria-expanded="menu==='usage'" @click="toggle('usage')"><template v-if="primaryLimit">
           <img :src="logos[agent]" alt=""/><span :title="primaryLimit.name">{{ primaryLimit.name.split(' · ').at(-1) }}剩余 {{ primaryLimit.qualifier }}{{ primaryLimit.left }}%</span>
         </template>
@@ -667,6 +670,8 @@ input[hidden] { display:none; }
 .preview pre { margin:0; overflow:auto; border-radius:6px; background:var(--canvas); color:var(--text); padding:9px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
 .references small { padding:5px; color:var(--muted); }
 .tools { gap:3px; margin-top:6px; }
+.dock.preparingDraft { margin-bottom:11px; }
+.preparing { color:var(--muted); margin:0 4px 0 auto; }
 .tools button:not(.model) { flex:none; }
 button.model { margin-left:auto; padding:5px 3px; color:var(--text); gap:4px; }
 .model svg { width:12px; }

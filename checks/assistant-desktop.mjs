@@ -1783,6 +1783,14 @@ async function liveContinuity() {
     await chat.fill('请在结尾附上“换算完成”。')
     await chat.press('Control+Enter')
     await waitFor(panel.locator('.instruction'))
+    if (process.argv.includes('--park')) {
+      await button(panel,'关闭助手').click()
+      await panel.waitFor({state:'hidden'})
+      await page.waitForFunction(()=>document.querySelector('.assistant-toggle')?.dataset.status==='已完成',undefined,{timeout:90000})
+      await page.screenshot({path:join(output,'background-live-done.png')})
+      await button(page,'查看任务').click()
+      await panel.locator('.instruction').waitFor()
+    }
     await waitFor(page.locator('#assistant-panel[data-busy=false]'))
     const answer=await panel.locator('article').last().innerText()
     assert.match(answer,/40[\\\s]*Hz/i)
@@ -1801,6 +1809,169 @@ async function liveContinuity() {
     await panel.screenshot({path:join(output,'continuity-live-error.png')})
     throw error
   } finally {await app.close()}
+}
+
+async function exerciseBackground() {
+  const {app,page} = await launch('background')
+  const panel = page.locator('#assistant-panel')
+  const chat = page.getByLabel('给助手发送消息',{exact:true})
+  const trigger = button(page,'Chert Agent')
+  const errors = []
+  page.on('pageerror',error => errors.push(error.message))
+  const shot = async name => {
+    await page.mouse.move(20,170)
+    await panel.screenshot({path:join(output,'background-'+name+'.png'),animations:'disabled'})
+  }
+  const send = async message => { await chat.fill(message); await chat.press('Enter') }
+  try {
+    await app.evaluate(({ipcMain})=>{
+      ipcMain.removeHandler('chert:assistant')
+      const rows = [{key:'sensor',title:'采样周期与边界检查'},{key:'frame',title:'诊断报文格式'}]
+      const turns = {sensor:[],frame:[{key:'read',agent:'codex',session:'frame',input:'报文的计数器占几位？',text:'低 **4 位** 是计数器，取值范围为 0 到 15。'}]}
+      globalThis.log = []
+      ipcMain.handle('chert:assistant',async ({sender},request)=>{
+        const {action,agent,root,session,input} = request
+        const emit = event=>sender.send('chert:assistantEvent',{root,agent,...event})
+        if (action==='preferences') return {access:'auto'}
+        if (action==='sessions') return agent==='codex' ? rows : []
+        if (action==='history') {
+          const row = rows.find(item=>item.key===session) || rows[0]
+          return {session:row.key,title:row.title,turns:turns[row.key],before:0}
+        }
+        if (action==='usage') return {limits:[],at:Date.now()}
+        if (action==='disconnect') return
+        globalThis.log.push([action,session,input || request.token])
+        if (action==='steer') return {delivered:true}
+        if (action==='decide') {emit({type:'approval'});return}
+        if (action==='stop') {globalThis.finish(true);return}
+        if (action!=='send' || globalThis.running) throw Error('unexpected '+action)
+        globalThis.running=true
+        emit({type:'ready',version:'test'})
+        emit({type:'steerReady',enabled:input!=='不支持追加'})
+        emit({type:'text',text:'正在检查采样周期和溢出边界。'})
+        globalThis.ask=()=>emit({type:'approval',token:'sample',details:'运行采样模块的单元测试'})
+        const stopped=input.startsWith('检查') || input==='不支持追加' ? await new Promise(resolve=>{globalThis.finish=resolve}) : false
+        const turn={session,key:'turn'+globalThis.log.length,agent,model:'GPT-5.5',input,text:'已完成边界检查。',stopped}
+        turns[session].push(turn)
+        globalThis.running=false
+        return {...turn,connected:true}
+      })
+    })
+    await page.evaluate(()=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+      localStorage.setItem('chert.assistantWidth','400')
+    })
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText('浅色',{exact:true}).click()
+    await open(page,'codex')
+    if (process.argv.includes('--release')) {
+      await chat.fill('保留这份草稿和引用')
+      await button(panel,'添加上下文').click()
+      await page.getByRole('button',{name:/当前文件.*signal.txt/}).click()
+      await panel.locator('.attachment').waitFor()
+      for (const delay of [800,31500]) {
+        await button(panel,'关闭助手').click()
+        await panel.waitFor({state:'hidden'})
+        await wait(delay)
+        assert.equal(await panel.count(),delay>30000 ? 0 : 1)
+        await open(page,'codex')
+        assert.equal(await chat.innerText(),'保留这份草稿和引用')
+        assert.equal(await panel.locator('.attachment').count(),1)
+      }
+      await shot('restore')
+      await button(panel,'移除 signal.txt').click()
+    }
+    await send('检查采样模块')
+    await panel.getByText('正在检查采样周期和溢出边界。').waitFor()
+    await chat.fill('原任务草稿')
+    await button(panel,'历史会话').click()
+    await panel.getByText('诊断报文格式',{exact:true}).click()
+    await panel.getByText('报文的计数器占几位？').waitFor()
+    await chat.fill('帮我补充一个计数器回绕的例子。')
+    await chat.press('Enter')
+    await shot('history')
+    await button(panel,'新建对话').click()
+    await chat.fill('另一个草稿')
+    await button(panel,'返回原会话').click()
+    assert.equal(await chat.innerText(),'原任务草稿')
+    assert.equal(await app.evaluate(()=>globalThis.log.length),1)
+    await button(panel,'关闭助手').click()
+    await panel.waitFor({state:'hidden'})
+    assert.equal(await panel.locator('.thread').count(),0)
+    assert.equal(await trigger.getAttribute('data-status'),'运行中')
+    await app.evaluate(()=>globalThis.ask())
+    await button(page,'查看任务').waitFor()
+    assert.equal(await trigger.getAttribute('data-status'),'待审批')
+    await page.screenshot({path:join(output,'background-approval.png')})
+    await button(page,'查看任务').click()
+    await shot('permission')
+    await button(panel,'拒绝').click()
+    assert.deepEqual(await app.evaluate(()=>globalThis.log[1]),['decide','sensor','sample'])
+    await send('补充零值用例')
+    await send('检查上限')
+    await send('记录测试结果')
+    const rows=panel.locator('.queued > div')
+    await button(rows.last(),'调整消息顺序').dragTo(rows.first())
+    assert.match(await rows.first().innerText(),/记录测试结果/)
+    await button(rows.first(),'调整消息顺序').press('ArrowDown')
+    await button(rows.first(),'立即发送').click()
+    await panel.locator('.instruction').waitFor()
+    assert.deepEqual(await app.evaluate(()=>globalThis.log.at(-1)),['steer','sensor','补充零值用例'])
+    await shot('queue')
+    await button(rows.first(),'编辑排队消息').click()
+    const edit=page.getByLabel('编辑待发送消息',{exact:true})
+    await edit.fill('更新测试记录')
+    await shot('edit')
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText('深色',{exact:true}).click()
+    await shot('edit-dark')
+    const divider=page.getByRole('separator',{name:'调整助手宽度'})
+    await divider.press('Home')
+    assert.ok(await rows.evaluateAll(nodes=>nodes.every(row=>row.scrollWidth<=row.clientWidth+1)))
+    await divider.dblclick()
+    await app.evaluate(()=>globalThis.finish(false))
+    await panel.locator('.submit.stop').waitFor({state:'detached'})
+    assert.equal(await app.evaluate(()=>globalThis.log.length),3)
+    await button(panel,'保存排队消息').click()
+    await page.waitForFunction(()=>document.querySelector('.submit.stop') && !document.querySelector('.queued'))
+    assert.deepEqual(await app.evaluate(()=>globalThis.log.slice(-2)),[['send','sensor','更新测试记录'],['send','sensor','检查上限']])
+    await button(panel,'关闭助手').click()
+    await panel.waitFor({state:'hidden'})
+    await app.evaluate(()=>globalThis.finish(false))
+    await button(page,'查看任务').waitFor()
+    await page.locator('.notification-preview').screenshot({path:join(output,'background-done.png')})
+    await button(page,'查看任务').click()
+    await button(panel,'历史会话').click()
+    await panel.getByText('诊断报文格式',{exact:true}).click()
+    await page.waitForFunction(()=>document.querySelector('.agent-input')?.innerText.includes('计数器回绕'))
+    await send('不支持追加')
+    await panel.locator('.submit.stop').waitFor()
+    await send('只输出结论')
+    await chat.fill('尚未发送的内容')
+    await button(panel,'立即发送').click()
+    await button(panel,'保留排队').click()
+    await button(panel,'立即发送').click()
+    await button(panel,'停止并发送').click()
+    await panel.locator('.submit.stop').waitFor({state:'detached'})
+    assert.equal(await chat.innerText(),'尚未发送的内容')
+    assert.equal(await panel.locator('.queued').count(),0)
+    assert.deepEqual(await app.evaluate(()=>globalThis.log.at(-1)),['send','frame','只输出结论'])
+    await send('检查新任务')
+    await panel.locator('.submit.stop').waitFor()
+    await button(panel,'新建对话').click()
+    await chat.fill('跨会话保留这段草稿')
+    await app.evaluate(()=>globalThis.finish(false))
+    await button(panel,'继续此对话').click()
+    await page.waitForFunction(()=>document.querySelector('.agent-input')?.innerText.includes('跨会话保留'))
+    assert.equal(await panel.locator('article').count(),0)
+    assert.equal((await sample(app.process().pid)).cli,0)
+    assert.deepEqual(errors,[])
+    console.log('后台运行、审批与完成通知、历史浏览、隔离草稿、编辑与排序、立即追加和中断确认通过。')
+  } catch(error) {
+    await page.screenshot({path:join(output,'background-error.png')})
+    throw error
+  } finally { await app.close() }
 }
 
 async function exerciseContinuity() {
@@ -2119,14 +2290,16 @@ try {
   else if (process.argv.includes('--context')) await exerciseContext()
   else if (process.argv.includes('--review')) await exerciseReview()
   else if (process.argv.includes('--live-continuity')) await liveContinuity()
+  else if (process.argv.includes('--background')) await exerciseBackground()
   else if (process.argv.includes('--continuity')) await exerciseContinuity()
   else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!['--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+  if (!['--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
     if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) {
       await exerciseCursorUsage()
       await exerciseContinuity()
+      await exerciseBackground()
       await exerciseReview()
     }
     if (!process.argv.includes('--stream')) await exerciseHistory()

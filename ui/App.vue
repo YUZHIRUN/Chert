@@ -88,13 +88,38 @@ const assistantOpen = ref(false)
 const assistantPanel = ref(null)
 const assistantReference = shallowRef(null)
 const keepAssistant = ref(false)
+const assistantCache = { drafts:shallowReactive(new Map()), resume:null }
+const assistantStatus = ref('')
+const assistantUnread = shallowRef(null)
 let releasePanel
-// Recreating a full page of messages on each toggle leaves a large detached DOM until Chromium collects it.
-watch(assistantOpen, visible => {
+watch([assistantOpen, assistantStatus], ([visible, status]) => {
   clearTimeout(releasePanel)
-  if (visible) keepAssistant.value = true
-  else if (assistantEnabled.value) releasePanel = setTimeout(() => { keepAssistant.value = false }, 30000)
+  if (visible) {
+    keepAssistant.value = true
+    assistantUnread.value = null
+  } else if (!status && assistantEnabled.value && keepAssistant.value) {
+    releasePanel = setTimeout(() => {
+      if (assistantPanel.value?.prepareRelease()) keepAssistant.value = false
+    }, 30000)
+  }
 })
+
+function assistantNotice({ root, key, agent, title, state, requestId }) {
+  if (!assistantEnabled.value || !roots.value.includes(root)) return
+  if (!assistantOpen.value) assistantUnread.value = {root, state}
+  const id = notify({
+    tone: state === '任务失败' ? 'warning' : 'info',
+    title:'Chert Agent · ' + state, description:title,
+    actions:[{label:'查看任务', run:async () => {
+      removeNotification(id)
+      notificationsOpen.value = false
+      if (!assistantEnabled.value || !roots.value.includes(root)) return
+      assistantOpen.value = true
+      await nextTick()
+      await assistantPanel.value?.visit({root, key, agent, requestId})
+    }}],
+  })
+}
 let stopAssistantSettings
 
 function toggleAssistant() {
@@ -363,6 +388,9 @@ async function refreshIar(project, reload = false) {
 watch(roots, (projects, previous = []) => {
   for (const project of previous) {
     if (projects.includes(project)) continue
+    for (const [key, entry] of assistantCache.drafts) if (entry.root === project) assistantCache.drafts.delete(key)
+    if (assistantCache.resume?.root === project) assistantCache.resume = null
+    if (assistantUnread.value?.root === project) assistantUnread.value = null
     iarRequests.delete(project)
     clearTimeout(iarRefreshTimers.get(project))
     iarRefreshTimers.delete(project)
@@ -2818,6 +2846,10 @@ onMounted(async () => {
     if (!enabled) {
       assistantOpen.value = false
       keepAssistant.value = false
+      assistantCache.drafts.clear()
+      assistantCache.resume = null
+      assistantStatus.value = ''
+      assistantUnread.value = null
       clearTimeout(releasePanel)
     }
   })
@@ -2929,7 +2961,9 @@ onBeforeUnmount(() => {
           roots.length > 1 ? roots.length + ' 个文件夹' : fileName(root)
         }}</span></span
       >
-      <button v-if="assistantEnabled" class="theme-trigger assistant-toggle" title="Chert Agent"
+      <button v-if="assistantEnabled" class="theme-trigger assistant-toggle"
+        :data-status="assistantStatus || assistantUnread?.state || undefined"
+        :title="['Chert Agent', assistantStatus || assistantUnread?.state].filter(Boolean).join(' · ')"
         aria-label="Chert Agent" :aria-pressed="assistantOpen" @click="toggleAssistant">
         <AgentIcon />
       </button>
@@ -3381,7 +3415,8 @@ onBeforeUnmount(() => {
           @hide="toggleTerminal"
         />
       </main>
-      <AssistantPanel v-if="assistantEnabled && keepAssistant" ref="assistantPanel" :roots="roots"
+      <AssistantPanel v-if="assistantEnabled && keepAssistant" ref="assistantPanel" :roots="roots" :cache="assistantCache"
+        @status="assistantStatus=$event" @notice="assistantNotice"
         @forget="session => safe(() => closeTabs(editorGroups.flatMap(group =>
           layout.visible(group).filter(tab => tab.gitDiff?.review?.session === session).map(tab => [group, tab]))))"
         @review="request => safe(() => openAgentReview(request))"
@@ -3574,7 +3609,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-.theme-trigger.assistant-toggle { color:var(--muted); border-radius:8px; }
+.theme-trigger.assistant-toggle { position:relative; color:var(--muted); border-radius:8px; }
+.assistant-toggle[data-status]::after {
+  content:''; position:absolute; top:3px; right:3px; width:7px; height:7px; border-radius:50%;
+  background:light-dark(#168055,#57cb99); box-shadow:0 0 0 1.5px var(--bar);
+}
+.assistant-toggle[data-status="运行中"]::after { background:var(--primary); }
+.assistant-toggle:is([data-status="待审批"],[data-status="队列已暂停"])::after { background:light-dark(#b26700,#efb551); }
+.assistant-toggle[data-status="任务失败"]::after { background:var(--diagnostic-error); }
 .theme-trigger.assistant-toggle:hover { color:var(--title); }
 .assistant-toggle[aria-pressed='true'] {
   color:var(--title);

@@ -4,7 +4,7 @@ import { Check, Pencil, Search, Trash2, X } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 import { logos, names } from './assistantAgents.js'
 
-const props = defineProps({ agent: String, session: String, request: Function, drafts: Array })
+const props = defineProps({ readOnly:Boolean, agent: String, session: String, request: Function, drafts: Array })
 const emit = defineEmits(['close', 'choose', 'deleted', 'renamed'])
 const entries = shallowRef([])
 const loading = ref(false)
@@ -113,8 +113,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside, true)
             <span><b>{{ entry.title }}</b><small><em v-if="entry.draft">草稿</em>{{ names[entry.lastAgent || entry.agent] }}<template v-if="entry.count"> · {{ entry.count }} 轮</template>
               <template v-if="entry.updated"> · {{ date.format(entry.updated) }}</template></small></span>
           </button>
-          <button v-if="!entry.unsent" class="action" title="重命名" :aria-label="'重命名 ' + entry.title" :disabled="loading" @click="edit(entry,'renameSession')"><Pencil/></button>
-          <button class="action danger" title="删除" :aria-label="'删除 ' + entry.title" :disabled="loading" @click="edit(entry,'deleteSession')"><Trash2/></button>
+          <button v-if="!readOnly && !entry.unsent" class="action" title="重命名" :aria-label="'重命名 ' + entry.title" :disabled="loading" @click="edit(entry,'renameSession')"><Pencil/></button>
+          <button v-if="!readOnly" class="action danger" title="删除" :aria-label="'删除 ' + entry.title" :disabled="loading" @click="edit(entry,'deleteSession')"><Trash2/></button>
         </template>
       </div>
       <button class="more" v-if="matches.length > limit" @click="limit+=40">显示更多</button>

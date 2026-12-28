@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows x64 性能对照、语言包来源与许可复核、随版清单、故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。R13 分阶段接入用户选择的本机 Agent，R13.1 已在 Windows 验证 Antigravity 与 Codex 的接入、恢复和回收。R13.2 已用真实 Codex、Antigravity 和 Cursor 在 Windows 验证逐文件审阅与撤销保护。R13.3A 已验证 Cursor 独立安装、登录与 ACP 对话，以及五款 CLI 在 Windows x64 上的按需安装与版本核对。R13.3B 暂停。R13.3D 的四项 P0 已在 Windows 实现，真实 Codex 已验证接收摘录与回合内追加。macOS、Linux 实机验收归入 R14。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows x64 性能对照、语言包来源与许可复核、随版清单、故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。R13 分阶段接入用户选择的本机 Agent，R13.1 已在 Windows 验证 Antigravity 与 Codex 的接入、恢复和回收。R13.2 已用真实 Codex、Antigravity 和 Cursor 在 Windows 验证逐文件审阅与撤销保护。R13.3A 已验证 Cursor 独立安装、登录与 ACP 对话，以及五款 CLI 在 Windows x64 上的按需安装与版本核对。R13.3B 暂停。R13.3D 两轮会话 P0 已在 Windows 实现，真实 Codex 已验证接收摘录、回合内追加、后台运行及通知返回。macOS、Linux 实机验收归入 R14。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -594,7 +594,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | R13.1 两种协议与对话 | 首次配置助手与可选技能。在输入框切换助手、模型、强度与权限，引用选区、文件、图片和文档。查看上下文、额度、进度与变更摘要，支持追问、停止、历史与停用 | Antigravity 使用 `agy acp`，Codex 使用 `codex app-server --listen stdio://`。以真实 CLI 验证协议和回收，以受控样本补充异常路径。单窗口单工程绑定，默认全应用最多运行一个 Agent。测量接入前后成本。 |
 | R13.2 工程上下文与修改审阅 | 明确附加选区、文件、诊断、Git 差异、终端片段及能力允许的图片。查看工具执行与变更，处理未保存内容 | 复用编辑器版本检查与差异视图。仅对有明确归属且版本匹配的修改提供撤销。并发改动或外部直接写盘先审阅。回退对话不回退文件。 |
 | R13.3A Cursor 与 CLI 管理 | 五款 CLI 按需安装、独立更新。Cursor 复用会话、审阅、撤销，按模型提供 Fast 和推理档位 | 在没有 Cursor 和 Orca 的环境中完成安装、授权和对话。核对模型参数、工程信任、恢复、追问、取消和回收。 |
-| R13.3D 会话体验 P0（提前） | 会话与模型解耦、独立草稿、编辑重发与重新生成、中途追加指令 | 验证跨助手交接、取消和失败、旧记录兼容、队列隔离及无多余常驻进程。 |
+| R13.3D 会话体验 P0（提前） | 会话与模型解耦、草稿保护、编辑重发与重新生成、追加指令、后台运行、运行中浏览会话、队列管理 | 验证跨助手交接、取消和失败、旧记录兼容、面板释放后恢复、审批归属、队列隔离及无多余常驻进程。 |
 | R13.3B–C 扩展适配（暂停） | 恢复后依次接入 DeepSeek Harness、Kimi Code | 分别验证登录、版本、工具、追问、恢复与取消。只有已验证的能力才显示入口。 |
 | R13.4 全量验收 | 核对五款 Agent 的能力与资源开销 | 多窗口、万条历史、长对话、故障恢复、账号切换、手动修改冲突和版本兼容性回归。进阶并行任务、主动预测与后台自动化另列 R15。 |
 
@@ -695,7 +695,24 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 真实助手补验须显式运行 `node checks/assistant-desktop.mjs --live-review <codex|antigravity|cursor>`，会消耗对应账号的用量。仅在独立临时 Git 工程 SignalLab 使用真实 CLI 的文件编辑工具。Codex 0.177.1、Antigravity 1.6.4 和 Cursor 2026.12.23-045d656 分别修改 `sensor.c` 和 `sensor.h`。撤销源文件后逐字节核对工作区偏移量 12、暂存版本 8 和头文件的修改。确认撤销头文件时模拟用户把宏从 4 改为 9，三者都保留 9 并切换到只读对照。该样例不覆盖任意命令写盘的归属。
 - 实测 Antigravity 在 Windows 上有时用原生盘符报告编辑开始，用带前导斜杠的盘符报告结束。活动列表与审阅使用同一条路径校验规则。跨工程、网络路径、Git 元数据和无法确认来源的文件仍不可自动撤销。
 
-#### R13.3D 会话体验 P0（提前，R13.3B 暂停）
+#### R13.3D 会话体验 P0（提前，R13.3B 继续暂停）
+
+**第二轮 P0 · 工作不中断**
+
+1. 草稿独立于面板生命周期。收起超过 30 秒后仍可在本窗口恢复各工程的会话、未发送文字、引用和附件。保留内存预算，关闭窗口或移除工程时清理，不把草稿写进会话日志。
+2. 允许收起运行中的助手。标题栏标识运行、待审批和完成状态，通知可返回对应任务，收起期间不渲染流式正文，不自动批准。
+3. 单任务运行时可以查看历史、准备另一条对话和返回原任务。隔离草稿、结果、审批、队列及服务会话，不并行启动第二个 CLI。
+4. 待发送消息支持原位编辑、拖动和键盘排序、立即发送。保留附件与引用，编辑或拖动时不自动出队，协议不支持追加时先确认中断。
+
+参考 [Orca 草稿恢复](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/native-chat/drafts/native-chat-draft-startup.ts)、[后台提醒](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/native-chat/session/attention/StructuredAgentSessionAttentionBridge.tsx)和[队列交互](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageRows.tsx)。
+
+**Windows 验证记录**
+
+- `node checks/assistant-desktop.mjs --background --release` 使用隔离的 SignalLab 工程和模拟助手。收起 0.8 秒与 31.5 秒后均恢复文字和附件，后者确认面板已卸载。隐藏时不挂载对话正文，草稿只保留在当前窗口内存中。
+- 验证后台审批通知、返回原会话、拒绝审批、完成通知、历史及新会话草稿隔离。队列覆盖拖动、方向键、编辑期间回合结束、立即追加和确认停止后发送。检查深浅主题及最窄面板。
+- `node checks/assistant-desktop.mjs --live-continuity --park` 使用离线 Cursor 示例与真实 Codex。将 25 ms 换算为 40 Hz，接收追加要求后收起面板，后台完成并由通知返回原对话，关闭后 CLI 进程数为零。本轮未实测其他服务的后台运行。
+
+**第一轮 P0 · 会话连续性**
 
 1. 一个 Chert 对话可由不同助手接续。浏览模型保留对话、草稿与引用，每轮标注实际助手和模型。切换服务时由用户预览并确认有限的交接文本，或只发送新问题。保留各助手独立的权限、用量与原生会话边界。
 2. 按工程、会话保留草稿，包含行内引用和附件。切换和新建时可找回，删除时清理。未发送的代码及二进制附件不写入聊天日志。
