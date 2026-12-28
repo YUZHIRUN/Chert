@@ -451,20 +451,8 @@ function send(immediate = false) {
   focus()
   emit('send', content, snapshot, immediate)
 }
-function suggest(selection) {
-  if (!doc.value) return
-  menu.value = 'attach'
-  attach(selection)
-  if (menu.value || !attachments.value.length) return
-  if (!draft.value.trim()) {
-    const text = selection ? '解释选中的代码' : '检查当前文件中的问题'
-    draft.value = text
-    snippets.value = snippets.value.map(item => ({ ...item, offset:text.length }))
-    input.value.reset(text, snippets.value, true)
-  }
-}
-defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loading, suggest, addReferences, remember, selection,
-  canAttach:computed(()=>!!doc.value), hasModels, hasAttachments:computed(()=>!!attachments.value.length) })
+defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loading, addReferences, remember, selection,
+  hasModels, hasAttachments:computed(()=>!!attachments.value.length) })
 </script>
 <template>
   <div class="dock" :class="{preparingDraft:preparing}" ref="panel" @keydown.esc.stop="close(); focus()">

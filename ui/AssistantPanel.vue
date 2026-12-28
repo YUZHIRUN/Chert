@@ -2,12 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowDown, Check, CircleAlert, History, FileSearch, ArrowLeft, ChevronRight,
-  Plus, ShieldCheck, Settings2, TextSelect, Pencil, X,
+  Plus, ShieldCheck, Settings2, Pencil, X,
 } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 import { changedReferences, checkAttachments, referenceLabel } from './assistantAttachments.js'
 import { within, workspaceRootLabels } from './workspacePaths.js'
 import { names, logos } from './assistantAgents.js'
+import AssistantActions from './AssistantActions.vue'
 import AssistantSetup from './AssistantSetup.vue'
 import AssistantQueue from './AssistantQueue.vue'
 import AssistantHistory from './AssistantHistory.vue'
@@ -16,8 +17,8 @@ import AssistantReply from './AssistantReply.vue'
 import AgentIcon from './AgentIcon.vue'
 import PaneDivider from './PaneDivider.vue'
 
-const props = defineProps({ cache:Object, roots: Array, initialProject: String, visible: Boolean, reference: Object, openDocument: Function, document: Object, editorState: Function })
-const emit = defineEmits(['draft-change','status','notice','finished','hide', 'open-project', 'open-file', 'referenced', 'review', 'forget'])
+const props = defineProps({ iarProjects:Map, cache:Object, roots: Array, initialProject: String, visible: Boolean, reference: Object, openDocument: Function, document: Object, editorState: Function })
+const emit = defineEmits(['select-iar','draft-change','status','notice','finished','hide', 'open-project', 'open-file', 'referenced', 'review', 'forget'])
 const api = window.chert
 const savedAgent = localStorage.getItem('chert.assistant')
 const agent = ref(Object.hasOwn(names, savedAgent) ? savedAgent : 'antigravity')
@@ -649,17 +650,17 @@ function receive(event) {
   }
 }
 
-function submit(content, attachments, immediate = false) {
+function submit(content, attachments, immediate = false, build) {
   if (preview.value || !canCompose.value || connecting.value || stopping.value || input.value?.loading) return
-  if (pendingNames.value.length || shortened.value) {
+  if (!build && (pendingNames.value.length || shortened.value)) {
     alert.value = shortened.value ? '请确认恢复的草稿内容。' : '草稿中的引用需要重新添加或确认跳过。'
     return
   }
-  if (retry.value?.missing.length && !attachments.length) {
+  if (!build && retry.value?.missing.length && !attachments.length) {
     alert.value = '原附件已释放，请重新添加或选择仅用文字。'
     return
   }
-  const item = { id: ++nextId, content, attachments }
+  const item = { id: ++nextId, content, attachments, build }
   if (busy.value && immediate) {
     if (!pending.value || approval.value) { alert.value = '请先处理当前授权或等待助手就绪。'; return }
     if (steering.value && !attachments.length) return steer(item)
@@ -694,14 +695,19 @@ function clearComposer() {
   finishRetry()
 }
 function deliver(item) {
-  if (!busy.value && !queue.value.length) return sendPrepared(item,true)
-  clearComposer()
+  if (!busy.value && !queue.value.length) return sendPrepared(item,!item.build)
+  if (!item.build) clearComposer()
   queue.value = [...queue.value, item]
 }
 
 async function sendPrepared(item, composing = false, approved = []) {
   if (!ready.value) return
   const root = project.value
+  if (item.build && props.iarProjects?.get(root)?.selected !== item.build.id) {
+    paused.value = !!queue.value.length
+    alert.value = '构建配置已切换，请重新发起编译。'
+    return
+  }
   if (item.attachments.some(file => file.source)) {
     loading.value = true
     try {
@@ -830,6 +836,7 @@ watch([ready, paused, queue, queueHeld], () => {
 }, {flush:'post'})
 
 function recover(item) {
+  if (item.build) return
   if (preview.value && !taskDraft.content && !taskDraft.attachments.length && !queue.value.length) {
     taskDraft = item
     return
@@ -856,12 +863,13 @@ async function run(action, item, refresh = false) {
     if (action === 'send') {
       previousState.value = ''
       sendingFiles.value = attachments
-      pending.value = { localId:item.id, startedAt:performance.now(), requestId:crypto.randomUUID(), agent:agent.value, steers:[], input:message, attachments:attachments.map(entry => entry.name),
+      pending.value = { localId:item.id, build:!!item.build, startedAt:performance.now(), requestId:crypto.randomUUID(), agent:agent.value, steers:[], input:message, attachments:attachments.map(entry => entry.name),
         offsets:attachments.map(entry => entry.offset ?? null), text:'' }
       lastRequestId = pending.value.requestId
       bottom(true)
     }
     const result = await request(action, {
+      build:item?.build,
       requestId:pending.value?.requestId, logAgent:logAgent.value, handoff:item?.handoff,
       fresh: fresh.value, revision: turns.value.at(-1)?.key ?? '',
       title: !session.value && sessionTitle.value ? sessionTitle.value : undefined,
@@ -1184,11 +1192,7 @@ onBeforeUnmount(() => {
       <button v-if="before" class="earlier" :disabled="disabled" @click="history(before)">查看更早的消息</button>
       <div v-if="!turns.length && !pending && !loading" class="empty">
         <AgentIcon :size="26" />
-        <template v-if="project">
-          <button :disabled="!ready || !input?.canAttach" @click="input.suggest(true)"><TextSelect/>解释选中代码</button>
-          <button :disabled="!ready || !input?.canAttach" @click="input.suggest(false)"><FileSearch/>检查当前文件</button>
-        </template>
-        <button v-else @click="emit('open-project')">打开工程</button>
+        <button v-if="!project" @click="emit('open-project')">打开工程</button>
       </div>
       <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
         :pictures="turn === pending ? sendingFiles : snapshots.get(turn.key)?.attachments" @picture="viewPicture"
@@ -1286,6 +1290,12 @@ onBeforeUnmount(() => {
         </div>
       </template>
       <template #notice>
+        <AssistantActions v-if="iarProjects?.get(project)?.targets.length && !preview && !decision && visible && !wizard"
+          :key="project" :root="project" :iar="iarProjects.get(project)" :request="request"
+          :disabled="!canCompose || opening || restoring || connecting || stopping || !!input?.loading || historyOpen"
+          :building="!!pending?.build" :queued="queue.some(item => item.build)"
+          @select-iar="emit('select-iar',project,$event)"
+          @build="(content,build) => submit(content,[],false,build)" @error="alert=$event"/>
         <div v-if="preview && preparationError" role="alert" class="error">
           {{ preparationError }}<button aria-label="关闭提示" @click="preparationError=''"><X/></button>
         </div>

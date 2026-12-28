@@ -344,7 +344,7 @@ function setIarState(project, value) {
 }
 
 async function refreshIar(project, reload = false) {
-  if (!cppEnabled.value) return
+  if (!cppEnabled.value && !assistantOpen.value) return
   const request = Symbol()
   iarRequests.set(project, request)
   const current = () => iarRequests.get(project) === request && roots.value.includes(project)
@@ -363,7 +363,7 @@ async function refreshIar(project, reload = false) {
     const target = targets.find(item => item.id === saved?.iarTarget) ??
       (targets.length === 1 ? targets[0] : null)
     selected = target?.id
-    if (saved?.selected || !target) {
+    if (!cppEnabled.value || saved?.selected || !target) {
       setIarState(project, { targets, selected })
       if (previous?.database) await api.stopIndexing(project, previous.source)
       return
@@ -430,8 +430,11 @@ watch(cppEnabled, active => {
   compilationGeneration.value++
   iarRequests.clear()
   iarProjects.value = new Map()
-  if (active) for (const project of roots.value) refreshIar(project, true)
+  if (active || assistantOpen.value) for (const project of roots.value) refreshIar(project, true)
 }, { flush: 'sync' })
+watch(assistantOpen, open => {
+  if (open && !cppEnabled.value) for (const project of roots.value) refreshIar(project)
+})
 const iarCompilationOptions = computed((previous) => {
   const entries = [...iarProjects.value].flatMap(([project, value]) =>
     value?.database ? [[project, value.database, value.generation]] : [],
@@ -598,6 +601,7 @@ const compileProjects = computed(() => roots.value.map((project) => {
   }
 }))
 const pendingIarProjects = computed(() => compileProjects.value.filter(project =>
+  cppEnabled.value &&
   !project.selected && !project.iar?.selected && project.iar?.targets.length > 1,
 ))
 const iarPrompt = computed(() =>
@@ -3442,6 +3446,7 @@ onBeforeUnmount(() => {
         />
       </main>
       <AssistantPanel v-if="assistantEnabled && keepAssistant" ref="assistantPanel" :roots="roots" :cache="assistantCache"
+        :iar-projects="iarProjects" @select-iar="selectIarCompilation"
         @draft-change="scheduleDraftSave" @status="assistantStatus=$event" @notice="assistantNotice" @finished="assistantFinished"
         @forget="session => safe(() => closeTabs(editorGroups.flatMap(group =>
           layout.visible(group).filter(tab => tab.gitDiff?.review?.session === session).map(tab => [group, tab]))))"

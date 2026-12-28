@@ -92,9 +92,9 @@ function drop(index) {
           @keydown.up.prevent="reorder(item,index-1)" @keydown.down.prevent="reorder(item,index+1)"><GripVertical/></button>
         <span :title="item.content">{{ item.content || item.attachments[0]?.name }}</span>
         <small v-if="item.attachments.length">{{ item.attachments.length }} 个附件</small>
-        <button title="编辑" aria-label="编辑排队消息" :disabled="blocked || held" @click="edit(item)"><Pencil/></button>
-        <button :title="running ? '立即追加' : '立即发送'" aria-label="立即发送" :disabled="blocked || held" @click="emit('now',item)"><Zap/></button>
-        <button title="撤回到输入框" aria-label="撤回到输入框" :disabled="blocked || held" @click="emit('withdraw',item,true)"><Undo2/></button>
+        <button v-if="!item.build" title="编辑" aria-label="编辑排队消息" :disabled="blocked || held" @click="edit(item)"><Pencil/></button>
+        <button v-if="!item.build" :title="running ? '立即追加' : '立即发送'" aria-label="立即发送" :disabled="blocked || held" @click="emit('now',item)"><Zap/></button>
+        <button v-if="!item.build" title="撤回到输入框" aria-label="撤回到输入框" :disabled="blocked || held" @click="emit('withdraw',item,true)"><Undo2/></button>
         <button title="取消排队" aria-label="取消排队" :disabled="blocked || held" @click="emit('withdraw',item)"><X/></button>
       </template>
     </div>

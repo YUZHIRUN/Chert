@@ -39,6 +39,7 @@ class WindowState {
   dirty: boolean
   dirtyPaths = new Set<string>()
   iarEntries = new Map<string, string>()
+  iarBuilder?: import('./iarBuild.cjs').IarBuildTools
   iarChoices = new Map<string, IarTarget[]>()
   listening = false
   allowClose = false
@@ -244,6 +245,21 @@ handle('assistant', async (state, query) => {
   const current = () => assistantEnabled && !changingAssistant && !state.closing && !win.isDestroyed() &&
     workspace.roots.includes(query?.root)
   if (!current()) throw Error('请先启用助手并打开工程。')
+  if (query.action === 'iarBuildOptions') {
+    const { IarBuildTools } = await import('./iarBuild.cjs')
+    const builder = state.iarBuilder ??= new IarBuildTools()
+    let chosen: string | undefined
+    if (query.browse) {
+      const choice = await dialog.showOpenDialog(win, {
+        title: '选择 IarBuild.exe', properties: ['openFile'], filters: [{ name:'IAR', extensions:['exe'] }],
+      })
+      if (choice.canceled || !current()) return { cancelled:true }
+      chosen = choice.filePaths[0]
+    }
+    const data = await builder.options(query.root, state.iarEntries.get(query.root), workspace.roots, query.refresh === true, chosen)
+    if (!current()) throw Error('工程已关闭。')
+    return { ...data, chosen }
+  }
   if (query.action === 'reference') {
     if (typeof query.path !== 'string' || !isAbsolute(query.path) || !within(query.root, query.path))
       throw Error('请在当前工程中选择文件。')
@@ -267,6 +283,14 @@ handle('assistant', async (state, query) => {
   return assistant.request({
     id: win.id, roots: workspace.roots, current,
     opened: workspace.opened, dirty,
+    buildInstruction: async selection => {
+      const root = query.root
+      if (!state.iarBuilder || !current()) throw Error('请重新选择 IAR 工程。')
+      const prompt = await state.iarBuilder.prepare(root, state.iarEntries.get(root), workspace.roots, selection)
+      if ([...windows.values()].some(other => [...other.dirtyPaths].some(path => within(root, path))))
+        throw Error('工程中有未保存的文件，请保存后再编译。')
+      return prompt
+    },
     observe: listener => {
       workspace.observeEdit = listener
       return () => { if (workspace.observeEdit === listener) workspace.observeEdit = undefined }

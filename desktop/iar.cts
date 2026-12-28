@@ -20,6 +20,7 @@ export type IarTarget = {
   project: string
   name: string
   browse: string | null
+  output: string
   toolchain: string
   device: string
   digest: string
@@ -111,6 +112,7 @@ export async function iarTargets(root: string, entry?: string): Promise<IarTarge
         id: JSON.stringify([project, name]), project, name,
         browse: browse ? iarPath(browse, dirname(path), 'PROJ_DIR') : null,
         toolchain: toolchain ? text(toolchain, 'name') : '',
+        output: option('ExePath'),
         device: option('OGChipSelectEditMenu').split(/\s+/)[0],
         digest,
       })
@@ -137,7 +139,7 @@ async function browseRecords(directory: string): Promise<string[]> {
 }
 
 let exporters: Promise<string[]> | undefined
-async function findExporters() {
+export async function iarCandidates() {
   const executable = windows ? 'iarbuild.exe' : 'iarbuild'
   const candidates = (process.env.PATH || '').split(delimiter).filter(isAbsolute)
     .map(folder => join(folder, executable))
@@ -153,8 +155,12 @@ async function findExporters() {
       }
     }
   }
+  return new Set(candidates)
+}
+
+async function findExporters() {
   const capable = []
-  for (const path of new Set(candidates)) {
+  for (const path of await iarCandidates()) {
     if (!await file(path)) continue
     const help = await run(path, [], { ...processOptions, timeout: 3000 })
       .catch((error: { stdout?: string; stderr?: string }) => ({ stdout: error.stdout, stderr: error.stderr }))

@@ -16,7 +16,7 @@ export async function locate(agent: Agent, roots: string[], packages?: AgentPack
   return await packages?.resolve(agent, roots) ?? executable(agent, roots)
 }
 
-const skill = `---
+const originalSkill = `---
 name: chert-workbench
 description: Use inside the Chert IDE when a user attaches a Chert editor selection, asks about a diagnostic, or requests project changes from Chert.
 ---
@@ -29,6 +29,13 @@ description: Use inside the Chert IDE when a user attaches a Chert editor select
 - Use the agent's native editing operations so the editor can attribute changes. Report changed files using project-relative paths. For diagnostics include a line number and the responsible tool when known.
 - Ask before destructive operations, installing dependencies, sending private data, committing or pushing. Never request a password or session token in chat.
 - Report the checks actually run and what remains unverified. Do not claim to have applied a suggested edit or run a test without a confirmed tool result.
+`
+
+const skill = originalSkill.replace('requests project changes', 'requests project changes or an IAR build') + `
+## IAR builds
+
+- For a Chert build action, use the verified IarBuild.exe, project and single configuration supplied with that request. Run the specified command with the agent's normal permission controls. Default to incremental -make. Only use -build if a full rebuild was explicitly requested.
+- Honor project build steps and output paths. Do not edit sources or settings, clean, install tools, or flash hardware for a build request. Report the actual result, diagnostics and configured output location. Never infer success from old files.
 `
 
 export async function skillStatus(home = homedir(), install = false) {
@@ -49,8 +56,10 @@ export async function skillStatus(home = homedir(), install = false) {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
   }
   const file = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
-  const installed = !!file?.isFile() && file.size === Buffer.byteLength(skill) && await readFile(path, 'utf8') === skill
-  return { path, installed, conflict: !!file && !installed, preview: skill }
+  const text = file?.isFile() && file.size <= Buffer.byteLength(skill) ? await readFile(path, 'utf8') : ''
+  // Existing installations also receive the current build instructions with each explicit action.
+  const installed = text === skill || text === originalSkill
+  return { path, installed, conflict: !!file && !installed, preview: installed ? text : skill }
 }
 
 export async function setupInfo(roots: string[], packages: AgentPackages) {
@@ -67,6 +76,7 @@ export async function setupInfo(roots: string[], packages: AgentPackages) {
 }
 
 type Client = ReviewClient & {
+  buildInstruction: (selection: import('./iarBuild.cjs').BuildSelection) => Promise<string>
   confirmCursor: (identity: string, file: string) => Promise<boolean>
   confirmReset: () => Promise<boolean>
   id: number
@@ -76,6 +86,7 @@ type Client = ReviewClient & {
   confirmFull: (label: string, file: string) => Promise<boolean>
 }
 type Query = {
+  build?: import('./iarBuild.cjs').BuildSelection
   logAgent?: Agent
   handoff?: string
   requestId?: string
@@ -456,9 +467,13 @@ export class Assistant {
     const input = query.input as string
     const title = !slot.saved && query.title !== undefined ? validateTitle(query.title) : undefined
     const guidance = '[Chert] For multi-step work, briefly report concrete progress to the user between tool batches in their language. Use project-relative file:line links. Follow the user’s requested response format.'
-    const prompt = slot.prompted ? content.prompt : content.prompt + '\n\n' + guidance
     const review = new TurnReview(root, client)
     await review.capture(query.attachments?.map(attachment => attachment.name) ?? [])
+    if (query.build) {
+      if (query.attachments?.length) throw Error('编译任务不能携带附件。')
+      content.prompt += '\n\n' + await client.buildInstruction(query.build)
+    }
+    const prompt = slot.prompted ? content.prompt : content.prompt + '\n\n' + guidance
     if (!valid()) throw Error('请求已取消。')
     let stopObserving: ReturnType<TurnReview['observe']>
     let failure: Error | undefined
