@@ -4,8 +4,8 @@ defineProps({ size: { type: Number, default: 18 } })
 
 <template>
   <svg :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
-    <path d="M10 4.5C11.3 10.7 12.3 11.7 18.5 13C12.3 14.3 11.3 15.3 10 21.5C8.7 15.3 7.7 14.3 1.5 13C7.7 11.7 8.7 10.7 10 4.5Z" />
-    <path d="M18.5 1.5Q19 5 22.5 5.5Q19 6 18.5 9.5Q18 6 14.5 5.5Q18 5 18.5 1.5Z" fill="currentColor" stroke-width=".8" />
+    stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+    <path d="M10 5.25C11.1 10.7 12.3 11.9 17.75 13C12.3 14.1 11.1 15.3 10 20.75C8.9 15.3 7.7 14.1 2.25 13C7.7 11.9 8.9 10.7 10 5.25Z" />
+    <path d="M18.5 2.5V8.5M15.5 5.5H21.5" />
   </svg>
 </template>

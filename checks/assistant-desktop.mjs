@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -233,14 +233,25 @@ async function checkReferenceAlignment(container) {
 async function pastePicture(page) {
   await page.getByLabel('给助手发送消息').evaluate(async input => {
     const canvas = document.createElement('canvas')
-    canvas.width=96
-    canvas.height=72
+    canvas.width=1200
+    canvas.height=720
     const context=canvas.getContext('2d')
-    context.fillStyle='#e1ecfa'
-    context.fillRect(0,0,96,72)
-    context.strokeStyle='#196ac3'
-    context.lineWidth=5
-    context.stroke(new Path2D('M0 54 L16 54 L28 22 L50 22 L58 54 L70 54 L84 22 L96 22'))
+    context.fillStyle='#101924'
+    context.fillRect(0,0,1200,720)
+    context.font='bold 28px sans-serif'
+    context.fillStyle='#e7f3ff'
+    context.fillText('CH 1    /    采样信号',60,74)
+    context.font='24px monospace'
+    context.fillStyle='#8da5bd'
+    context.fillText('500 mV/div      2 ms/div',794,74)
+    context.strokeStyle='#27394b'
+    for(let x=60;x<=1140;x+=90)context.stroke(new Path2D('M'+x+' 120v480'))
+    for(let y=120;y<=600;y+=60)context.stroke(new Path2D('M60 '+y+'h1080'))
+    context.lineWidth=4
+    context.strokeStyle='#68dbc7'
+    context.stroke(new Path2D('M60 480h90l6 -240h174l6 240h264l6 -240h174l6 240h264l6 -240h84'))
+    context.fillStyle=context.strokeStyle
+    context.fillText('100 Hz     10.00 ms     2.00 V',60,664)
     const picture = await new Promise(resolve=>canvas.toBlob(resolve))
     const clipboardData = new DataTransfer()
     clipboardData.items.add(new File([picture],'波形.png',{type:'image/png'}))
@@ -400,8 +411,26 @@ async function exercise() {
     await button(page,'预览 signal.txt#L3-L3').click()
     assert.match(await panel.locator('.preview pre').textContent(),/channel_id/)
     await button(page,'预览 波形.png').click()
-    await panel.locator('.preview img').waitFor()
-    await captureComposer(page,'image-preview')
+    const viewer = page.getByRole('dialog',{name:'图片预览'})
+    await viewer.getByText('1200 × 720').waitFor()
+    const layout = await viewer.evaluate(node=>{
+      const {width,height}=node.getBoundingClientRect()
+      return {width,height,photo:node.querySelector('img').getBoundingClientRect().toJSON(),innerWidth,innerHeight,
+        modal:node.matches(':modal'),backdrop:getComputedStyle(node,'::backdrop').backdropFilter}
+    })
+    const {photo,innerWidth,innerHeight}=layout
+    assert.ok(layout.modal && layout.backdrop.includes('blur'),JSON.stringify(layout))
+    assert.ok(Math.abs(layout.width-innerWidth)<1 && Math.abs(layout.height-innerHeight)<1,JSON.stringify(layout))
+    assert.ok(Math.abs(photo.width/photo.height - 1200/720)<0.01 && photo.width>innerWidth*.72,JSON.stringify(layout))
+    assert.ok(photo.top>=0 && photo.bottom<=innerHeight && photo.left>=0 && photo.right<=innerWidth,JSON.stringify(layout))
+    await page.mouse.move(10,200)
+    await page.screenshot({path:join(output,'image-preview.png'),animations:'disabled'})
+    await page.keyboard.press('Escape')
+    await viewer.waitFor({state:'detached'})
+    await button(page,'预览 波形.png').click()
+    await viewer.click({position:{x:14,y:100}})
+    await viewer.waitFor({state:'detached'})
+    await button(page,'预览 波形.png').click()
     await button(page,'关闭附件预览').click()
     await page.screenshot({path:join(output,'reference-desktop.png')})
     await button(page,'移除 signal.txt#L3-L3').click()
@@ -705,6 +734,7 @@ async function replayEdits() {
       ipcMain.removeHandler('chert:assistant')
       ipcMain.handle('chert:assistant',async ({sender},query)=>{
         const event=data=>sender.send('chert:assistantEvent',{root:query.root,agent:query.agent,...data})
+        if (query.action==='reference') return process.getBuiltinModule('node:fs/promises').readFile(query.path)
         if(query.action==='history')return {turns:[],before:0}
         if(query.action==='preferences')return {access:'auto'}
         if(query.action==='disconnect')return
@@ -715,9 +745,10 @@ async function replayEdits() {
         event({type:'ready',version:'示例'})
         event({type:'activity',activity})
         await new Promise(resolve=>setTimeout(resolve,4300))
-        event({type:'text',text:'已更新 **采样倍率**，通道名统一为 `channel_id`。\n\n- `sensor.c` 返回输入值的两倍\n- 保留原有类型和单位'})
+        const text = '已更新 **采样倍率**，通道名统一为 `channel_id`。\n\n- `sensor.c` 返回输入值的两倍\n- 保留原有类型和单位'
+        event({type:'text',text})
         const {changes,...state}=activity
-        return {...state,connected:true,key:'demo',duration:2400,model:'交互示例'}
+        return {...state,text,connected:true,key:'demo',duration:4300,model:'交互示例'}
       })
     },payload)
     await button(page,'Chert Agent').click()
@@ -732,6 +763,10 @@ async function replayEdits() {
     assert.ok(await page.evaluate(()=>!!document.activeElement?.closest('.cm-content')), '编辑器在回复结束后保持焦点')
     assert.deepEqual(await page.locator('article .question span').allTextContents(),['signal.txt','波形.png'])
     assert.equal(await page.locator('.attachment').count(),0)
+    await page.locator('article .message-image').click()
+    await page.getByRole('dialog',{name:'图片预览'}).waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('article .process-toggle').click()
     await page.locator('.trace summary').click()
     await page.locator('.patch summary').first().click()
     await page.locator('.patch pre').first().waitFor()
@@ -1233,7 +1268,178 @@ async function liveReview(agent) {
   } finally { await app.close() }
 }
 
-async function exerciseReview() {
+async function exerciseReferences() {
+  const settings = join(root,'sampling.ini')
+  const initial = 'period_ms = 10\nretry_count = 3'
+  await writeFile(settings,initial)
+  const errors = []
+  let app, page, panel, chat
+  const start = async () => {
+    ;({ app,page } = await launch('references',{},settings))
+    page.on('pageerror',error => errors.push(error.message))
+    await app.evaluate(({ipcMain},settings)=>{
+      ipcMain.removeHandler('chert:assistant')
+      globalThis.sent = []
+      globalThis.reads = 0
+      ipcMain.handle('chert:assistant',async (_,query)=>{
+        if (query.action === 'reference' && query.path === settings) {
+          globalThis.reads++
+          return process.getBuiltinModule('node:fs/promises').readFile(settings)
+        }
+        if (query.action === 'preferences') return {access:'auto'}
+        if (query.action === 'sessions') return query.agent === 'codex' ? [{key:'one',title:'采样参数检查',count:1}] : []
+        if (query.action === 'history') return {session:'one',before:0,title:'采样参数检查',turns:[
+          {key:'initial',session:'one',agent:'codex',model:'模拟会话',input:'检查采样配置。',text:'采样周期为 **10 ms**，最多重试 **3 次**。'},
+        ]}
+        if (query.action === 'disconnect') return
+        if (query.action === 'send') {
+          const id = globalThis.sent.push(query)
+          if (query.input === '检查重试次数') await new Promise(resolve=>{globalThis.release=resolve})
+          return {agent:'codex',session:'one',key:'turn-'+id,model:'模拟会话',text:'已核对。',connected:false}
+        }
+        throw Error('unexpected mock action '+query.action)
+      })
+    },settings)
+    await page.evaluate(()=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+      localStorage.setItem('chert.assistantWidth','408')
+    })
+    await open(page,'codex')
+    panel = page.locator('#assistant-panel')
+    chat = page.getByLabel('给助手发送消息',{exact:true})
+  }
+  const close = async () => {
+    const exited = app.waitForEvent('close',{timeout:8000})
+    await button(page,'关闭窗口').click()
+    await exited
+    app = null
+  }
+  const attach = async () => {
+    await button(page,'添加上下文').click()
+    await page.getByRole('button',{name:/当前文件.*sampling.ini/}).click()
+    await panel.locator('.attachment').first().waitFor()
+  }
+  const edit = async (text,save=false) => {
+    const editor = page.locator('main .cm-content').first()
+    await editor.focus()
+    await editor.press('Control+a')
+    await page.keyboard.insertText(text)
+    if (save) {
+      await page.keyboard.press('Control+s')
+      for (let i=0;i<80 && (await readFile(settings,'utf8'))!==text;i++) await wait(50)
+      assert.equal(await readFile(settings,'utf8'),text)
+    }
+  }
+  const sent = () => app.evaluate(()=>globalThis.sent)
+  const ask = async text => { await chat.fill(text); await chat.press('Enter') }
+  const shot = async name => {
+    await page.mouse.move(120,130)
+    await panel.screenshot({path:join(output,'r13e-'+name+'.png'),animations:'disabled',caret:'hide'})
+  }
+  try {
+    await start()
+    await attach()
+    await edit(initial.replace('10','20'),true)
+    await ask('核对采样周期，确认是否需要同步修改超时值。')
+    const diff = panel.getByLabel('引用差异')
+    await diff.waitFor()
+    assert.match(await diff.innerText(),/-period_ms = 10[\s\S]*\+period_ms = 20/)
+    assert.equal((await sent()).length,0)
+    await shot('references')
+    await button(page,'取消发送').click()
+    assert.match(await chat.innerText(),/核对采样周期/)
+    await chat.press('Enter')
+    await button(page,'更新并发送').click()
+    await panel.getByText('已核对。',{exact:true}).first().waitFor()
+    assert.equal((await sent())[0].attachments[0].text,initial.replace('10','20'))
+    assert.equal((await sent())[0].attachments[0].source,undefined)
+    await ask('检查重试次数')
+    await panel.getByLabel('正在回复').waitFor()
+    await attach()
+    await ask('检查当前周期')
+    await button(page,'暂停队列').waitFor()
+    await edit(initial.replace('10','30'))
+    await chat.fill('另一条尚未发送的消息')
+    await app.evaluate(()=>globalThis.release())
+    await diff.waitFor()
+    assert.match(await diff.innerText(),/\+period_ms = 30/)
+    assert.equal((await sent()).length,2)
+    await shot('queued-reference')
+    await button(page,'保留原文发送').click()
+    await panel.getByText('已核对。',{exact:true}).nth(2).waitFor()
+    assert.equal((await sent())[2].attachments[0].text,initial.replace('10','20'))
+    assert.equal(await chat.innerText(),'另一条尚未发送的消息')
+    await chat.fill('只核对这段配置。')
+    const editor = page.locator('main .cm-content').first()
+    await editor.press('Control+Home')
+    await editor.press('Shift+End')
+    await button(page,'添加上下文').click()
+    await button(panel,'编辑器选区').click()
+    await chat.locator('.agent-reference').waitFor()
+    await edit(initial.replace('10','40'))
+    await chat.press('Enter')
+    await diff.waitFor()
+    assert.match(await diff.innerText(),/period_ms = 40/)
+    assert.doesNotMatch(await diff.innerText(),/retry_count/)
+    await shot('selection')
+    await button(page,'更新并发送').click()
+    await panel.getByText('已核对。',{exact:true}).nth(3).waitFor()
+    assert.equal((await sent())[3].attachments[0].text,'period_ms = 40')
+    await chat.fill('对照 @sampling.ini')
+    await panel.locator('.files .option').filter({hasText:'sampling.ini'}).first().click()
+    await panel.locator('.attachment').waitFor()
+    await edit(initial.replace('10','50'))
+    await chat.press('Enter')
+    await diff.waitFor()
+    assert.match(await diff.innerText(),/period_ms = 50/)
+    await edit(initial.replace('10','60'))
+    await button(page,'更新并发送').click()
+    await panel.getByLabel('引用差异').filter({hasText:'period_ms = 60'}).waitFor()
+    assert.equal((await sent()).length,4)
+    await button(page,'更新并发送').click()
+    await panel.getByText('已核对。',{exact:true}).nth(4).waitFor()
+    assert.equal((await sent())[4].attachments[0].text,initial.replace('10','60'))
+    await chat.fill('再检查一下边界条件。')
+    await edit(initial,true)
+    await button(page,'新建对话').click()
+    await panel.locator('.empty').waitFor()
+    await chat.fill('按最新配置检查超时和重试条件。')
+    await attach()
+    await pastePicture(page)
+    const directory = await app.evaluate(({app})=>app.getPath('userData'))
+    await close()
+    const folder = join(directory,'sessions')
+    const records = (await readdir(folder)).filter(name=>name.endsWith('.json'))
+    assert.equal(records.length,1)
+    const drafts = JSON.parse(await readFile(join(folder,records[0]),'utf8')).snapshot.assistantDrafts
+    assert.equal(drafts.length,2)
+    console.log('两份草稿含文件与图片名称，窗口记录中占',Buffer.byteLength(JSON.stringify(drafts)),'字节。')
+    assert.doesNotMatch(JSON.stringify(drafts),/iVBOR|image\/png|period_ms|retry_count|助手回复|采样周期为/)
+    assert.deepEqual(drafts.find(item=>item.unsent).missing,['sampling.ini','波形.png'])
+    await start()
+    assert.equal(await chat.innerText(),'按最新配置检查超时和重试条件。')
+    await panel.getByText(/待重新添加/).waitFor()
+    await shot('draft')
+    assert.equal(await app.evaluate(()=>globalThis.reads),0)
+    await chat.press('Enter')
+    await panel.getByText(/草稿中的引用/).waitFor()
+    assert.equal((await sent()).length,0)
+    await button(page,'仅用文字').click()
+    await button(page,'历史会话').click()
+    await panel.locator('#agent-history .open').filter({hasText:'采样参数检查'}).click()
+    await panel.getByText(/最多重试/).waitFor()
+    assert.equal(await chat.innerText(),'再检查一下边界条件。')
+    assert.equal((await sent()).length,0)
+    assert.deepEqual(errors,[])
+    console.log('引用验证通过 · 保存后变更、未保存编辑、出队复核、更新或保留、关闭重启、两份草稿隔离、附件不落盘且不自动读取或发送。')
+  } catch(error) {
+    if (page && !page.isClosed()) await page.screenshot({path:join(output,'r13e-reference-error.png')})
+    throw error
+  } finally { if (app) await app.close() }
+}
+
+async function exerciseReview(interrupted = false) {
   const code = join(root, 'sensor.c')
   const header = join(root, 'sensor.h')
   const original = [
@@ -1248,11 +1454,11 @@ async function exerciseReview() {
   await writeFile(helper, '')
   await writeFile(code, original)
   await writeFile(header, settings)
-  const { app, page } = await launch('review')
+  const { app, page } = await launch(interrupted ? 'review-stop' : 'review')
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   try {
-    await app.evaluate(({ BrowserWindow }, { root, helper, code, updated, header, file, source }) => {
+    await app.evaluate(({ BrowserWindow }, { root, helper, code, updated, header, file, source, interrupted }) => {
       BrowserWindow.getAllWindows()[0].setSize(1390, 828)
       const paths = process.getBuiltinModule('node:path')
       process.env.PATH = paths.dirname(helper) + paths.delimiter + process.env.PATH
@@ -1289,12 +1495,13 @@ async function exerciseReview() {
               {path:file,kind:{type:'update'},diff:'@@ -3 +3 @@\n-  signal     channel_id\n+  signal     channel\n'},
             ]}})
             event('item/completed',{item:{type:'agentMessage',id:'response',text:'已将负采样值限制为 **0**，并把倍率移到头文件。\n\n保留了你在传感器文件里设置的校准偏移量。'}})
-            event('turn/completed',{turn:{id:'calibrate',status:'completed'}})
+            if (interrupted) globalThis.interruptReview = () => event('error',{willRetry:false,error:{message:'模拟中断'}})
+            else event('turn/completed',{turn:{id:'calibrate',status:'completed'}})
           }
         })
         return child
       }
-    }, { root, helper, code, updated, header, file, source })
+    }, { root, helper, code, updated, header, file, source, interrupted })
     await page.evaluate(async paths => {
       for (const path of paths) await window.chert.open(path)
       localStorage.setItem('chert.assistant.setup','1')
@@ -1304,11 +1511,27 @@ async function exerciseReview() {
     const input = page.getByLabel('给助手发送消息')
     await input.fill('处理负采样值，把倍率改成可配置的参数。保留我调好的偏移量。')
     await input.press('Enter')
+    if (interrupted) {
+      await page.locator('#assistant-panel .reply').getByText(/保留了你/).first().waitFor()
+      await input.fill('再检查一下边界值。')
+      await input.press('Enter')
+      await button(page,'暂停队列').waitFor()
+      await app.evaluate(() => globalThis.interruptReview())
+      await button(page,'继续发送').waitFor()
+      await page.locator('#assistant-panel .interrupted').waitFor()
+      assert.equal(await page.locator('#assistant-panel article').count(),1)
+    }
     await button(page,'审阅变更 sensor.c').click()
     const review = page.locator('.agent-review')
     const next = button(review, '下一个文件')
     const undo = button(review, '撤销修改')
     await review.locator('.cm-merge-b').getByText(/SENSOR_GAIN/).first().waitFor()
+    if (interrupted) {
+      await page.screenshot({path:join(output,'r13e-interruption.png'),animations:'disabled'})
+      await button(page,'撤回到输入框').click()
+      assert.equal(await input.innerText(),'再检查一下边界值。')
+      await input.fill('')
+    }
     assert.ok(await undo.isEnabled())
     assert.equal(await review.locator('.cm-content[contenteditable=true]').count(),0)
     await review.locator('.cm-merge-a .cpp-syntax-token').first().waitFor()
@@ -1318,11 +1541,13 @@ async function exerciseReview() {
       await page.locator('.theme-menu').getByText(name, { exact:true }).click()
       await wait(250)
     }
-    await theme('浅色')
-    await page.locator('.notification-toast').first().waitFor({state:'hidden'})
-    await page.screenshot({path:join(output,'review-light.png')})
+    if (!interrupted) {
+      await theme('浅色')
+      await page.locator('.notification-toast').first().waitFor({state:'hidden'})
+      await page.screenshot({path:join(output,'review-light.png')})
+    }
     await theme('深色')
-    await page.screenshot({path:join(output,'review-dark.png')})
+    await page.screenshot({path:join(output,interrupted ? 'r13e-interruption-dark.png' : 'review-dark.png')})
     await undo.click()
     await page.getByRole('alertdialog').getByText('取消',{exact:true}).click()
     assert.equal(await readFile(code,'utf8'),updated)
@@ -1342,7 +1567,7 @@ async function exerciseReview() {
     await page.waitForFunction(() => document.querySelector('.cm-merge-b')?.textContent.includes('SENSOR_GAIN 9'))
     assert.ok(await undo.isDisabled())
     assert.equal(await readFile(header,'utf8'),user)
-    await page.screenshot({path:join(output,'review-guard.png')})
+    await page.screenshot({path:join(output,interrupted ? 'r13e-guard.png' : 'review-guard.png')})
     await next.click()
     await review.getByText('signal.txt', {exact:true}).first().waitFor()
     await button(review, '打开当前文件').click()
@@ -1355,7 +1580,7 @@ async function exerciseReview() {
     assert.ok(await undo.isDisabled())
     await button(review,'对照当前').click()
     await review.locator('.cm-merge-b').getByText('user draft').waitFor()
-    await page.screenshot({path:join(output,'review-draft.png')})
+    if (!interrupted) await page.screenshot({path:join(output,'review-draft.png')})
     await button(review,'保留').click()
     await review.getByText('已保留').waitFor()
     assert.equal(await readFile(file,'utf8'),source.replace('channel_id','channel'))
@@ -1555,6 +1780,7 @@ async function exerciseConversation() {
       ipcMain.removeHandler('chert:assistant')
       ipcMain.handle('chert:assistant',async ({sender},query)=>{
         const emit = data => sender.send('chert:assistantEvent',{root:query.root,agent:query.agent,...data})
+        if (query.action==='reference') return process.getBuiltinModule('node:fs/promises').readFile(query.path)
         if(query.action==='history') return {turns:[],before:0}
         if(query.action==='preferences') return {access:'auto'}
         if(query.action==='disconnect') return
@@ -1573,6 +1799,7 @@ async function exerciseConversation() {
         const catalog = {models:[{id:'fixture',label:'测试模型',efforts:['high']}],model:'fixture',effort:'high'}
         emit({type:'ready',version:'测试服务'})
         let stopped = false
+        let text = ''
         if (id===1) {
           const first = '我会先核对 **采样倍率** 和通道定义，再检查调用方用的是哪一种单位。'
           const second = '\n\n在 `sensor.c:2` 找到了倍率换算。通道号来自 [信号表](signal.txt#L3)，我会保留它的原始值，只调整采样结果。'
@@ -1582,7 +1809,8 @@ async function exerciseConversation() {
             for(let i=0;i<count;i++)steps.push({at,kind:'execute',label:'执行命令',
               detail:i===0?'rg -n scale tests':'ctest -R sample_'+i,status:failed&&i===0?'failed':'completed'})
           }
-          emit({type:'text',text:first})
+          globalThis.previousRequest = query.requestId
+          emit({type:'text',text:first,requestId:query.requestId})
           commands(first.length,18,true)
           emit({type:'activity',activity:{steps}})
           emit({type:'text',text:second})
@@ -1604,13 +1832,20 @@ async function exerciseConversation() {
           stopped = await new Promise(resolve => {globalThis.releaseReply=resolve})
           steps.at(-1).status = 'completed'
           emit({type:'activity',activity})
-          emit({type:'text',text:'\n\n所有 **边界用例** 已通过。'})
+          const answer = '\n\n所有 **边界用例** 已通过。'
+          emit({type:'text',text:answer})
+          text = first + second + third + answer
         } else if (id===3) {
-          emit({type:'text',text:'这条消息用于验证停止。'})
+          text = '这条消息用于验证停止。'
+          emit({type:'text',text:'上一轮迟到的正文',requestId:globalThis.previousRequest})
+          emit({type:'text',text,requestId:query.requestId})
           stopped = await new Promise(resolve => {globalThis.releaseReply=resolve})
-        } else emit({type:'text',text:'已补充示例。'})
+        } else {
+          text = '已补充示例。'
+          emit({type:'text',text})
+        }
         active = false
-        return {catalog,model:'测试模型',key:'turn-'+id,connected:true,stopped}
+        return {catalog,model:'测试模型',key:'turn-'+id,connected:true,stopped,text}
       })
     },files)
     await page.evaluate(()=>{
@@ -1634,6 +1869,11 @@ async function exerciseConversation() {
     assert.equal(await panel.locator('.timeline code').first().textContent(),'node tests/check.js')
     assert.equal(await panel.locator('.source-link[data-path^="node "]').count(),0)
     assert.match(await panel.locator('.files > summary').textContent(),/4 个已更改的文件.*\+23.*−5/)
+    const clock = panel.getByRole('timer')
+    const time = await clock.innerText()
+    assert.match(time,/已工作/)
+    await page.waitForFunction(time=>document.querySelector('[role=timer]').innerText!==time,time)
+    await panel.screenshot({path:join(output,'work-running.png')})
     await panel.locator('.source-link[data-line="2"]').click()
     await page.waitForFunction(()=>[...document.querySelectorAll('.cm-activeLine')].some(line=>line.textContent.includes('return channel * 2')))
     await page.screenshot({path:join(output,'stream-jump.png')})
@@ -1734,8 +1974,28 @@ async function exerciseConversation() {
     await page.locator('#assistant-panel[data-busy=false]').waitFor()
     assert.equal(await panel.locator('article').count(),1)
     await panel.locator('.foot .usage').filter({hasText:'90%'}).waitFor()
+    const firstTurn = panel.locator('article').first()
+    const processButton = firstTurn.locator('.process-toggle')
+    assert.equal(await clock.count(),0)
+    assert.equal(await processButton.getAttribute('aria-expanded'),'false')
+    assert.match(await processButton.innerText(),/共耗时/)
+    assert.equal(await firstTurn.locator('.trace').count(),0)
+    const resultText = (await firstTurn.locator('.timeline').innerText()).trim()
+    assert.equal(resultText,'所有 边界用例 已通过。')
+    await page.getByRole('separator',{name:'调整助手宽度'}).dblclick()
+    await firstTurn.locator('.files > summary').click()
+    await firstTurn.scrollIntoViewIfNeeded()
+    await page.mouse.move(50,200)
+    await panel.screenshot({path:join(output,'work-finished.png')})
+    await processButton.click()
+    assert.match(await firstTurn.locator('.timeline').innerText(),/所有 边界用例 已通过。/)
+    assert.equal(await firstTurn.locator('.trace').count(),3)
+    assert.ok(await firstTurn.locator('.source-link').first().isVisible())
+    await processButton.click()
+    assert.equal(await firstTurn.locator('.trace').count(),0)
     await button(page,'继续发送').click()
-    await panel.getByText('这条消息用于验证停止。').waitFor()
+    await panel.getByText('这条消息用于验证停止。',{exact:true}).waitFor()
+    assert.equal(await panel.getByText(/上一轮迟到的正文/).count(),0)
     assert.equal(await chat.textContent(),'这里是未发送的草稿')
     assert.deepEqual(await app.evaluate(()=>globalThis.prompts),[
       ['采样值改成两倍，检查一下边界情况。',[],''],['补一个输入为 0 的用例。',[],'turn-1'],['对照这个文件。',['signal.txt'],'turn-2'],
@@ -1745,7 +2005,8 @@ async function exerciseConversation() {
     await button(page,'继续发送').waitFor()
     assert.equal(await app.evaluate(()=>globalThis.prompts.length),3)
     await button(page,'取消排队').click()
-    await panel.locator('article .files > summary').first().click()
+    await button(page,'显示其余 19 个文件').click()
+    await firstTurn.locator('.file').nth(26).waitFor()
     await panel.locator('.thread').evaluate(el=>{el.scrollTop=0})
     await button(page,'跳到最新消息').click()
     await page.waitForFunction(()=>{const el=document.querySelector('.thread');return el.scrollTop+el.clientHeight>=el.scrollHeight-2})
@@ -1828,6 +2089,20 @@ async function exerciseBackground() {
   const panel = page.locator('#assistant-panel')
   const chat = page.getByLabel('给助手发送消息',{exact:true})
   const trigger = button(page,'Chert Agent')
+  const dot = trigger.locator('.agent-dot')
+  async function captureTitlebar(name) {
+    await page.mouse.move(20,170)
+    const buttons = page.locator('.theme-trigger svg')
+    const [agent,theme] = await buttons.evaluateAll(nodes=>nodes.map(node=>{
+      const {color,strokeWidth}=getComputedStyle(node)
+      return {color,strokeWidth,height:node.getBoundingClientRect().height}
+    }))
+    assert.deepEqual(agent,theme)
+    const rect = await trigger.boundingBox()
+    await page.screenshot({path:join(output,'toolbar-'+name+'.png'),clip:{
+      x:rect.x-136,y:0,width:350,height:Math.ceil(rect.y+rect.height+6)
+    }})
+  }
   const errors = []
   page.on('pageerror',error => errors.push(error.message))
   const shot = async name => {
@@ -1842,6 +2117,7 @@ async function exerciseBackground() {
       const turns = {sensor:[],frame:[{key:'read',agent:'codex',session:'frame',input:'报文的计数器占几位？',text:'低 **4 位** 是计数器，取值范围为 0 到 15。'}]}
       globalThis.log = []
       ipcMain.handle('chert:assistant',async ({sender},request)=>{
+        if (request.action==='reference') return process.getBuiltinModule('node:fs/promises').readFile(request.path)
         const {action,agent,root,session,input} = request
         const emit = event=>sender.send('chert:assistantEvent',{root,agent,...event})
         if (action==='preferences') return {access:'auto'}
@@ -1896,6 +2172,8 @@ async function exerciseBackground() {
     }
     await send('检查采样模块')
     await panel.getByText('正在检查采样周期和溢出边界。').waitFor()
+    assert.equal(await dot.count(),0)
+    await captureTitlebar('active')
     await chat.fill('原任务草稿')
     await button(panel,'历史会话').click()
     await panel.getByText('诊断报文格式',{exact:true}).click()
@@ -1912,9 +2190,11 @@ async function exerciseBackground() {
     await panel.waitFor({state:'hidden'})
     assert.equal(await panel.locator('.thread').count(),0)
     assert.equal(await trigger.getAttribute('data-status'),'运行中')
+    assert.equal(await dot.count(),0)
     await app.evaluate(()=>globalThis.ask())
     await button(page,'查看任务').waitFor()
     assert.equal(await trigger.getAttribute('data-status'),'待审批')
+    assert.equal(await dot.count(),0)
     await page.screenshot({path:join(output,'background-approval.png')})
     await button(page,'查看任务').click()
     await shot('permission')
@@ -1952,8 +2232,13 @@ async function exerciseBackground() {
     await panel.waitFor({state:'hidden'})
     await app.evaluate(()=>globalThis.finish(false))
     await button(page,'查看任务').waitFor()
+    await dot.waitFor()
+    assert.ok((await dot.boundingBox()).width<=5)
+    await captureTitlebar('result')
     await page.locator('.notification-preview').screenshot({path:join(output,'background-done.png')})
     await button(page,'查看任务').click()
+    await dot.waitFor({state:'detached'})
+    await captureTitlebar('read')
     await button(panel,'历史会话').click()
     await panel.getByText('诊断报文格式',{exact:true}).click()
     await page.waitForFunction(()=>document.querySelector('.agent-input')?.innerText.includes('计数器回绕'))
@@ -1977,13 +2262,17 @@ async function exerciseBackground() {
     await button(panel,'继续此对话').click()
     await page.waitForFunction(()=>document.querySelector('.agent-input')?.innerText.includes('跨会话保留'))
     assert.equal(await panel.locator('article').count(),0)
-    await trigger.locator('.agent-count').waitFor()
+    assert.equal(await dot.count(),0)
+    await button(panel,'关闭助手').click()
+    await panel.waitFor({state:'hidden'})
+    assert.equal(await dot.count(),0)
+    await trigger.click()
     await button(panel,'历史会话').click()
     const unread = panel.locator('.entry').filter({hasText:'诊断报文格式'})
     await unread.getByText('未读',{exact:true}).waitFor()
     await shot('unread')
     await unread.locator('.open').click()
-    await trigger.locator('.agent-count').waitFor({state:'detached'})
+    assert.equal(await dot.count(),0)
     assert.equal((await sample(app.process().pid)).cli,0)
     assert.deepEqual(errors,[])
     console.log('后台运行、审批与完成通知、历史浏览、隔离草稿、编辑与排序、立即追加和中断确认通过。')
@@ -2011,6 +2300,7 @@ async function exerciseContinuity() {
       ipcMain.handle('chert:assistant',async ({sender},q)=>{
         const emit = event=>sender.send('chert:assistantEvent',{root:q.root,agent:q.agent,...event})
         if (q.action==='preferences') return {access:'auto'}
+        if (q.action==='reference') return process.getBuiltinModule('node:fs/promises').readFile(q.path)
         if (q.action==='history') return {session:'one',title:'采样周期与边界检查',turns,before:0}
         if (q.action==='sessions') return q.agent==='codex' ? [{key:'one',title:'采样周期与边界检查',count:turns.length}] : []
         if (q.action==='disconnect') return
@@ -2172,11 +2462,20 @@ async function exerciseDiscovery() {
   Object.assign(turns[6],{input:'帮我检查一下延迟。',text:'连续两次采样都有效时，最迟 **20 ms** 更新。'})
   Object.assign(turns[7],{input:'如果接收中断了呢？',steers:['也看下超时边界。'],text:'建议单独记录最后一帧的接收时间。'})
   Object.assign(turns[8],{input:'哪些情况需要测试？',text:'重点测 **计数器回绕** 和超时边界。先用 15、0、1 验证连续接收。'})
+  const progress = turns[8].text
+  turns[8].steps = [{at:progress.length,kind:'read',label:'读取文件',status:'completed'}]
+  turns[8].text += '\n\n已覆盖三组测试。'
+  turns[8].duration = 83000
   Object.assign(turns[9],{input:'接着检查校验位。'})
   turns.push({key:'frame',id:'frame-private',first:true,title:'接收报文解析',input:'信号里哪些位需要保留？',
     text:'低 **4 位** 是滚动计数器，取值区间为 0 到 15。\n\n在 `Frame.c:15` 中，掩码 `0x0F` 只保留最低四位。\n\n```c\nuint8_t count = byte & 0x0Fu;\n```',updated:now-3000})
   turns.push({key:'frame2',id:'frame-private',session:'frame',first:false,input:'还有哪些边界需要注意？',
     text:'除了超时，还需要覆盖 **计数器回绕**。\n\n- 15 → 0 是正常跳转。\n- 15 → 1 表示可能漏了一帧。\n- 0 → 0 可能是重复帧。',updated:now})
+  const message = '我会先读一下报文格式。\n\n'
+  const latest = turns.at(-1)
+  latest.finalOffset = message.length
+  latest.text = message + latest.text
+  latest.duration = 3700
   await writeFile(join(directory,digest+'-codex.jsonl'),turns.map(turn=>JSON.stringify(turn)+'\n').join(''))
   await writeFile(join(directory,digest+'-antigravity.jsonl'),JSON.stringify({
     key:'period',id:'another-private',first:true,title:'通信测试用例',input:'补一个计数器回绕用例',text:'用例已补齐。',updated:now-420000,
@@ -2243,7 +2542,13 @@ bool expired(const FrameState *state, uint32_t now)
     await open(page,'codex')
     await button(page,'切换主题').click()
     await page.getByRole('menuitemradio',{name:'深色',exact:true}).click()
-    await panel.locator('article[data-turn="frame2"]').waitFor()
+    const latest = panel.locator('article[data-turn="frame2"]')
+    await latest.waitFor()
+    assert.doesNotMatch(await latest.innerText(),/我会先读/)
+    assert.match(await latest.innerText(),/超时/)
+    await latest.locator('.process-toggle').click()
+    assert.match(await latest.innerText(),/我会先读/)
+    await latest.locator('.process-toggle').click()
     await checkChatSurface(panel)
     await checkChatSurface(panel.locator('.question'))
     await checkChatSurface(panel.locator('.composer'))
@@ -2269,6 +2574,8 @@ bool expired(const FrameState *state, uint32_t now)
     await target.waitFor()
     await page.waitForFunction(()=>CSS.highlights.has('chert-chat-match'))
     assert.equal(await page.evaluate(()=>[...CSS.highlights.get('chert-chat-match')][0].toString()),'计数器回绕')
+    assert.equal(await target.locator('.process-toggle').getAttribute('aria-expanded'),'true')
+    assert.match(await target.locator('.process-toggle').innerText(),/共耗时 1 分 23 秒/)
     const recent = button(panel,'返回最近对话')
     await recent.waitFor()
     const panelBox = await panel.boundingBox()
@@ -2462,6 +2769,10 @@ try {
   else if (process.argv.includes('--live-review')) await liveReview(process.argv[process.argv.indexOf('--live-review') + 1])
   else if (process.argv.includes('--context')) await exerciseContext()
   else if (process.argv.includes('--review')) await exerciseReview()
+  else if (process.argv.includes('--reliability')) {
+    await exerciseReferences()
+    await exerciseReview(true)
+  }
   else if (process.argv.includes('--live-continuity')) await liveContinuity()
   else if (process.argv.includes('--background')) await exerciseBackground()
   else if (process.argv.includes('--continuity')) await exerciseContinuity()
@@ -2469,13 +2780,15 @@ try {
   else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!['--discovery','--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+  if (!['--reliability','--discovery','--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
     if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) {
       await exerciseCursorUsage()
       await exerciseContinuity()
       await exerciseBackground()
       await exerciseDiscovery()
+      await exerciseReferences()
       await exerciseReview()
+      await exerciseReview(true)
     }
     if (!process.argv.includes('--stream')) await exerciseHistory()
     if (!process.argv.includes('--stream')) await replayEdits()

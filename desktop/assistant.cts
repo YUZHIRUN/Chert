@@ -72,7 +72,7 @@ type Client = ReviewClient & {
   id: number
   roots: string[]
   current: () => boolean
-  send: (event: AgentEvent & { root: string; agent: Agent }) => void
+  send: (event: AgentEvent & { root: string; agent: Agent; requestId?: string }) => void
   confirmFull: (label: string, file: string) => Promise<boolean>
 }
 type Query = {
@@ -400,12 +400,14 @@ export class Assistant {
   }
 
   private async run(client: Client, slot: Active, query: Query, path: string, content: ReturnType<typeof prepareInput>) {
+    const started = performance.now()
     const { root, agent } = slot
     const valid = () => this.active === slot && !slot.cancelled && client.current()
     const event = (message: AgentEvent) => {
       if (this.active !== slot) return
       if (message.type === 'closed' && !slot.task) void this.shutdown(slot.owner)
-      client.send({ root, agent, ...message })
+      const scoped = ['activity','text','approval','steerReady'].includes(message.type)
+      client.send({ root, agent, ...message, ...(scoped && slot.running ? { requestId:slot.running.id } : {}) })
     }
     // Keep one local transcript, but never pass one provider's native session ID to another.
     const transcript = recordPath(this.directory, root, slot.logAgent)
@@ -453,18 +455,25 @@ export class Assistant {
     }
     const input = query.input as string
     const title = !slot.saved && query.title !== undefined ? validateTitle(query.title) : undefined
-    const started = Date.now()
     const guidance = '[Chert] For multi-step work, briefly report concrete progress to the user between tool batches in their language. Use project-relative file:line links. Follow the user’s requested response format.'
     const prompt = slot.prompted ? content.prompt : content.prompt + '\n\n' + guidance
     const review = new TurnReview(root, client)
     await review.capture(query.attachments?.map(attachment => attachment.name) ?? [])
     if (!valid()) throw Error('请求已取消。')
-    link.activity.review = review
-    const stopObserving = review.observe()
+    let stopObserving: ReturnType<TurnReview['observe']>
+    let failure: Error | undefined
     const steers: string[] = []
     if (typeof query.requestId === 'string' && query.requestId) slot.running = { id: query.requestId, steers }
-    try { await link.prompt(prompt, content.images) }
-    finally {
+    try {
+      await link.prompt(prompt, content.images, () => {
+        stopObserving = review.observe()
+        link.activity.review = review
+      })
+    } catch (error) {
+      // Input validation can fail before the link resets its previous turn.
+      if (link.activity.review !== review) throw error
+      failure = error instanceof Error ? error : Error('助手连接中断。')
+    } finally {
       const delivery = slot.running?.delivery
       slot.running = undefined
       stopObserving?.()
@@ -476,12 +485,18 @@ export class Assistant {
     slot.needsHandoff = false
     const selection = controls.snapshot()
     const model = selection.models.find(item => item.id === selection.model)?.label || selection.model
-    const activity = { agent, steers, ...link.activity.record(Date.now() - started), model, session: slot.session, updated: Date.now(),
+    const activity = { agent, steers, ...link.activity.record(0), model, session: slot.session, updated: Date.now(),
+      finalOffset: link.finalOffset,
       attachments: query.attachments?.map(attachment => attachment.name),
       offsets: query.attachments?.map(attachment => attachment.offset ?? null) }
-    const files = await review.finish(activity.changes, activity.steps.some(step => ['execute', 'edit', 'tool'].includes(step.kind)))
+    const includedTools = activity.steps.some(step => ['execute', 'edit', 'tool'].includes(step.kind))
+    const files = await review.finish(activity.changes, includedTools, !!failure)
+    activity.duration = Math.round(performance.now() - started)
+    if (failure && !link.response && !activity.changes.length && !activity.steps.length && !steers.length) throw failure
+    const interrupted = !!failure && !link.stopped && !slot.cancelled
     const turn: Turn = {
-      ...activity, key: randomUUID(), id: link.conversation, input, title, text: link.response, stopped: link.stopped, first: !slot.saved,
+      ...activity, key: randomUUID(), id: link.conversation, input, title, text: link.response,
+      stopped: link.stopped || !!failure, interrupted: interrupted || undefined, first: !slot.saved,
     }
     try {
       await mkdir(this.directory, { recursive: true })
@@ -492,8 +507,13 @@ export class Assistant {
     slot.saved = true
     const scope = { owner: client.id, root, agent: slot.logAgent, session: slot.session, turn: turn.key }
     if (client.current()) this.reviews.store(scope, files)
+    if (failure) {
+      await link.close()
+      slot.link = undefined
+    }
     return { ...activity, changes: this.reviews.describe(scope, activity.changes), text: turn.text, title: turn.first ? conversationTitle(turn) : undefined,
       catalog: selection.models.length ? selection : undefined, key: turn.key, first: turn.first,
-      stopped: turn.stopped, resumable: !!turn.id, connected: link.connected }
+      stopped: turn.stopped, interrupted: turn.interrupted, failure: interrupted ? failure?.message : undefined,
+      resumable: !!turn.id, connected: link.connected }
   }
 }

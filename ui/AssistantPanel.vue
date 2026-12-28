@@ -5,6 +5,7 @@ import {
   Plus, ShieldCheck, Settings2, TextSelect, Pencil, X,
 } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
+import { changedReferences, checkAttachments, referenceLabel } from './assistantAttachments.js'
 import { within, workspaceRootLabels } from './workspacePaths.js'
 import { names, logos } from './assistantAgents.js'
 import AssistantSetup from './AssistantSetup.vue'
@@ -16,7 +17,7 @@ import AgentIcon from './AgentIcon.vue'
 import PaneDivider from './PaneDivider.vue'
 
 const props = defineProps({ cache:Object, roots: Array, initialProject: String, visible: Boolean, reference: Object, openDocument: Function, document: Object, editorState: Function })
-const emit = defineEmits(['status','notice','hide', 'open-project', 'open-file', 'referenced', 'review', 'forget'])
+const emit = defineEmits(['draft-change','status','notice','finished','hide', 'open-project', 'open-file', 'referenced', 'review', 'forget'])
 const api = window.chert
 const savedAgent = localStorage.getItem('chert.assistant')
 const agent = ref(Object.hasOwn(names, savedAgent) ? savedAgent : 'antigravity')
@@ -59,7 +60,8 @@ const atCapacity = ref(false)
 const previousState = ref('')
 const restoring = ref(false)
 let taskDraft, lastRequestId, starting
-const taskState = computed(() => approval.value ? '待审批' : busy.value ? '运行中' :
+const decision = shallowRef(null)
+const taskState = computed(() => approval.value ? '待审批' : decision.value?.type === 'references' ? '待确认' : busy.value ? '运行中' :
   queue.value.length ? (paused.value || queueHeld.value ? '队列已暂停' : '运行中') : '')
 const canNavigate = computed(() => !opening.value && !loading.value && !savingTitle.value && !connecting.value &&
   !decision.value && !delivering.value && !queueHeld.value && !input.value?.loading)
@@ -74,7 +76,6 @@ function announce(state) {
 watch(approval, value => { if (value) announce('待审批') })
 let unsentKey = crypto.randomUUID()
 const draftKey = () => session.value || unsentKey
-const decision = shallowRef(null)
 const handoff = ref('')
 const editingExcerpt = ref(false)
 const excerptEditor = ref(null)
@@ -86,11 +87,37 @@ const steering = ref(false)
 const delivering = ref(false)
 const retry = shallowRef(null)
 const snapshots = new Map()
+const sendingFiles = shallowRef()
+const picture = shallowRef(null)
+const pictureDialog = ref(null)
+const pictureSize = shallowRef(null)
+
+async function viewPicture(file) {
+  pictureSize.value = null
+  picture.value = file
+  await nextTick()
+  pictureDialog.value?.showModal()
+}
+function measurePicture({target}) {
+  pictureSize.value = {width:target.naturalWidth, height:target.naturalHeight}
+}
 let interruptItem
+const missing = shallowRef([])
+const shortened = ref(false)
+const pendingNames = computed(() => {
+  const names = [...missing.value]
+  for (const file of input.value?.attachments || []) {
+    const index = names.indexOf(file.name)
+    if (index >= 0) names.splice(index,1)
+  }
+  return names
+})
 function currentDraft() {
-  return { content:draft.value, attachments:input.value?.attachments || [] }
+  return { content:draft.value, attachments:input.value?.attachments || [], missing:pendingNames.value, shortened:shortened.value }
 }
 function restoreDraft(item) {
+  missing.value = item?.missing || []
+  shortened.value = !!item?.shortened
   draft.value = item?.content || ''
   input.value?.restore(item?.attachments || [], draft.value, false)
 }
@@ -105,7 +132,7 @@ function parkDraft() {
   const savedRetry = entry ? entry.retry : retry.value
   const title = entry ? entry.customTitle : sessionTitle.value
   const unsent = entry ? entry.unsent : !session.value
-  if (!item.content && !item.attachments.length && !savedRetry && (!unsent || !title)) return true
+  if (!item.content && !item.attachments.length && !item.missing?.length && !savedRetry && (!unsent || !title)) return true
   const size = draftSize(item) + (savedRetry ? draftSize(savedRetry.saved) : 0)
   if (drafts.size >= 32 || [...drafts.values()].reduce((sum, row) => sum + row.size, size) > 24 * 1024 * 1024) {
     if (entry) {
@@ -116,8 +143,18 @@ function parkDraft() {
   }
   drafts.set(key, { ...item, key, size, root:project.value, agent:entry?.agent || agent.value, unsent,
     title:title || item.content.trim().slice(0,60) || item.attachments[0]?.name || '新对话',
-    customTitle:title, updated:Date.now(), retry:savedRetry })
+    logAgent:entry?.agent || logAgent.value, customTitle:title, updated:Date.now(), retry:savedRetry })
   return true
+}
+function activeDrafts() {
+  const entry = preview.value
+  const item = currentDraft()
+  const current = { ...(entry ? taskDraft : item), root:project.value, key:draftKey(),
+    agent:agent.value, logAgent:logAgent.value, unsent:!session.value, customTitle:sessionTitle.value,
+    updated:Date.now(), current:true, retry:retry.value }
+  const rows = entry && entry.key !== current.key ? [current, { ...item, key:entry.key, root:project.value,
+    agent:entry.agent, unsent:entry.unsent, customTitle:entry.customTitle, retry:entry.retry, updated:Date.now() }] : [current]
+  return rows
 }
 function listDrafts() {
   return [...drafts.values()].filter(entry => entry.root === project.value).reverse()
@@ -149,6 +186,7 @@ function finishRetry() {
   restoreDraft(saved)
 }
 const sessionTitle = ref('')
+watch([draft,missing,shortened,() => input.value?.attachments,() => drafts.size,sessionTitle], () => emit('draft-change'))
 const titleInput = ref(null)
 const titleButton = ref(null)
 const editingTitle = ref(false)
@@ -438,9 +476,14 @@ async function revealHit(hit) {
   const article = Array.from(feed.value.querySelectorAll('article[data-turn]')).find(row => row.dataset.turn === hit.turn)
   if (!article) return
   const selector = hit.role === '回复' ? '.timeline' : hit.role === '追加' ? '.instruction' : '.prompt-row .question'
+  const term = hit.match.toLowerCase()
+  if (hit.role === '回复' && !article.querySelector(selector)?.textContent.toLowerCase().includes(term)) {
+    article.querySelector('.process-toggle[aria-expanded="false"]')?.click()
+    await nextTick()
+    if (!feed.value || !active()) return
+  }
   const parts = article.querySelectorAll(selector)
   const ranges = []
-  const term = hit.match.toLowerCase()
   for (const part of parts) {
     const nodes = document.createTreeWalker(part,NodeFilter.SHOW_TEXT)
     for (let node = nodes.nextNode(); node && ranges.length < 100; node = nodes.nextNode()) {
@@ -585,7 +628,7 @@ function receive(event) {
     connected.value = ''
     return
   }
-  if (event.agent !== agent.value) return
+  if (event.agent !== agent.value || (event.requestId && event.requestId !== pending.value?.requestId)) return
   switch (event.type) {
     case 'steerReady': steering.value = event.enabled; break
     case 'ready': connected.value = event.version; break
@@ -608,6 +651,10 @@ function receive(event) {
 
 function submit(content, attachments, immediate = false) {
   if (preview.value || !canCompose.value || connecting.value || stopping.value || input.value?.loading) return
+  if (pendingNames.value.length || shortened.value) {
+    alert.value = shortened.value ? '请确认恢复的草稿内容。' : '草稿中的引用需要重新添加或确认跳过。'
+    return
+  }
   if (retry.value?.missing.length && !attachments.length) {
     alert.value = '原附件已释放，请重新添加或选择仅用文字。'
     return
@@ -639,12 +686,62 @@ function submit(content, attachments, immediate = false) {
   deliver(item)
 }
 
-function deliver(item) {
+function clearComposer() {
+  missing.value = []
+  shortened.value = false
   draft.value = ''
   input.value?.clear()
   finishRetry()
-  if (busy.value || queue.value.length) queue.value = [...queue.value, item]
-  else run('send', item)
+}
+function deliver(item) {
+  if (!busy.value && !queue.value.length) return sendPrepared(item,true)
+  clearComposer()
+  queue.value = [...queue.value, item]
+}
+
+async function sendPrepared(item, composing = false, approved = []) {
+  if (!ready.value) return
+  const root = project.value
+  if (item.attachments.some(file => file.source)) {
+    loading.value = true
+    try {
+      const toCheck = item.attachments.map((file,index) => approved.includes(index) ? null : file)
+      const changes = await changedReferences(toCheck, props.openDocument, path => request('reference',{path}))
+      if (project.value !== root) return
+      if (changes.length) {
+        if (preview.value) {
+          queue.value = [item,...queue.value]
+          paused.value = true
+          announce('队列已暂停')
+          return
+        }
+        decision.value = { type:'references', item, composing, changes, approved }
+        announce('待确认')
+        return
+      }
+      checkAttachments(item.attachments,item.content)
+    } catch (error) {
+      if (project.value === root) {
+        if (!composing) recover(item)
+        paused.value = !!queue.value.length
+        alert.value = errorText(error)
+      }
+      return
+    } finally { if (project.value === root) loading.value = false }
+  }
+  if (composing) clearComposer()
+  return run('send',item)
+}
+
+function confirmReferences(update) {
+  const { item, composing, changes, approved } = decision.value
+  const attachments = [...item.attachments]
+  for (const {index,latest} of changes) {
+    if (update) attachments[index] = { ...attachments[index], text:latest }
+    else approved.push(index)
+  }
+  decision.value = null
+  sendPrepared({ ...item, attachments },composing,approved)
 }
 
 function confirmHandoff(include) {
@@ -655,6 +752,10 @@ function confirmHandoff(include) {
 }
 
 function cancelDecision() {
+  if (decision.value?.type === 'references' && !decision.value.composing) {
+    queue.value = [decision.value.item, ...queue.value]
+    paused.value = true
+  }
   handoff.value = ''
   decision.value = null
   nextTick(() => input.value?.focus())
@@ -682,7 +783,7 @@ function sendNow(item) {
   if (!busy.value) {
     if (!ready.value || switching.value) return
     withdraw(item)
-    return run('send',item)
+    return sendPrepared(item)
   }
   if (!pending.value) return
   if (steering.value && !item.attachments.length) return steer(item)
@@ -725,7 +826,7 @@ watch([ready, paused, queue, queueHeld], () => {
   }
   const [item, ...others] = queue.value
   queue.value = others
-  run('send', item)
+  sendPrepared(item)
 }, {flush:'post'})
 
 function recover(item) {
@@ -754,7 +855,8 @@ async function run(action, item, refresh = false) {
     if (action === 'disconnect') return await disconnect()
     if (action === 'send') {
       previousState.value = ''
-      pending.value = { localId:item.id, requestId:crypto.randomUUID(), agent:agent.value, steers:[], input:message, attachments:attachments.map(entry => entry.name),
+      sendingFiles.value = attachments
+      pending.value = { localId:item.id, startedAt:performance.now(), requestId:crypto.randomUUID(), agent:agent.value, steers:[], input:message, attachments:attachments.map(entry => entry.name),
         offsets:attachments.map(entry => entry.offset ?? null), text:'' }
       lastRequestId = pending.value.requestId
       bottom(true)
@@ -764,7 +866,8 @@ async function run(action, item, refresh = false) {
       fresh: fresh.value, revision: turns.value.at(-1)?.key ?? '',
       title: !session.value && sessionTitle.value ? sessionTitle.value : undefined,
       access: access.value, ...(!refresh && input.value?.selection()),
-      input: action === 'send' ? message : undefined, attachments,
+      input: action === 'send' ? message : undefined,
+      attachments:attachments.map(({source, ...file}) => file),
     })
     if (project.value !== root || (item && pending.value?.localId !== item.id)) return
     if (!result.connected) connected.value = ''
@@ -783,11 +886,15 @@ async function run(action, item, refresh = false) {
       return
     }
     if (action === 'send') {
-      if (result.stopped || stopping.value) {
+      if (result.interrupted) {
+        outcome = '任务中断'
+        paused.value = !!queue.value.length
+        alert.value = ''
+      } else if (result.stopped || stopping.value) {
         outcome = '已停止'
         paused.value = !!queue.value.length
       }
-      if (interruptItem && result.stopped) followUp = interruptItem
+      if (interruptItem && result.stopped && !result.interrupted) followUp = interruptItem
       if (result.key && attachments.length) {
         snapshots.set(result.key, { attachments, session:result.session, size:draftSize(item) })
         while (snapshots.size > 8 || [...snapshots.values()].reduce((sum,s) => sum + s.size,0) > 12 * 1024 * 1024)
@@ -799,9 +906,11 @@ async function run(action, item, refresh = false) {
       session.value = result.session || session.value
       if (session.value) localStorage.setItem('chert.assistant', logAgent.value)
       const turn = { ...pending.value, ...summary, steps:pending.value.steps ?? result.steps,
+        duration:result.duration ?? performance.now() - pending.value.startedAt,
         changes:result.changes?.map(file => ({ ...pending.value.changes?.find(item => item.path === file.path), ...file })) ?? pending.value.changes }
       pending.value = null
       turns.value = [...turns.value, turn]
+      if (!props.visible && outcome === '已完成' && (turn.text?.trim() || turn.changes?.length)) emit('finished',root)
       if (turns.value.length > 50 || turns.value.reduce((sum, item) => sum + item.text.length, 0) > 1024 * 1024)
         await history()
       fresh.value = false
@@ -811,13 +920,15 @@ async function run(action, item, refresh = false) {
     connected.value = ''
     if (pending.value?.text || pending.value?.steps?.length || pending.value?.changes?.length) {
       if (turns.value.length >= 50 && !turns.value[0].unsaved) before.value++
-      turns.value = [...turns.value.slice(-49), { ...pending.value, stopped:true, unsaved:true, key:previousTurn.value?.key || '' }]
+      turns.value = [...turns.value.slice(-49), { ...pending.value, duration:performance.now() - pending.value.startedAt,
+        stopped:true, unsaved:true, key:previousTurn.value?.key || '' }]
     } else if (item && !stopping.value) recover(item)
     paused.value = !!queue.value.length
     outcome = stopping.value ? '已停止' : '任务失败'
     alert.value = stopping.value ? '已停止' : errorText(error)
   } finally {
     pending.value = null
+    sendingFiles.value = undefined
     steering.value = false
     interruptItem = undefined
     if (decision.value?.type === 'interrupt') {
@@ -834,7 +945,7 @@ async function run(action, item, refresh = false) {
         draft.value = ''
         input.value?.clear()
       }
-      run('send', followUp)
+      sendPrepared(followUp)
     } else if (root === project.value && (!queue.value.length || paused.value || queueHeld.value)) {
       if (item) announce(queue.value.length ? '队列已暂停' : outcome)
       if (!props.visible) await releaseConnection()
@@ -892,7 +1003,7 @@ function review(turn, file) {
   emit('review', { root:project.value, agent:preview.value?.agent || logAgent.value, session:turn.session || preview.value?.key || session.value, turn:turn.key, path:file.path,
     files:turn.changes.filter(change => change.review).map(({ path, added, removed }) => ({ path, added, removed })) })
 }
-defineExpose({ hide, markReviewed, prepareRelease, visit })
+defineExpose({ hide, markReviewed, prepareRelease, visit, activeDrafts })
 
 watch([() => props.reference, () => props.visible, restoring, wizard, input, loading, savingTitle, () => input.value?.loading], async () => {
   const reference = props.reference
@@ -909,6 +1020,7 @@ watch([() => props.reference, () => props.visible, restoring, wizard, input, loa
 }, { flush: 'post', immediate: true })
 
 function suspend() {
+  picture.value = null
   historyOpen.value = false
   editingTitle.value = false
   cancelAnimationFrame(scrollFrame)
@@ -967,12 +1079,15 @@ watch(() => props.roots, roots => {
   for (const [key, entry] of drafts) if (!roots.includes(entry.root)) drafts.delete(key)
   if (project.value && roots.includes(project.value)) return
   snapshots.clear()
+  picture.value = null
   preview.value = null
   taskDraft = null
   atCapacity.value = false
   queueHeld.value = false
   lastRequestId = undefined
   decision.value = retry.value = null
+  missing.value = []
+  shortened.value = false
   handoff.value = ''
   interruptItem = undefined
   input.value?.clear()
@@ -1011,6 +1126,13 @@ onBeforeUnmount(() => {
 <template>
   <PaneDivider v-show="visible" class="agent-divider" controls="assistant-panel" label="调整助手宽度" reverse
     :minimum="minimum" :maximum="maximum" :value="width" @resize="resize" @reset="resize(360)" />
+  <dialog v-if="visible && picture" ref="pictureDialog" class="picture-viewer" aria-label="图片预览"
+    @click.self="pictureDialog.close()" @close="picture=null" @keydown.stop>
+    <button autofocus aria-label="关闭附件预览" title="关闭 (Esc)" @click="pictureDialog.close()"><X/></button>
+    <img :src="'data:' + picture.mimeType + ';base64,' + picture.data" :alt="picture.name"
+      :style="pictureSize && {'--ratio':pictureSize.width / pictureSize.height}" @load="measurePicture">
+    <div><span>{{ picture.name }}</span><small v-if="pictureSize">{{ pictureSize.width }} × {{ pictureSize.height }}</small></div>
+  </dialog>
   <aside @keydown="findInChat" :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" :data-steering="steering" aria-label="助手面板" :style="{ width: width + 'px' }">
     <div class="heading">
       <AgentIcon :size="17" />
@@ -1055,6 +1177,7 @@ onBeforeUnmount(() => {
         <button v-if="preview.before" class="earlier" :disabled="opening" @click="navigate(preview,preview.before)">查看更早的消息</button>
         <div v-if="!preview.turns.length" class="empty"><AgentIcon :size="26"/></div>
         <AssistantReply v-for="turn in preview.turns" :key="turn.key" :turn="turn" :agent="turn.agent || preview.agent"
+          :pictures="snapshots.get(turn.key)?.attachments" @picture="viewPicture"
           :project="project" :editable="false" @open-file="reveal" @review="file => review(turn,file)" @error="preparationError=$event"/>
       </template>
       <template v-else>
@@ -1068,6 +1191,7 @@ onBeforeUnmount(() => {
         <button v-else @click="emit('open-project')">打开工程</button>
       </div>
       <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
+        :pictures="turn === pending ? sendingFiles : snapshots.get(turn.key)?.attachments" @picture="viewPicture"
         :editable="!disabled" @fork="fork(turn,index)" @retry="mode => editMessage(turn,mode)"
         :project="project" :live="turn === pending" @open-file="reveal" @review="file => review(turn, file)" @error="alert=$event"/>
       </template>
@@ -1085,6 +1209,17 @@ onBeforeUnmount(() => {
       :blocked="!!decision || delivering || stopping || loading || !!input?.loading || !!approval"
       @hold="queueHeld=$event" @now="sendNow" @withdraw="withdraw" @inspect="input?.inspect($event)" @error="alert=$event" />
     </template>
+    <div v-if="!preview && !decision && !wizard && (shortened || pendingNames.length)" class="resend restored" role="status">
+      <History/>
+      <template v-if="shortened">
+        <span>草稿过长，仅恢复前 32768 字</span>
+        <button @click="shortened=false">已核对</button>
+      </template>
+      <template v-else>
+        <span :title="pendingNames.join('、')">待重新添加 · {{ pendingNames.join('、') }}</span>
+        <button @click="missing=[];alert=''">{{ input?.hasAttachments || !draft.trim() ? '忽略' : '仅用文字' }}</button>
+      </template>
+    </div>
     <div v-if="!preview && !decision && !wizard && !busy && (retry || (switching && previousAgent !== agent))" class="resend">
       <template v-if="retry">
         <Pencil/><span :title="retry.missing.join('、')">{{ retry.missing.length ? '需重新添加 · ' + retry.missing.join('、') : retry.mode === 'edit' ? '编辑并重发 · 保留原消息' : '重新生成 · 可切换模型' }}</span>
@@ -1096,7 +1231,7 @@ onBeforeUnmount(() => {
         <button :disabled="disabled" @click="change('agent',previousAgent)">撤销切换</button>
       </template>
     </div>
-    <AssistantComposer :confirming="!!decision" @cancel-decision="cancelDecision" :conversation="!!session" v-if="project && configured" v-show="!wizard" ref="input" v-model="draft" :document="document" :editor-state="editorState" :open-document="openDocument" :connecting="connecting" :project="project" :agent="agent"
+    <AssistantComposer @picture="viewPicture" :confirming="!!decision" :reviewing-queue="decision?.type === 'references' && !decision.composing" @cancel-decision="cancelDecision" :conversation="!!session" v-if="project && configured" v-show="!wizard" ref="input" v-model="draft" :document="document" :editor-state="editorState" :open-document="openDocument" :connecting="connecting" :project="project" :agent="agent"
       :preparing="!!preview" :visible="visible && !wizard" :context="context" :browsing="browsing" :busy="busy" :ready="canCompose && !opening && !restoring" :locked="locked || !!preview" :stopping="stopping"
       :access="access" @access="setAccess" :connected="preview ? '' : connected" :connect="connect" :folders="folders" @send="submit"
       @disconnect="run('disconnect')" @project="change('project', $event)"
@@ -1104,11 +1239,23 @@ onBeforeUnmount(() => {
       <template v-if="decision" #confirmation>
         <div class="handover">
           <div class="handover-heading">
-            <img :src="logos[agent]" alt="">
-            <strong>{{ decision.type === 'handoff' ? '发送给 ' + names[agent] : '停止后发送？' }}</strong>
+            <template v-if="decision.type === 'references'"><FileSearch :size="15"/><strong>引用已变化</strong></template>
+            <template v-else>
+              <img :src="logos[agent]" alt="">
+              <strong>{{ decision.type === 'handoff' ? '发送给 ' + names[agent] : '停止后发送？' }}</strong>
+            </template>
             <button aria-label="取消发送" title="取消" @click="cancelDecision"><X/></button>
           </div>
-          <div v-if="decision.type === 'handoff'" class="excerpt">
+          <div v-if="decision.type === 'references'" class="reference-changes">
+            <p v-if="!decision.composing" class="queued-message">排队消息 · {{ decision.item.content || '仅附件' }}</p>
+            <details v-for="change in decision.changes" :key="change.index" open>
+              <summary :title="change.name"><ChevronRight/>{{ referenceLabel(change.name) }}<small v-if="change.name.includes('/')">{{ change.name.slice(0,change.name.lastIndexOf('/')) }}</small></summary>
+              <small v-if="change.reason">{{ change.reason }}</small>
+              <pre v-else aria-label="引用差异"><span v-for="(line,index) in change.diff.split('\n')" :key="index"
+                :class="line.startsWith('-') ? 'old' : line.startsWith('+') ? 'new' : ''">{{ line }}</span></pre>
+            </details>
+          </div>
+          <div v-else-if="decision.type === 'handoff'" class="excerpt">
             <div class="excerpt-heading">
               <History/>{{ previousTurn?.branch ? '分支摘录' : '最近对话摘录' }}
               <button :aria-pressed="editingExcerpt" @click="toggleExcerpt">
@@ -1123,7 +1270,12 @@ onBeforeUnmount(() => {
       </template>
       <template v-if="decision" #actions>
         <div class="send-options">
-          <template v-if="decision.type === 'handoff'">
+          <template v-if="decision.type === 'references'">
+            <button @click="confirmReferences(false)">保留原文发送</button>
+            <button v-if="decision.changes.every(change => change.latest)" class="primary" @click="confirmReferences(true)">更新并发送</button>
+            <button v-else class="primary" @click="cancelDecision">{{ decision.composing ? '返回修改' : '暂停队列' }}</button>
+          </template>
+          <template v-else-if="decision.type === 'handoff'">
             <button @click="confirmHandoff(false)">仅发本条</button>
             <button class="primary" :disabled="!handoff.trim()" @click="confirmHandoff(true)">附带摘录发送</button>
           </template>
@@ -1174,6 +1326,29 @@ onBeforeUnmount(() => {
   --agent-chip: #f3f3f3;
   --agent-background: var(--surface);
 }
+.picture-viewer {
+  position:fixed; inset:0; width:100vw; height:100vh; max-width:none; max-height:none;
+  border:0; margin:0; padding:54px 36px 62px; background:transparent; color:#fff;
+  overflow:hidden; -webkit-app-region:no-drag;
+}
+.picture-viewer[open] { display:grid; place-items:center; grid-template:minmax(0,1fr) / minmax(0,1fr); }
+.picture-viewer::backdrop { background:rgb(8 12 18 / 62%); backdrop-filter:blur(14px) saturate(.75); }
+.picture-viewer img {
+  width:min(100%, calc((100vh - 116px) * var(--ratio, 1))); max-height:100%; object-fit:contain;
+  box-shadow:0 12px 44px #0003; border-radius:4px;
+}
+.picture-viewer > button {
+  position:absolute; right:18px; top:14px; width:32px; height:32px; padding:0;
+  border-radius:50%; color:inherit; background:#ffffff15; justify-content:center;
+}
+.picture-viewer > button:hover { background:#ffffff29; color:inherit; }
+.picture-viewer > button svg { width:18px; height:18px; }
+.picture-viewer > div {
+  position:absolute; bottom:22px; max-width:90%; display:flex; align-items:baseline;
+  gap:12px; font-size:13px; white-space:nowrap; text-shadow:0 1px 4px #0005;
+}
+.picture-viewer span { overflow:hidden; text-overflow:ellipsis; }
+.picture-viewer small { font-size:12px; color:#fffc; }
 #assistant-panel {
   --agent-bubble: color-mix(in srgb, var(--panel), var(--text) 10%);
   --agent-chip: color-mix(in srgb, var(--panel), var(--text) 6%);
@@ -1226,6 +1401,18 @@ button :deep(svg) { width: 15px; height: 15px; }
 .latest { height:0; flex:none; position:relative; display:flex; justify-content:center; z-index:1; }
 .latest button { position:absolute; bottom:8px; background:var(--canvas); color:var(--title); border-radius:50%; border:1px solid var(--fine); box-shadow:0 2px 8px #0002; }
 .handover { margin:0 0 7px; }
+.reference-changes { font-size:12px; max-height:min(200px,28cqh); overflow:auto; overscroll-behavior:contain; }
+.reference-changes details { margin-bottom:4px; border-radius:8px; background:var(--agent-chip); overflow:hidden; }
+.reference-changes summary { display:flex; align-items:center; padding:6px 9px; gap:5px; cursor:pointer; overflow-wrap:anywhere; }
+.reference-changes summary svg { width:13px; height:13px; flex:none; }
+.reference-changes summary small { min-width:0; padding:0; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.reference-changes details[open] summary svg { transform:rotate(90deg); }
+.reference-changes > details > small { display:block; padding:0 10px 8px; color:var(--muted); font:inherit; }
+.reference-changes pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.65 'JetBrains Mono',Consolas,monospace; user-select:text; }
+.reference-changes pre span { display:block; padding:1px 10px; }
+.reference-changes .new { background:rgba(30,180,99,.13); }
+.reference-changes .old { background:rgba(225,62,80,.13); }
+.queued-message { margin:2px 0 7px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .handover-heading,.excerpt-heading,.send-options,.resend { display:flex; align-items:center; gap:7px; }
 .handover-heading { color:var(--title); padding:0 0 6px 3px; font-size:13px; }
 .handover img,.resend img { width:16px; height:16px; }
@@ -1245,6 +1432,8 @@ button :deep(svg) { width: 15px; height: 15px; }
 .resend { padding:0 15px; }
 .resend span { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .resend button { color:var(--accent-text); }
+.resend.restored { padding-block:4px; }
+.resend.restored span { white-space:normal; max-height:58px; overflow:auto; overflow-wrap:anywhere; }
 .resend :deep(svg) { width:14px; height:14px; }
 .heading > strong { margin-right: auto; }
 .heading > svg { color:var(--muted); }

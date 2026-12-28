@@ -1097,6 +1097,7 @@ async function closeWindow(state: WindowState) {
     if (
       !state.dirty &&
       !state.session.record.dirty &&
+      !(state.session.record.snapshot as { assistantDrafts?: unknown[] })?.assistantDrafts?.length &&
       [...windows.values()].some((other) => other !== state && !other.closing)
     ) {
       await state.session.remove()

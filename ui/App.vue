@@ -76,6 +76,7 @@ import { useEditorGroups } from './editorGroups.js'
 import { useLanguageAnalysis, useDocumentDiagnostics } from './useClangdTokens.js'
 import { owningRoot, workspacePathLabel, pathKey, within } from './workspacePaths.js'
 import { fileBadge, fileGlyphAppearance } from './fileIcons.js'
+import { archiveDrafts, restoreDrafts } from './assistantDrafts.js'
 const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
 const ImagePreview = defineAsyncComponent(() => import('./ImagePreview.vue'))
@@ -94,11 +95,16 @@ const assistantCache = {
   identity:(root, agent, key) => JSON.stringify([root,agent,key]),
 }
 const assistantStatus = ref('')
+const assistantResult = ref(null)
+function assistantFinished(root) {
+  if (!assistantOpen.value && assistantEnabled.value && roots.value.includes(root)) assistantResult.value = root
+}
 const assistantUnread = computed(() => [...assistantCache.unread.values()].at(-1))
 let releasePanel
 watch([assistantOpen, assistantStatus], ([visible, status]) => {
   clearTimeout(releasePanel)
   if (visible) {
+    assistantResult.value = null
     keepAssistant.value = true
   } else if (!status && assistantEnabled.value && keepAssistant.value) {
     releasePanel = setTimeout(() => {
@@ -117,7 +123,7 @@ function assistantNotice({ root, key, agent, title, state, requestId }) {
     if (unread.size > 64) unread.delete(unread.keys().next().value)
   }
   const id = notify({
-    tone: state === '任务失败' ? 'warning' : 'info',
+    tone: ['任务失败','任务中断'].includes(state) ? 'warning' : 'info',
     title:'Chert Agent · ' + state, description:title,
     actions:[{label:'查看任务', run:async () => {
       removeNotification(id)
@@ -399,6 +405,7 @@ watch(roots, (projects, previous = []) => {
     if (projects.includes(project)) continue
     for (const [key, entry] of assistantCache.drafts) if (entry.root === project) assistantCache.drafts.delete(key)
     if (assistantCache.resume?.root === project) assistantCache.resume = null
+    if (assistantResult.value === project) assistantResult.value = null
     for (const [id, entry] of assistantCache.unread) if (entry.root === project) assistantCache.unread.delete(id)
     iarRequests.delete(project)
     clearTimeout(iarRefreshTimers.get(project))
@@ -1040,17 +1047,16 @@ const codeMenuRows = computed(() => {
     const tab = blameTab || documentFor(byId(group.activeId)) || byId(group.activeId)
     const project = tab?.path && owningRoot(tab.path, roots.value)
     if (project) items.push({
-      label: '添加到 Chert Agent', divider: true, action: () => {
+      label: '添加到 Chert Agent', divider: true, action: async () => {
         const { selection, doc } = view.state
         const selected = selection.ranges.filter(range => !range.empty)
         if (!selected.length) return
         if (selected.length > 8 || selected.some(range => range.to - range.from > 24000))
           throw Error('请最多选择 8 个片段，每段不超过 24000 个字符。')
-        const path = tab.path.slice(project.length).replace(/^[\\/]+/, '').replaceAll('\\', '/')
-        assistantReference.value = { project, items: selected.map(({ from, to }) => ({
-          name: path + '#L' + doc.lineAt(from).number + '-L' + doc.lineAt(to - 1).number,
-          text: doc.sliceString(from, to), inline: true,
-        })) }
+        const path = tab.path
+        const { projectSelection } = await import('./assistantAttachments.js')
+        if (!assistantEnabled.value || !roots.value.includes(project)) return
+        assistantReference.value = { project, items:selected.map(({ from,to }) => projectSelection(project,path,doc,from,to)) }
         assistantOpen.value = true
       },
     })
@@ -2737,7 +2743,11 @@ watch(dark, (value) => (document.documentElement.dataset.theme = value ? 'dark' 
 let sessionTimer
 let sessionReady = false
 let stopTools
-let stopSessionFlush
+let stopSessionFlush, draftTimer
+function scheduleDraftSave() {
+  clearTimeout(draftTimer)
+  if (sessionReady) draftTimer = setTimeout(() => flushSession().catch(fail),1800)
+}
 function scheduleSession() {
   if (!sessionReady) return
   clearTimeout(sessionTimer)
@@ -2745,9 +2755,11 @@ function scheduleSession() {
 }
 async function flushSession() {
   clearTimeout(sessionTimer)
+  clearTimeout(draftTimer)
   if (!sessionReady) return
   await api.saveSession({
     version: 1,
+    assistantDrafts:assistantEnabled.value ? archiveDrafts(assistantCache,assistantPanel.value?.activeDrafts()) : undefined,
     focusedGroup: focusedId.value,
     recentIds: [...layout.recentIds.value],
     sidebar: sidebar.value,
@@ -2859,6 +2871,8 @@ onMounted(async () => {
       assistantCache.resume = null
       assistantStatus.value = ''
       assistantCache.unread.clear()
+      assistantResult.value = null
+      scheduleSession()
       clearTimeout(releasePanel)
     }
   })
@@ -2886,6 +2900,7 @@ onMounted(async () => {
     const warnings = [...(initial.warnings || [])]
     recent.value = initial.recent
     await restoreSession(initial.session, warnings)
+    if (assistantEnabled.value) restoreDrafts(assistantCache,initial.session?.assistantDrafts,roots.value)
     for (const file of initial.files || (initial.file ? [initial.file] : [])) addFile(file)
     if (warnings.length) notify({
       tone: 'warning', title: '部分会话内容需要检查', detail: warnings.map(errorText).join('\n'),
@@ -2908,6 +2923,7 @@ onBeforeUnmount(() => {
   stopLanguages?.()
   stopTools?.()
   stopWorkbenchDialog?.()
+  clearTimeout(draftTimer)
   stopSessionFlush?.()
   clearTimeout(sessionTimer)
   clearTimeout(previewTimeout)
@@ -2974,8 +2990,8 @@ onBeforeUnmount(() => {
         :data-status="assistantStatus || assistantUnread?.state || undefined"
         :title="['Chert Agent', assistantStatus || assistantUnread?.state, assistantCache.unread.size && assistantCache.unread.size + ' 个未读会话'].filter(Boolean).join(' · ')"
         aria-label="Chert Agent" :aria-pressed="assistantOpen" @click="toggleAssistant">
-        <AgentIcon />
-        <span v-if="!assistantStatus && assistantCache.unread.size" class="agent-count">{{ assistantCache.unread.size > 9 ? '9+' : assistantCache.unread.size }}</span>
+        <AgentIcon :size="17" />
+        <span v-if="!assistantOpen && assistantResult" class="agent-dot" aria-hidden="true"></span>
       </button>
       <div class="theme-control">
         <button
@@ -3426,7 +3442,7 @@ onBeforeUnmount(() => {
         />
       </main>
       <AssistantPanel v-if="assistantEnabled && keepAssistant" ref="assistantPanel" :roots="roots" :cache="assistantCache"
-        @status="assistantStatus=$event" @notice="assistantNotice"
+        @draft-change="scheduleDraftSave" @status="assistantStatus=$event" @notice="assistantNotice" @finished="assistantFinished"
         @forget="session => safe(() => closeTabs(editorGroups.flatMap(group =>
           layout.visible(group).filter(tab => tab.gitDiff?.review?.session === session).map(tab => [group, tab]))))"
         @review="request => safe(() => openAgentReview(request))"
@@ -3619,21 +3635,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style>
-.theme-trigger.assistant-toggle { position:relative; color:var(--muted); border-radius:8px; }
-.agent-count { position:absolute; top:0; right:-1px; padding:0 3px; min-width:13px; line-height:13px;
-  font-weight:600; font-size:10px; border-radius:8px; color:var(--canvas); background:var(--text); box-shadow:0 0 0 1px var(--bar); }
-.assistant-toggle[data-status]:not(:has(.agent-count))::after {
-  content:''; position:absolute; top:3px; right:3px; width:7px; height:7px; border-radius:50%;
-  background:light-dark(#168055,#57cb99); box-shadow:0 0 0 1.5px var(--bar);
-}
-.assistant-toggle[data-status="运行中"]::after { background:var(--primary); }
-.assistant-toggle:is([data-status="待审批"],[data-status="队列已暂停"])::after { background:light-dark(#b26700,#efb551); }
-.assistant-toggle[data-status="任务失败"]::after { background:var(--diagnostic-error); }
-.theme-trigger.assistant-toggle:hover { color:var(--title); }
-.assistant-toggle[aria-pressed='true'] {
-  color:var(--title);
-  background:color-mix(in srgb,var(--title) 8%,transparent);
-  box-shadow:inset 0 0 0 1px var(--fine);
+.theme-trigger.assistant-toggle { position:relative; }
+.agent-dot {
+  position:absolute; top:4px; right:4px; width:5px; height:5px; border-radius:50%;
+  background:var(--primary); box-shadow:0 0 0 1px var(--bar); pointer-events:none;
 }
 .markdown-tools {
   display: flex;

@@ -75,7 +75,7 @@ function sync(event) {
 function chip(item) {
   // The DOM holds only a key. Undo can restore a removed chip without putting its source on the clipboard.
   const key = crypto.randomUUID()
-  snapshots.set(key, { name:item.name, text:item.text })
+  snapshots.set(key, { name:item.name, text:item.text, source:item.source })
   const element = document.createElement('span')
   element.className = 'agent-reference'
   element.dataset.reference = key

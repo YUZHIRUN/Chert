@@ -7,14 +7,14 @@ import {
 } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 import { logos, names } from './assistantAgents.js'
-import { readAttachments, checkAttachments } from './assistantAttachments.js'
+import { readAttachments, checkAttachments, projectSelection } from './assistantAttachments.js'
 import AssistantInput from './AssistantInput.vue'
 import { within } from './workspacePaths.js'
 const props = defineProps({
   agent: String, access: String, project: String, document: Object, editorState: Function, openDocument: Function, connecting: Boolean, connected: String, ready: Boolean, busy: Boolean,
-  preparing:Boolean, confirming: Boolean, conversation: Boolean, locked: Boolean, stopping: Boolean, visible: Boolean, context: Object, browsing: Boolean, connect: Function, folders: Map,
+  preparing:Boolean, confirming: Boolean, reviewingQueue:Boolean, conversation: Boolean, locked: Boolean, stopping: Boolean, visible: Boolean, context: Object, browsing: Boolean, connect: Function, folders: Map,
 })
-const emit = defineEmits(['cancelDecision','send','stop','error','setup','project','disconnect','access'])
+const emit = defineEmits(['picture','cancelDecision','send','stop','error','setup','project','disconnect','access'])
 const draft = defineModel()
 const panel = ref(null), input = ref(null), search = ref(null)
 const menu = ref('')
@@ -146,6 +146,7 @@ let serial = 0
 function inspect(item) {
   if (inspected.value === item) { close(); return }
   close()
+  if (item.data) return emit('picture',item)
   inspected.value = item
   menu.value = 'preview'
 }
@@ -344,9 +345,8 @@ function attach(selection) {
   if (selection && (!range || range.empty)) { notices.value='请先在编辑器中选择文字。'; return }
   const size = selection ? range.to-range.from : (state?.doc.length ?? active.text.length)
   if (!size || size > 24000) { notices.value = size ? '内容过长，请选择较短的片段。' : '当前文件为空。'; return }
-  const name = active.path.slice(props.project.length).replace(/^[\\/]+/,'').replaceAll('\\','/')
-    + (selection ? '#L' + state.doc.lineAt(range.from).number + '-L' + state.doc.lineAt(range.to-1).number : '')
-  addReferences([{name, inline:selection, text: selection ? state.sliceDoc(range.from,range.to) : (state?.doc.toString() ?? active.text)}])
+  addReferences([selection ? projectSelection(props.project,active.path,state.doc,range.from,range.to) :
+    { name:relativeName(active.path), text:state?.doc.toString() ?? active.text, source:{path:active.path} }])
 }
 function addReferences(items) {
   const combined = [...attachments.value, ...items]
@@ -425,7 +425,7 @@ async function referenceFile(path) {
   const buffer = active && !active.image ? active.state?.doc ?? active.text : undefined
   if (buffer != null) {
     if (buffer.length > 24000) { notices.value = '内容过长，请选择较短的片段。'; return }
-    addReferences([{ name, text:buffer.toString() }])
+    addReferences([{ name, text:buffer.toString(), source:{path} }])
     return
   }
   const id = ++serial
@@ -434,6 +434,7 @@ async function referenceFile(path) {
     const bytes = await api('reference',{path})
     if (serial !== id) return
     const result = await readAttachments([new File([bytes],name)], api, 8-attachments.value.length)
+    if (result[0]?.text && !/\.(pdf|docx|xlsx|pptx)$/i.test(name)) result[0].source = {path}
     if (serial === id) addReferences(result)
   } catch (error) { if (serial === id) emit('error',errorText(error)) }
   finally { if (serial === id) { loading.value = ''; await nextTick(); focus() } }
@@ -546,8 +547,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
         <header><strong :title="inspected.name">{{ inspected.name }}</strong>
           <button aria-label="关闭附件预览" @click="close"><X/></button>
         </header>
-        <img v-if="inspected.data" class="picture" :src="'data:' + inspected.mimeType + ';base64,' + inspected.data" :alt="inspected.name">
-        <pre v-else>{{ inspected.text }}</pre>
+        <pre>{{ inspected.text }}</pre>
       </template>
       <template v-if="menu === 'files'">
         <div class="list" role="listbox" aria-label="工程文件">
@@ -583,7 +583,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
       :aria-label="confirming ? '发送确认' : undefined" @keydown.esc="confirming && $emit('cancelDecision')" @dragover.prevent.stop @drop.prevent.stop="addFiles($event.dataTransfer.files)">
       <slot name="confirmation" />
       <input type="file" ref="upload" aria-label="添加图片或文件" multiple hidden @change="addFiles($event.target.files); $event.target.value=''">
-      <div v-if="files.length || loading === 'files'" class="references">
+      <div v-if="!reviewingQueue && (files.length || loading === 'files')" class="references">
         <div v-for="(item,index) in files" :key="index" class="attachment">
           <button :title="item.name" :aria-label="'预览 ' + item.name" :disabled="!ready || !!loading" @click="inspect(item)">
             <img v-if="item.data" :src="'data:' + item.mimeType + ';base64,' + item.data" alt=""/>
@@ -593,7 +593,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
         </div>
         <small v-if="loading === 'files'" role="status">正在读取附件…</small>
       </div>
-      <AssistantInput ref="input" :readonly="stopping || (!ready && !connecting) || !!loading"
+      <AssistantInput ref="input" v-show="!reviewingQueue" :readonly="stopping || (!ready && !connecting) || !!loading"
         :placeholder="preparing ? '起草下一条消息…' : browsing ? '返回最近对话后继续' : locked && !connecting ? '追加问题，按 Enter 排队' : '输入问题，@ 引用代码，/ 查看操作'"
         @change="changed" @inspect="inspect" @files="addFiles" @error="emit('error',$event)"
         @keydown.up="cycle($event,-1)" @keydown.down="cycle($event,1)"
@@ -666,7 +666,6 @@ input[hidden] { display:none; }
 .preview header { padding:3px 6px; }
 .preview header strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .preview header button { flex:none; }
-.preview img.picture { width:100%; height:auto; max-height:200px; object-fit:contain; min-height:0; flex:1 1 auto; border-radius:5px; }
 .preview pre { margin:0; overflow:auto; border-radius:6px; background:var(--canvas); color:var(--text); padding:9px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
 .references small { padding:5px; color:var(--muted); }
 .tools { gap:3px; margin-top:6px; }

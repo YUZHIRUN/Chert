@@ -93,6 +93,7 @@ function reversePatch(after: string, patch: string): string | undefined {
 export class TurnReview {
   private initial = new Map<string, string>()
   private seen = new Map<string, string>()
+  private proposed = new Map<string, string>()
   private attempted = new Set<string>()
   private captures: Promise<void>[] = []
   private capacity = turnLimit
@@ -123,6 +124,8 @@ export class TurnReview {
   prepare(paths: unknown[]) {
     for (const path of paths.slice(0, 40)) {
       if (this.captures.length >= 40) break
+      const local = localPath(this.root,path)
+      if (local) this.proposed.set(key(local),local)
       const previous = this.captures.at(-1)
       this.captures.push(previous ? previous.then(() => this.captureFile(path)) : this.captureFile(path))
     }
@@ -186,8 +189,12 @@ export class TurnReview {
     if (status === 'failed' || status === 'completed') this.pending.delete(id)
   }
 
-  async finish(changes: { path: string; observed?: boolean }[], includeObserved = true) {
+  async finish(changes: { path: string; observed?: boolean }[], includeObserved = true, interrupted = false) {
     await this.captures.at(-1)
+    // A CLI can exit before either the completed tool event or the file watcher arrives.
+    if (interrupted) {
+      for (const [id,path] of this.proposed) if (this.initial.has(id)) this.seen.set(id,path)
+    }
     const reviews: Review[] = []
     let budget = turnLimit
     const candidates: { path: string; observed?: boolean }[] = changes.slice(0, 40)

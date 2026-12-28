@@ -37,6 +37,75 @@ export async function gitReference({ left, right }, path) {
   return text
 }
 
+export function projectSelection(root, path, doc, from, to) {
+  const first = doc.lineAt(from), last = doc.lineAt(to)
+  const name = path.slice(root.length).replace(/^[\\/]+/, '').replaceAll('\\', '/')
+  return {
+    name: name + '#L' + first.number + '-L' + doc.lineAt(to - 1).number,
+    inline:true, text:doc.sliceString(from,to),
+    source: { path, start:first.number, end:last.number, column:from-first.from, tail:last.to-to,
+      left:doc.sliceString(Math.max(first.from,from-24),from), right:doc.sliceString(to,Math.min(last.to,to+24)) },
+  }
+}
+
+function selectedText(doc, source) {
+  if (!source.start) return doc.length <= 24000 ? doc.toString().replace(/\r\n?/g,'\n') : ''
+  if (doc.lines < source.end) return ''
+  const first = doc.line(source.start), last = doc.line(source.end)
+  const from = first.from + source.column, to = last.to - source.tail
+  if (from > first.to || to < last.from || to <= from || to-from > 24000) return ''
+  // A shifted boundary can include unrelated code, even on the same line.
+  if (doc.sliceString(from-source.left.length,from) !== source.left ||
+      doc.sliceString(to,to+source.right.length) !== source.right) return ''
+  return doc.sliceString(from,to)
+}
+
+async function referenceDiff(before, after, name) {
+  try {
+    const patch = await gitReference({left:{exists:true,text:before}, right:{exists:true,text:after}},name)
+    return patch.split('\n').slice(2).filter(line => /^[+-]/.test(line)).join('\n')
+  } catch {
+    return '原引用\n' + before + '\n当前内容\n' + after
+  }
+}
+
+export async function changedReferences(items, openDocument, read) {
+  const changes = []
+  const paths = new Set(items.map(item => item?.source?.path).filter(Boolean))
+  for (const path of paths) {
+    const selection = items.some(item => item?.source?.path === path && item.source.start)
+    let doc
+    try {
+      let tab = openDocument(path)
+      if (!tab?.dirty && !tab?.missing) {
+        const bytes = await read(path)
+        doc = !selection && bytes.byteLength > 96000 ? '' :
+          decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),path)
+        tab = openDocument(path)
+      }
+      if (tab?.dirty) doc = tab.state?.doc ?? tab.text
+      else if (tab?.missing) doc = undefined
+      if (selection && typeof doc === 'string') {
+        const { Text } = await import('@codemirror/state')
+        doc = Text.of(doc.split(/\r\n?|\n/))
+      }
+    } catch {
+      // The file can disappear or become unreadable while a message is queued.
+      doc = undefined
+    }
+    for (const [index,item] of items.entries()) {
+      if (item?.source?.path !== path) continue
+      const latest = doc != null ? selectedText(doc,item.source) : ''
+      const original = item.text.replace(/\r\n?/g,'\n')
+      if (latest === original) continue
+      const reason = doc == null ? '文件无法读取' : item.source.start ? '请重新选择代码' : '文件为空或过长'
+      changes.push({ index, name:item.name, latest,
+        reason:latest ? '' : reason, diff:latest ? await referenceDiff(original,latest,item.name) : '' })
+    }
+  }
+  return changes
+}
+
 export function referenceLabel(name) {
   return name.split('/').at(-1).replace(/#L(\d+)-L(\d+)$/, (_,start,end) =>
     ':' + start + (start === end ? '' : '–' + end))
@@ -50,7 +119,7 @@ export function messageParts(turn) {
   names.forEach((name,index) => {
     const offset = turn.offsets?.[index]
     if (!Number.isInteger(offset) || offset < position || offset > turn.input.length) {
-      files.push({ name, label:name })
+      files.push({ name, label:name, index })
       return
     }
     if (offset > position) parts.push({ text:turn.input.slice(position,offset) })

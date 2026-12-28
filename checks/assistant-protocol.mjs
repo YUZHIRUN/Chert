@@ -16,7 +16,9 @@ import { TurnActivity } from '../dist-shell/assistantActivity.cjs'
 import { Assistant } from '../dist-shell/assistant.cjs'
 
 import { fileTarget, renderMessage } from '../ui/assistantMarkdown.js'
-import { messageParts } from '../ui/assistantAttachments.js'
+import { Text } from '@codemirror/state'
+import { changedReferences, messageParts, projectSelection } from '../ui/assistantAttachments.js'
+import { archiveDrafts, restoreDrafts } from '../ui/assistantDrafts.js'
 
 {
   const root = 'C:/Demo Repo'
@@ -616,7 +618,8 @@ console.log('双协议握手、消息分片、单次授权与拒绝、取消、�
   send({method:'item/agentMessage/delta',params:{...ids,itemId:'first',delta:'我会检查调用点。'}})
   send({method:'item/started',params:{...ids,item:{type:'commandExecution',id:'exec',command:'test command detail'}}})
   send({method:'item/completed',params:{...ids,item:{type:'agentMessage',id:'first',text:'我会检查调用点。'}}})
-  send({method:'item/completed',params:{...ids,item:{type:'agentMessage',id:'second',text:'检查完成。'}}})
+  send({method:'item/agentMessage/delta',params:{...ids,itemId:'second',delta:'检查'}})
+  send({method:'item/completed',params:{...ids,item:{type:'agentMessage',id:'second',text:'检查完成。',phase:'final_answer'}}})
   send({method:'item/completed',params:{...ids,item:{type:'commandExecution',id:'exec',status:'failed'}}})
   send({method:'thread/tokenUsage/updated',params:{...ids,tokenUsage:{last:{totalTokens:401},modelContextWindow:3000}}})
   send({method:'item/reasoning/summaryTextDelta',params:{...ids,delta:'公开摘要'}})
@@ -625,6 +628,7 @@ console.log('双协议握手、消息分片、单次授权与拒绝、取消、�
   send({method:'turn/completed',params:{...ids,turn:{id:'example',status:'completed'}}})
   await turn
   assert.equal(link.response,'我会检查调用点。\n\n检查完成。')
+  assert.equal(link.response.slice(link.finalOffset).trim(),'检查完成。')
   assert.ok(events.some(event => event.type === 'quotaChanged'))
   assert.deepEqual(link.activity.record(1).steps,[{label:'执行命令',at:'我会检查调用点。'.length,kind:'execute',status:'failed'}])
   assert.equal(events.findLast(event=>event.type==='activity').activity.steps[0].detail,'test command detail')
@@ -753,7 +757,20 @@ async function checkRestore() {
         reply({turn:{id:'step'}})
         if (threadId === 'continued') send({method:'item/agentMessage/delta',params:{threadId,turnId:'step',itemId:'note',delta:'采样周期已核对。'}})
         complete = () => send({method:'turn/completed',params:{threadId,turn:{id:'step',status:'completed'}}})
-        if (!waitForUsage) complete()
+        if (threadId === 'after-edit' || threadId === 'before-confirmation') {
+          const event = {threadId,turnId:'step'}
+          const file = join(root,'timing.h')
+          const item = {id:'change', type:'fileChange', changes:[{path:file,kind:{type:'update'},
+            diff:'@@ -1 +1 @@\n-#define PERIOD_MS 10\n+#define PERIOD_MS 20\n'}]}
+          send({method:'item/agentMessage/delta',params:{...event,itemId:'progress',delta:'正在调整采样周期。'}})
+          send({method:'item/started',params:{...event,item:{...item,status:'inProgress'}}})
+          writeFile(file,'#define PERIOD_MS 20\n').then(() => {
+            if (threadId === 'after-edit') {
+              send({method:'item/completed',params:{...event,item:{...item,status:'completed'}}})
+              send({method:'error',params:{...event,willRetry:false,error:{message:'simulated interruption'}}})
+            } else child.emit('exit',1)
+          })
+        } else if (!waitForUsage) complete()
       }
     })
     return child
@@ -880,6 +897,38 @@ async function checkRestore() {
     await host.shutdown()
     await host.request(client,{...readBranch,action:'deleteSession',session:'old'})
     assert.equal((await host.request(client,readBranch)).turns.length,3)
+    const period = join(root,'timing.h')
+    for (nextThread of ['after-edit','before-confirmation']) {
+      await writeFile(period,'#define PERIOD_MS 10\n')
+      const interrupted = await host.request(client,{...query,fresh:true,input:'调整采样周期',
+        attachments:[{name:'timing.h',text:'#define PERIOD_MS 10\n'}]})
+      assert.equal(interrupted.interrupted,true)
+      assert.equal(interrupted.connected,false)
+      const resume = {...query,session:interrupted.session,turn:interrupted.key,path:'timing.h'}
+      const saved = await host.request(client,{...resume,action:'history'})
+      assert.equal(saved.turns.length,1)
+      assert.equal(saved.turns[0].text,'正在调整采样周期。')
+      assert.equal(saved.turns[0].interrupted,true)
+      assert.ok(!JSON.stringify(saved).includes('simulated interruption'))
+      const undo = {...resume,action:'undoFile'}
+      client.restore = async (file,after,before) => {
+        assert.equal(file,period)
+        assert.equal(after,'#define PERIOD_MS 20\n')
+        assert.equal(before,'#define PERIOD_MS 10\n')
+        await writeFile(file,before)
+      }
+      if (nextThread === 'after-edit') {
+        assert.equal(saved.turns[0].changes[0].review,'ready')
+        client.dirty = () => true
+        await assert.rejects(host.request(client,undo),/未保存/)
+        client.dirty = () => false
+        assert.equal((await host.request(client,undo)).state,'undone')
+      } else {
+        assert.equal(saved.turns[0].changes[0].review,'readonly')
+        await assert.rejects(host.request(client,undo))
+      }
+    }
+    console.log('模拟 CLI 写入后中断、历史保留、已验证修改撤销及未确认写入保护通过。')
     console.log('正文搜索、分页与取消、指定回合分支、确认摘录、独立线程和删除原会话后恢复通过。')
     console.log('原回合追加、过期追加拒绝、跨助手显式交接、原生 ID 隔离、单历史和重连通过。')
     console.log('旧记录兼容、多会话续接、跨会话防串、三处行内引用顺序、改名与删除持久化通过。')
@@ -891,4 +940,50 @@ async function checkRestore() {
     await rm(folder,{recursive:true,force:true})
   }
 }
+async function checkReferencesAndDrafts() {
+  const root = 'SignalLab'
+  const path = root + '/sampling.h'
+  const doc = Text.of(['// sensor','int period = 10;','int retries = 3;'])
+  const from = doc.line(2).from + 13
+  const selection = projectSelection(root,path,doc,from,from+2)
+  assert.equal(selection.text,'10')
+  assert.equal(selection.name,'sampling.h#L2-L2')
+  const whole = {name:'sampling.h',text:doc.toString(),source:{path}}
+  let reads = 0
+  const read = async () => {
+    reads++
+    return Buffer.from(doc.toString().replaceAll('\n','\r\n'))
+  }
+  assert.deepEqual(await changedReferences([selection,whole],()=>null,read),[])
+  assert.equal(reads,1)
+  const dirty = text => () => ({dirty:true,state:{doc:Text.of(text.split('\n'))}})
+  const latest = await changedReferences([selection,whole],dirty(doc.toString().replace('10','250')),read)
+  assert.deepEqual(latest.map(item=>item.latest),['250',whole.text.replace('10','250')])
+  assert.equal(reads,1)
+  assert.deepEqual(await changedReferences([selection],dirty(whole.text.replace('3','4')),read),[])
+  for (const moved of [dirty('// moved\n'+whole.text),dirty('int period = 50;'),()=>({missing:true})]) {
+    const [item] = await changedReferences([selection],moved,read)
+    assert.ok(item.reason && !item.latest)
+  }
+  const [removed] = await changedReferences([selection],()=>null,async()=>{throw Error('模拟文件已移除')})
+  assert.equal(removed.reason,'文件无法读取')
+  const [tooLong] = await changedReferences([whole],dirty('x'.repeat(24001)),read)
+  assert.ok(tooLong.reason && !tooLong.latest)
+  const create = () => ({drafts:new Map()})
+  const other = create()
+  const archived = archiveDrafts(create(),[{root,agent:'cursor',logAgent:'codex',key:'id',current:true,
+    content:'核对采样值',attachments:[{...selection,text:'DO_NOT_STORE',offset:2},{name:'plot.png',data:'NOT_AN_IMAGE'}]}])
+  assert.doesNotMatch(JSON.stringify(archived),/DO_NOT_STORE|NOT_AN_IMAGE|source|offset/)
+  restoreDrafts(other,archived,['OtherProject'])
+  assert.equal(other.drafts.size,0)
+  restoreDrafts(other,archived,[root])
+  assert.deepEqual(other.drafts.get('id').missing,['sampling.h#L2-L2','plot.png'])
+  assert.equal(other.resume.logAgent,'codex')
+  assert.equal(other.resume.agent,'cursor')
+  other.drafts.delete('id')
+  assert.equal(archiveDrafts(other),undefined)
+  console.log('选区边界、换行、同文件单次读取、缺失和超长、跨助手草稿隔离及附件脱敏通过。')
+}
+
+await checkReferencesAndDrafts()
 await checkRestore()

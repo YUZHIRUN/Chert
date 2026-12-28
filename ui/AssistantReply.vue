@@ -1,20 +1,24 @@
 <script setup>
 import { logos, names } from './assistantAgents.js'
-import { computed, h, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, ChevronRight, Copy, FileCode, LoaderCircle, CircleAlert, FileText, SquareTerminal, ListChecks, Wrench, RotateCw, Pencil, Search, BookOpen, GitBranch } from '@lucide/vue'
 import { renderMessage } from './assistantMarkdown.js'
 import { messageParts } from './assistantAttachments.js'
 
-const props = defineProps({ turn: Object, live: Boolean, editable: Boolean, agent: String, project: String })
-const emit = defineEmits(['open-file','error','review','retry','fork'])
+const props = defineProps({ turn: Object, pictures: Array, live: Boolean, editable: Boolean, agent: String, project: String })
+const emit = defineEmits(['picture','open-file','error','review','retry','fork'])
 const copied = ref(false)
 const expanded = ref(new Set())
+const showFailure = ref(false)
 function toggle(key, event) {
   if (event.target.open) expanded.value.add(key)
   else expanded.value.delete(key)
 }
 const files = computed(() => props.turn.changes || [])
-const question = computed(() => messageParts(props.turn))
+const question = computed(() => messageParts(props.turn).map(part => {
+  const file = props.pictures?.[part.index]
+  return file?.data ? { ...part, file, src:'data:' + file.mimeType + ';base64,' + file.data } : part
+}))
 const fileLimit = 8
 const showAll = ref(false)
 const visibleFiles = computed(() => showAll.value ? files.value : files.value.slice(0, fileLimit))
@@ -41,7 +45,7 @@ function toggleRaw(key) {
 }
 const directory = path => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 async function copy() {
-  try { await window.chert.writeClipboardText(props.turn.text); copied.value = true }
+  try { await window.chert.writeClipboardText(collapsed.value ? answer.value : props.turn.text); copied.value = true }
   catch { emit('error', '无法复制回复。') }
 }
 watch(() => props.turn, () => { copied.value = false })
@@ -64,7 +68,8 @@ function describe(steps) {
   const searches = steps.filter(step => step.kind === 'search').length
   const others = steps.length - commands - edits.length - reads - searches
   const parts = []
-  const prefix = running(steps) ? '正在' : props.turn.stopped ? '已停止 · ' : '已'
+  const complete = steps.every(step => step.status === 'completed')
+  const prefix = running(steps) ? '正在' : complete ? '已' : props.turn.interrupted ? '中断前 · ' : props.turn.stopped ? '已停止 · ' : '已'
   if (started) parts.push('运行 ' + started + ' 条命令')
   if (reads) parts.push('读取文件 ' + reads + ' 次')
   if (searches) parts.push('搜索 ' + searches + ' 次')
@@ -99,6 +104,45 @@ const timeline = computed(() => {
   prose(text.length)
   return blocks
 })
+
+const processOpen = ref(false)
+const answer = computed(() => {
+  const {text, finalOffset} = props.turn
+  if (Number.isInteger(finalOffset) && finalOffset >= 0 && finalOffset < text.length) {
+    const final = text.slice(finalOffset)
+    if (final.trim()) return final.replace(/^\n+/, '')
+  }
+  // Older records and ACP streams have tool boundaries, but no explicit final message.
+  return timeline.value.findLast(block => block.text)?.text ?? ''
+})
+const foldable = computed(() => !props.live && !props.turn.stopped && !props.turn.interrupted &&
+  !!(props.turn.summary || props.turn.steps?.length || (props.turn.finalOffset > 0 && answer.value !== props.turn.text)))
+const collapsed = computed(() => foldable.value && !processOpen.value)
+const visibleBlocks = computed(() => collapsed.value
+  ? (answer.value ? [{key:'answer', text:answer.value}] : [])
+  : timeline.value)
+
+function durationLabel(duration, live = false) {
+  if (!Number.isFinite(duration) || duration < 0) return ''
+  if (!live && duration < 1000) return '共耗时不到 1 秒'
+  const seconds = Math.floor(duration / 1000)
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  const parts = [hours && hours + ' 小时', minutes && minutes + ' 分', seconds % 60 + ' 秒']
+  return (live ? '已工作 ' : '共耗时 ') + parts.filter(Boolean).join(' ')
+}
+
+const timeLabel = computed(() => durationLabel(props.turn.duration))
+// Keep the once-per-second update out of the Markdown and attachment render path.
+const WorkTimer = defineComponent({
+  props:{ start:Number },
+  setup(timer) {
+    const elapsed = ref(performance.now() - timer.start)
+    const interval = setInterval(() => { elapsed.value = performance.now() - timer.start }, 1000)
+    onBeforeUnmount(() => clearInterval(interval))
+    return () => h('span', {class:'elapsed'}, durationLabel(elapsed.value,true))
+  },
+})
 </script>
 
 <template>
@@ -110,6 +154,10 @@ const timeline = computed(() => {
       <div class="question">
       <template v-for="(part,index) in question" :key="index">
         <span v-if="part.inline" class="inline agent-reference" :title="part.name"><span class="reference-label">{{ part.label }}</span></span>
+        <button v-else-if="part.src" class="message-image" :aria-label="'预览 ' + part.name"
+          @click="emit('picture',part.file)">
+          <img :src="part.src" alt=""><span>{{ part.name }}</span>
+        </button>
         <span v-else-if="part.name" :title="part.name"><FileText/>{{ part.label }}</span>
         <template v-else>{{ part.text }}</template>
       </template>
@@ -118,18 +166,22 @@ const timeline = computed(() => {
     <div v-for="(instruction,index) in turn.steers" :key="index" class="question instruction" aria-label="追加指令" title="追加指令">{{ instruction }}</div>
     <div class="author"><img :src="logos[agent]" alt="">{{ names[agent] }}
       <small v-if="turn.model">{{ turn.model }}</small>
-      <span v-if="live" class="typing" role="status" aria-label="正在回复"><i/><i/><i/></span>
-      <small v-if="turn.stopped">已停止</small>
+      <small v-if="!live && !foldable && timeLabel" class="elapsed">{{ timeLabel }}</small>
+      <small v-if="turn.stopped && !turn.interrupted">已停止</small>
       <button v-if="editable && !live && turn.key && turn.text && !turn.stopped" title="从此处创建分支" aria-label="从此处创建分支" @click="$emit('fork')"><GitBranch/></button>
       <button v-if="editable" title="重新生成" aria-label="重新生成" @click="$emit('retry','retry')"><RotateCw/></button>
       <button v-if="!live && turn.text" title="复制回复" aria-label="复制回复" @click="copy"><Check v-if="copied"/><Copy v-else /></button>
     </div>
-    <details class="outline" v-if="turn.summary">
+    <div v-if="foldable" class="process">
+      <button class="process-toggle elapsed" :aria-expanded="processOpen" :title="processOpen ? '收起过程' : '展开过程'"
+        @click="processOpen=!processOpen">{{ timeLabel || '处理过程' }}<ChevronRight class="disclose"/></button>
+    </div>
+    <details class="outline" v-if="turn.summary && !collapsed">
       <summary><ChevronRight/>分析摘要</summary>
       <div>{{ turn.summary }}</div>
     </details>
     <div class="timeline" @click="follow">
-      <template v-for="block in timeline" :key="block.key">
+      <template v-for="block in visibleBlocks" :key="block.key">
         <Prose v-if="block.text" v-memo="[block.text, project]" :text="block.text" :project="project"/>
         <details v-else class="trace" @toggle="toggle(block.key,$event)">
           <summary>
@@ -162,8 +214,17 @@ const timeline = computed(() => {
         </details>
       </template>
     </div>
-    <div v-if="live && !timeline.length" class="waiting"><LoaderCircle class="spin" />等待回复</div>
-    <small v-if="!live && !turn.stopped && !turn.text && !files.length && !timeline.length">任务结束，未返回文字。</small>
+    <div v-if="live" class="waiting" role="timer" aria-label="正在回复">
+      <span class="typing" aria-hidden="true"><i/><i/><i/></span><WorkTimer :start="turn.startedAt"/>
+    </div>
+    <small v-if="!live && !turn.stopped && !turn.text && !files.length">任务结束，未返回文字。</small>
+    <div v-if="turn.interrupted" class="interrupted" role="status">
+      <div><CircleAlert/><strong>任务中断</strong>
+        <span>{{ files.length ? '重试前请核对改动' : '本轮未完成' }}</span>
+        <button v-if="turn.failure" :aria-expanded="showFailure" @click="showFailure=!showFailure">详情<ChevronRight class="disclose"/></button>
+      </div>
+      <p v-if="showFailure">{{ turn.failure }}</p>
+    </div>
     <details class="files" v-if="files.length" open>
       <summary>{{ files.length }} 个已更改的文件
         <span class="stats" v-if="files.some(file => file.added != null || file.removed != null)">
@@ -207,8 +268,15 @@ article:first-of-type .separator { display:none; }
 .question span.inline { padding:0 5px; overflow-wrap:anywhere; }
 .author,button,.step,.waiting,summary,.file-row { display:flex; align-items:center; gap:7px; min-width:0; }
 .author { font-size:12px; color:var(--title); font-weight:600; min-height:24px; margin-bottom:5px; }
+.elapsed { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.waiting { gap:9px; min-height:24px; margin-top:5px; }
+.process { display:flex; gap:10px; align-items:center; margin:0 0 7px; }
+.process::after { content:''; height:1px; flex:1; background:var(--fine); }
+.process-toggle { margin-left:-4px; gap:3px; padding:2px 4px; }
+.process-toggle:hover { color:var(--text); }
+.process-toggle svg { width:13px; height:13px; }
 .typing { display:flex; gap:3px; margin-left:2px; }
-.typing i { height:4px; width:4px; background:var(--accent-text); border-radius:50%; }
+.typing i { height:4px; width:4px; background:currentColor; border-radius:50%; }
 @media(prefers-reduced-motion:no-preference) {
   .typing i { animation:pulse 1.2s ease-in-out infinite; }
   .typing i:nth-child(2) { animation-delay:.15s; }
@@ -219,8 +287,11 @@ article:first-of-type .separator { display:none; }
 .author button:first-of-type { margin-left:auto; }
 .prompt-row { display:flex; justify-content:flex-end; align-items:flex-start; gap:4px; }
 .prompt-row .question { margin-left:0; min-width:0; }
-.prompt-row button { flex:none; margin-top:4px; opacity:0; }
-.prompt-row:hover button,.prompt-row button:focus-visible { opacity:1; }
+.message-image { padding:2px; margin-top:4px; max-width:100%; }
+.message-image img { width:30px; height:24px; object-fit:contain; border-radius:3px; }
+.message-image span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.prompt-row > button { flex:none; margin-top:4px; opacity:0; }
+.prompt-row:hover > button,.prompt-row > button:focus-visible { opacity:1; }
 .author small,.trace .detail,.file-row button span,.file-row button small,.summary,.command span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 svg { width:14px; height:14px; flex:none; }
 small,button,.waiting,.patch { font-size:12px; color:var(--muted); font-weight:400; }
@@ -284,6 +355,11 @@ summary:hover { color:var(--accent-text); }
 .file-row button span { flex-shrink:0; max-width:calc(100% - 26px); }
 .file-row button small { font-size:11px; }
 .decision { color:var(--muted); font-size:11px; white-space:nowrap; }
+.interrupted { margin:9px 0; color:var(--muted); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+.interrupted > div { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.interrupted strong,.interrupted > div > svg { color:var(--diagnostic-warning); }
+.interrupted button { color:var(--muted); margin-left:auto; padding:2px 0 2px 4px; gap:2px; }
+.interrupted p { margin:5px 0 0; padding:6px 9px; background:var(--agent-chip); border-radius:6px; white-space:pre-wrap; max-height:120px; overflow:auto; }
 .review { position:absolute; right:0; top:0; color:var(--muted); width:24px; height:25px; padding:0; justify-content:center; }
 .stats { display:inline-flex; gap:5px; align-items:baseline; flex:none; font:11px/1.3 'JetBrains Mono',Consolas,monospace; }
 .show-files { padding:4px 7px; margin:3px 0 0; }

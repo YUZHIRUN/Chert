@@ -97,6 +97,7 @@ export class AgentLink {
   private early: Packet[] = []
   private earlySize = 0
   private messageId = ''
+  finalOffset?: number
   private canResume = false
   private images = false
   readonly controls: SessionControls
@@ -250,10 +251,11 @@ export class AgentLink {
     this.emit({ type: 'ready', version: this.version.slice(0, 100) })
   }
 
-  async prompt(input: string, images: ImageInput[] = []) {
+  async prompt(input: string, images: ImageInput[] = [], onStart?: () => void) {
     if (this.active || !this.connected) throw Error('助手尚未就绪。')
     if (images.length && !(this.acp ? this.images : this.controls.acceptsImages()))
       throw Error('当前模型未声明图片支持，请换一个支持图片的模型或移除图片。')
+    onStart?.()
     this.active = true
     this.activity.start()
     this.cancelled = false
@@ -263,6 +265,7 @@ export class AgentLink {
     this.early = []
     this.earlySize = 0
     this.messageId = ''
+    this.finalOffset = undefined
     try {
       if (this.acp) {
         if (this.acpSteering) this.emit({ type: 'steerReady', enabled: true })
@@ -399,6 +402,11 @@ export class AgentLink {
     } else if (!this.acp) {
       this.activity.codex(method, params, this.text.length)
       const item = params.item
+      if ((method === 'item/started' || method === 'item/completed') &&
+          item?.type === 'agentMessage' && item.phase === 'final_answer') {
+        // Some versions only report the phase after the final deltas have streamed.
+        this.finalOffset ??= this.text.length - (this.items.get(item.id) ?? 0)
+      }
       if (method === 'item/agentMessage/delta') {
         if (typeof params.delta !== 'string' || !params.delta) return
         if (typeof params.itemId !== 'string' || params.itemId.length > 512 || this.items.size > 512)
