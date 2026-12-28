@@ -46,8 +46,10 @@ const approval = shallowRef(null)
 const fresh = ref(false)
 const session = ref('')
 const logAgent = ref(agent.value)
-const previousAgent = computed(() => turns.value.at(-1)?.agent || logAgent.value)
-const switching = computed(() => !!session.value && !!turns.value.length && previousAgent.value !== agent.value && !browsing.value)
+const previousTurn = computed(() => turns.value.findLast(turn => !turn.unsaved))
+const previousAgent = computed(() => previousTurn.value?.agent || logAgent.value)
+const switching = computed(() => !!session.value && !!previousTurn.value && !browsing.value &&
+  (!!previousTurn.value.branch || previousAgent.value !== agent.value))
 const drafts = props.cache.drafts
 const preview = shallowRef(null)
 const opening = ref(false)
@@ -64,7 +66,7 @@ const canNavigate = computed(() => !opening.value && !loading.value && !savingTi
 watch(taskState, state => emit('status',state), {flush:'post'})
 function announce(state) {
   previousState.value = state
-  if (!props.visible || preview.value) emit('notice', {
+  if (!props.visible || preview.value || historyOpen.value || !following.value) emit('notice', {
     state, title:displayTitle.value, root:project.value, key:session.value,
     agent:logAgent.value, requestId:lastRequestId,
   })
@@ -96,6 +98,7 @@ function draftSize(item) {
   return item.attachments.reduce((size,file) => size + (file.data?.length || 0) + (file.text?.length || 0) * 2, item.content.length * 2)
 }
 function parkDraft() {
+  if (preview.value?.key === session.value) return true
   const item = currentDraft()
   const entry = preview.value
   const key = entry?.key || draftKey()
@@ -119,7 +122,8 @@ function parkDraft() {
 function listDrafts() {
   return [...drafts.values()].filter(entry => entry.root === project.value).reverse()
 }
-function deleted(key, current) {
+function deleted(key, current, owner) {
+  props.cache.unread.delete(props.cache.identity(project.value,owner,key))
   drafts.delete(key)
   for (const [id, snapshot] of snapshots) if (snapshot.session === key) snapshots.delete(id)
   emit('forget', key)
@@ -151,6 +155,9 @@ const editingTitle = ref(false)
 const titleDraft = ref('')
 const savingTitle = ref(false)
 const historyOpen = ref(false)
+const currentOnly = ref(false)
+const locating = ref(false)
+const unread = computed(() => [...props.cache.unread.values()].filter(entry => entry.root === project.value))
 const historyButton = ref(null)
 const turns = shallowRef([])
 const pending = ref(null)
@@ -162,11 +169,21 @@ const displayTitle = computed(() => {
 const before = ref(0)
 const browsing = ref(false)
 const context = computed(() => pending.value?.context || (!switching.value && turns.value.at(-1)?.context))
-const canCompose = computed(() => !!project.value && !loading.value && !savingTitle.value && !browsing.value && !decision.value && !delivering.value)
+const canCompose = computed(() => !!project.value && preview.value?.key !== session.value && !loading.value && !savingTitle.value && !browsing.value && !decision.value && !delivering.value)
 const ready = computed(() => canCompose.value && !busy.value && !input.value?.loading)
 const locked = computed(() => busy.value || !!queue.value.length || !!decision.value || delivering.value)
 const disabled = computed(() => !!(locked.value || loading.value || savingTitle.value || input.value?.loading))
 const displayed = computed(() => pending.value ? [...turns.value,pending.value] : turns.value)
+watch([() => props.visible, session, preview, browsing, following, loading, historyOpen, wizard, locating], () => {
+  if (!props.visible || locating.value || browsing.value || !following.value || loading.value || historyOpen.value || wizard.value) return
+  if (preview.value) {
+    if (!preview.value.earlier && preview.value.key !== session.value)
+      props.cache.unread.delete(props.cache.identity(project.value,preview.value.agent,preview.value.key))
+    return
+  }
+  props.cache.unread.delete(props.cache.identity(project.value,logAgent.value,session.value))
+}, {flush:'post'})
+
 const maximum = ref(480)
 const minimum = 260
 const preferred = ref(Number(localStorage.getItem('chert.assistantWidth')) || 360)
@@ -340,8 +357,9 @@ function returnToTask() {
 async function navigate(entry, offset) {
   if (!canNavigate.value) return
   historyOpen.value = false
-  if (entry?.key === draftKey()) {
-    returnToTask()
+  if (entry?.key === draftKey() && offset === undefined) {
+    if (!returnToTask()) return
+    if (entry.pageEnd && !locked.value) return history(entry.pageEnd)
     if (browsing.value) await change('latest')
     return
   }
@@ -353,8 +371,9 @@ async function navigate(entry, offset) {
   const destination = entry || {key:crypto.randomUUID(),unsent:true,agent:agent.value}
   opening.value = true
   try {
+    const end = offset ?? entry?.pageEnd
     const data = destination.unsent ? {turns:[],before:0} :
-      await request('history',{agent:destination.agent,session:destination.key,before:offset})
+      await request('history',{agent:destination.agent,session:destination.key,before:end || undefined})
     if (root !== project.value) return
     if (!destination.unsent && data.session !== destination.key) throw Error('未找到该会话。')
     if (preview.value?.key !== destination.key) {
@@ -370,16 +389,95 @@ async function navigate(entry, offset) {
       const saved = drafts.get(destination.key)
       drafts.delete(destination.key)
       restoreDraft(saved)
-      preview.value = { ...destination, customTitle:saved?.customTitle, retry:saved?.retry,
+      preview.value = { ...destination, pageEnd:undefined, customTitle:saved?.customTitle, retry:saved?.retry,
         title:saved?.customTitle || destination.title || '新对话' }
     }
-    preview.value = { ...preview.value, turns:data.turns, before:data.before, earlier:!!offset }
+    preview.value = { ...preview.value, turns:data.turns, before:data.before, earlier:!!end }
     preparationError.value = ''
     bottom(true)
   } catch (error) {
     if (preview.value) preparationError.value = errorText(error)
     else alert.value = errorText(error)
   } finally { opening.value = false }
+}
+
+function findInChat(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'f' ||
+      !canNavigate.value || !project.value || wizard.value || editingTitle.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!historyOpen.value) currentOnly.value = !!(preview.value ? !preview.value.unsent : session.value)
+  historyOpen.value = true
+  nextTick(() => panel.value?.querySelector('#agent-history input')?.select())
+}
+
+const clearMatch = () => CSS.highlights?.delete('chert-chat-match')
+watch([session,preview,browsing,before,historyOpen,() => props.visible],clearMatch)
+
+async function locate(hit) {
+  if (locating.value) return
+  locating.value = true
+  try { await revealHit(hit) }
+  finally { locating.value = false }
+}
+
+async function revealHit(hit) {
+  const root = project.value
+  await navigate(hit)
+  const active = () => root === project.value && (preview.value?.key || session.value) === hit.key &&
+    (preview.value?.agent || logAgent.value) === hit.agent
+  if (!active()) return
+  if (!(preview.value?.turns || turns.value).some(turn => turn.key === hit.turn)) {
+    if (preview.value || locked.value) await navigate(hit,hit.position)
+    else await history(hit.position)
+  }
+  await nextTick()
+  if (!feed.value || !active()) return
+  cancelAnimationFrame(scrollFrame)
+  scrollFrame = 0
+  const article = Array.from(feed.value.querySelectorAll('article[data-turn]')).find(row => row.dataset.turn === hit.turn)
+  if (!article) return
+  const selector = hit.role === '回复' ? '.timeline' : hit.role === '追加' ? '.instruction' : '.prompt-row .question'
+  const parts = article.querySelectorAll(selector)
+  const ranges = []
+  const term = hit.match.toLowerCase()
+  for (const part of parts) {
+    const nodes = document.createTreeWalker(part,NodeFilter.SHOW_TEXT)
+    for (let node = nodes.nextNode(); node && ranges.length < 100; node = nodes.nextNode()) {
+      const text = node.data.toLowerCase()
+      for (let offset = text.indexOf(term); offset >= 0 && ranges.length < 100; offset = text.indexOf(term,offset+term.length)) {
+        if (offset+term.length > node.length) break
+        const range = new Range()
+        range.setStart(node,offset)
+        range.setEnd(node,offset+term.length)
+        ranges.push(range)
+      }
+    }
+  }
+  const first = ranges[0]
+  if (first && CSS.highlights) CSS.highlights.set('chert-chat-match', new Highlight(...ranges))
+  const target = first?.startContainer.parentElement || parts[0] || article
+  target.scrollIntoView({block:'center',inline:'nearest'})
+  if (first) feed.value.scrollTop += first.getBoundingClientRect().top - feed.value.getBoundingClientRect().top - feed.value.clientHeight / 2
+  trackScroll()
+}
+
+async function fork(turn, index) {
+  if (disabled.value || preview.value || !canNavigate.value) return
+  const root = project.value
+  const owner = logAgent.value
+  const key = session.value
+  let branch
+  loading.value = true
+  try {
+    await disconnect()
+    if (project.value !== root || key !== session.value) return
+    const position = before.value + turns.value.slice(0,index + 1).filter(item => !item.unsaved).length
+    branch = await request('forkSession',{agent:owner, session:key, before:position, turn:turn.key})
+  } catch (error) {
+    if (project.value === root) alert.value = errorText(error)
+  } finally { loading.value = false }
+  if (branch && project.value === root && key === session.value) await change('session',{...branch,agent:owner})
 }
 
 async function visit(target) {
@@ -391,8 +489,10 @@ async function visit(target) {
     await change('project',target.root)
     if (project.value !== target.root) return
   }
-  if (target.requestId === lastRequestId || target.key === session.value) {
-    returnToTask()
+  if ((target.requestId && target.requestId === lastRequestId) ||
+      (target.key === session.value && target.agent === logAgent.value)) {
+    if (!returnToTask()) return
+    if (browsing.value) await change('latest')
     bottom(true)
   } else if (target.key) await navigate(target)
 }
@@ -441,7 +541,7 @@ async function change(type, value) {
     retry.value = null
     restoreDraft()
     const destination = project.value
-    if (!fresh.value) await history(undefined,false,saved?.agent)
+    if (!fresh.value) await history(entry?.pageEnd,false,saved?.agent)
     else {
       const settings = await request('preferences')
       if (project.value !== destination) return
@@ -522,12 +622,18 @@ function submit(content, attachments, immediate = false) {
   if (queue.value.length >= 12) { alert.value = '最多排队 12 条消息。'; return }
   if (switching.value && !busy.value) {
     editingExcerpt.value = false
-    handoff.value = turns.value.slice(-4).map(turn => [
-      '我 · ' + turn.input.slice(0,480),
+    const clip = (text,limit) => text.length > limit ? text.slice(0,limit/2) + ' … ' + text.slice(-limit/2) : text
+    handoff.value = turns.value.filter(turn => !turn.unsaved).slice(-4).map(turn => [
+      '我 · ' + clip(turn.input,480),
       ...(turn.steers || []).map(text => '追加 · ' + text.slice(0,120)),
-      names[turn.agent || logAgent.value] + ' · ' + turn.text.slice(0,900),
+      names[turn.agent || logAgent.value] + ' · ' + clip(turn.text,900),
     ].join('\n')).join('\n\n').slice(-6000)
     decision.value = { type:'handoff', item }
+    nextTick(() => {
+      const excerpt = panel.value?.querySelector('.excerpt-body')
+      if (excerpt) excerpt.scrollTop = excerpt.scrollHeight
+      if (following.value) bottom()
+    })
     return
   }
   deliver(item)
@@ -703,9 +809,10 @@ async function run(action, item, refresh = false) {
   } catch (error) {
     if (root !== project.value) return
     connected.value = ''
-    if (pending.value?.text || pending.value?.steps?.length || pending.value?.changes?.length)
-      turns.value = [...turns.value.slice(-49), { ...pending.value, stopped: true, key: turns.value.at(-1)?.key || '' }]
-    else if (item && !stopping.value) recover(item)
+    if (pending.value?.text || pending.value?.steps?.length || pending.value?.changes?.length) {
+      if (turns.value.length >= 50 && !turns.value[0].unsaved) before.value++
+      turns.value = [...turns.value.slice(-49), { ...pending.value, stopped:true, unsaved:true, key:previousTurn.value?.key || '' }]
+    } else if (item && !stopping.value) recover(item)
     paused.value = !!queue.value.length
     outcome = stopping.value ? '已停止' : '任务失败'
     alert.value = stopping.value ? '已停止' : errorText(error)
@@ -895,6 +1002,7 @@ watch(() => props.visible, visible => {
 }, { flush:'post' })
 onMounted(() => { if (props.visible) starting = show() })
 onBeforeUnmount(() => {
+  clearMatch()
   suspend()
   dispose?.()
 })
@@ -903,7 +1011,7 @@ onBeforeUnmount(() => {
 <template>
   <PaneDivider v-show="visible" class="agent-divider" controls="assistant-panel" label="调整助手宽度" reverse
     :minimum="minimum" :maximum="maximum" :value="width" @resize="resize" @reset="resize(360)" />
-  <aside :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" :data-steering="steering" aria-label="助手面板" :style="{ width: width + 'px' }">
+  <aside @keydown="findInChat" :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" :data-steering="steering" aria-label="助手面板" :style="{ width: width + 'px' }">
     <div class="heading">
       <AgentIcon :size="17" />
       <form v-if="editingTitle" class="title-editor" @submit.prevent="saveTitle"
@@ -920,7 +1028,7 @@ onBeforeUnmount(() => {
           :disabled="disabled || !!preview" @click="editTitle"><strong>{{ preview?.title || displayTitle }}</strong><Pencil/></button>
         <button v-if="!wizard" :disabled="disabled || !!preview" title="助手设置" aria-label="助手设置" @click="setup"><Settings2/></button>
         <button v-if="!wizard" ref="historyButton" title="历史会话" aria-label="历史会话" :disabled="!canNavigate || !project"
-          aria-controls="agent-history" :aria-expanded="historyOpen" @click="historyOpen=!historyOpen"><History /></button>
+          aria-controls="agent-history" :aria-expanded="historyOpen" @click="currentOnly=false; historyOpen=!historyOpen"><History /></button>
         <button v-if="!wizard" title="新建对话" aria-label="新建对话" :disabled="!canNavigate || !project"
           @click="navigate()"><Plus /></button>
         <button aria-label="关闭助手" :disabled="!canNavigate" :title="taskState ? '收起助手，任务保留' : '关闭助手'" @click="hide"><X /></button>
@@ -928,27 +1036,28 @@ onBeforeUnmount(() => {
     </div>
     <AssistantSetup v-if="wizard" :agent="agent" :configured="configured" @finish="finishSetup" @cancel="wizard=false"/>
     <template v-else>
-    <AssistantHistory v-if="historyOpen && canNavigate" :read-only="locked || !!preview" :key="project" :agent="logAgent" :session="preview?.key || session" :drafts="listDrafts()" :request="request"
+    <AssistantHistory v-if="historyOpen && canNavigate" :read-only="locked || !!preview" :key="project" :agent="preview?.agent || logAgent" :session="preview ? (preview.unsent ? '' : preview.key) : session"
+      :unread="unread" :task="{state:taskState,agent:logAgent,key:session}" :current-only="currentOnly" :drafts="listDrafts()" :request="request"
       @renamed="sessionTitle=$event"
-      @choose="navigate($event)" @close="historyOpen=false; historyButton?.focus()"
+      @choose="$event.turn ? locate($event) : navigate($event)" @close="historyOpen=false; historyButton?.focus()"
       @deleted="deleted" />
     <div v-if="preview" class="task-return">
       <button title="返回原会话" aria-label="返回原会话" :disabled="!canNavigate" @click="returnToTask">
         <ArrowLeft/><b>{{ taskState || previousState || '返回' }}</b><span>{{ displayTitle }}</span>
       </button>
-      <button v-if="!taskState" :disabled="!canNavigate" @click="navigate(preview)">继续此对话<ChevronRight/></button>
+      <button v-if="!taskState && preview.key !== session" :disabled="!canNavigate" @click="navigate(preview)">继续此对话<ChevronRight/></button>
     </div>
+    <button v-if="preview ? preview.earlier : browsing" class="return-latest" :disabled="preview ? opening : disabled"
+      @click="preview ? navigate(preview,0) : change('latest')"><ArrowDown/>返回最近对话</button>
     <div v-if="visible" ref="feed" class="thread" role="log" aria-label="助手对话"
       @scroll="trackScroll">
       <template v-if="preview">
-        <button v-if="preview.earlier" class="earlier" :disabled="opening" @click="navigate(preview,0)">返回最近对话</button>
         <button v-if="preview.before" class="earlier" :disabled="opening" @click="navigate(preview,preview.before)">查看更早的消息</button>
         <div v-if="!preview.turns.length" class="empty"><AgentIcon :size="26"/></div>
         <AssistantReply v-for="turn in preview.turns" :key="turn.key" :turn="turn" :agent="turn.agent || preview.agent"
           :project="project" :editable="false" @open-file="reveal" @review="file => review(turn,file)" @error="preparationError=$event"/>
       </template>
       <template v-else>
-      <button v-if="browsing" class="earlier" :disabled="disabled" @click="change('latest')">返回最近对话</button>
       <button v-if="before" class="earlier" :disabled="disabled" @click="history(before)">查看更早的消息</button>
       <div v-if="!turns.length && !pending && !loading" class="empty">
         <AgentIcon :size="26" />
@@ -959,11 +1068,11 @@ onBeforeUnmount(() => {
         <button v-else @click="emit('open-project')">打开工程</button>
       </div>
       <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
-        :editable="!disabled" @retry="mode => editMessage(turn,mode)"
+        :editable="!disabled" @fork="fork(turn,index)" @retry="mode => editMessage(turn,mode)"
         :project="project" :live="turn === pending" @open-file="reveal" @review="file => review(turn, file)" @error="alert=$event"/>
       </template>
     </div>
-    <div v-if="!following" class="latest">
+    <div v-if="!following && !(preview ? preview.earlier : browsing)" class="latest">
       <button aria-label="跳到最新消息" title="跳到最新消息" @click="bottom(true)"><ArrowDown/></button>
     </div>
     <div v-if="stopping" class="status" role="status">正在停止…</div>
@@ -976,7 +1085,7 @@ onBeforeUnmount(() => {
       :blocked="!!decision || delivering || stopping || loading || !!input?.loading || !!approval"
       @hold="queueHeld=$event" @now="sendNow" @withdraw="withdraw" @inspect="input?.inspect($event)" @error="alert=$event" />
     </template>
-    <div v-if="!preview && !decision && !wizard && !busy && (retry || switching)" class="resend">
+    <div v-if="!preview && !decision && !wizard && !busy && (retry || (switching && previousAgent !== agent))" class="resend">
       <template v-if="retry">
         <Pencil/><span :title="retry.missing.join('、')">{{ retry.missing.length ? '需重新添加 · ' + retry.missing.join('、') : retry.mode === 'edit' ? '编辑并重发 · 保留原消息' : '重新生成 · 可切换模型' }}</span>
         <button v-if="retry.missing.length" @click="retry={...retry,missing:[]}">仅用文字</button>
@@ -1001,7 +1110,7 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="decision.type === 'handoff'" class="excerpt">
             <div class="excerpt-heading">
-              <History/>最近对话摘录
+              <History/>{{ previousTurn?.branch ? '分支摘录' : '最近对话摘录' }}
               <button :aria-pressed="editingExcerpt" @click="toggleExcerpt">
                 <Check v-if="editingExcerpt"/><Pencil v-else/>{{ editingExcerpt ? '完成' : '编辑' }}
               </button>
@@ -1043,22 +1152,31 @@ onBeforeUnmount(() => {
   </aside>
 </template>
 
+<style>
+::highlight(chert-chat-match) { background-color:light-dark(#ffe5a2,#765622); color:var(--title); }
+</style>
+
 <style scoped>
+:root:not([data-theme="dark"]) #assistant-panel {
+  --canvas: #fff;
+  --surface: #fcfcfc;
+  --panel: #f5f5f5;
+  --bar: #fafafa;
+  --title: #1a1a1a;
+  --text: #343434;
+  --muted: #686868;
+  --line: #dcdcdc;
+  --fine: #00000017;
+  --input: #00000020;
+  --hover: #0000000a;
+  --selected: #00000012;
+  --agent-bubble: #eee;
+  --agent-chip: #f3f3f3;
+  --agent-background: var(--surface);
+}
 #assistant-panel {
-  --canvas: light-dark(#fff, #191919);
-  --surface: light-dark(#fcfcfc, #212121);
-  --panel: light-dark(#f5f5f5, #1b1b1b);
-  --bar: light-dark(#fafafa, #202020);
-  --title: light-dark(#1a1a1a, #f2f2f2);
-  --text: light-dark(#343434, #dedede);
-  --muted: light-dark(#686868, #aaa);
-  --line: light-dark(#dcdcdc, #424242);
-  --fine: light-dark(#00000017, #ffffff1c);
-  --input: light-dark(#00000020, #ffffff26);
-  --hover: light-dark(#0000000a, #ffffff0d);
-  --selected: light-dark(#00000012, #ffffff18);
-  --agent-bubble: light-dark(#eee, #343434);
-  --agent-chip: light-dark(#f3f3f3, #2b2b2b);
+  --agent-bubble: color-mix(in srgb, var(--panel), var(--text) 10%);
+  --agent-chip: color-mix(in srgb, var(--panel), var(--text) 6%);
   position: relative;
   container-type: size;
   display: flex;
@@ -1066,7 +1184,7 @@ onBeforeUnmount(() => {
   flex: none;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface);
+  background: var(--agent-background, var(--panel));
   border-left: 1px solid var(--line);
   color: var(--text);
   font-size: 13px;
@@ -1164,6 +1282,7 @@ button :deep(svg) { width: 15px; height: 15px; }
   scrollbar-gutter: stable;
 }
 .thread > * { flex: none; }
+.return-latest { align-self:center; margin:6px 0 0; padding:5px 11px; font-size:12px; background:var(--agent-chip); border-radius:14px; }
 .earlier { align-self: center; margin-bottom: 14px; color: var(--muted); font-size: 12px; }
 .empty { margin: auto 0; padding-bottom: 20px; display: grid; justify-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .empty button { border: 1px solid var(--fine); background: var(--panel); color: var(--text); padding: 7px 12px; }

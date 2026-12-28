@@ -1,12 +1,12 @@
 <script setup>
 import { logos, names } from './assistantAgents.js'
 import { computed, h, ref, watch } from 'vue'
-import { Check, ChevronRight, Copy, FileCode, LoaderCircle, CircleAlert, FileText, SquareTerminal, ListChecks, Wrench, RotateCw, Pencil, Search, BookOpen } from '@lucide/vue'
+import { Check, ChevronRight, Copy, FileCode, LoaderCircle, CircleAlert, FileText, SquareTerminal, ListChecks, Wrench, RotateCw, Pencil, Search, BookOpen, GitBranch } from '@lucide/vue'
 import { renderMessage } from './assistantMarkdown.js'
 import { messageParts } from './assistantAttachments.js'
 
 const props = defineProps({ turn: Object, live: Boolean, editable: Boolean, agent: String, project: String })
-const emit = defineEmits(['open-file','error','review','retry'])
+const emit = defineEmits(['open-file','error','review','retry','fork'])
 const copied = ref(false)
 const expanded = ref(new Set())
 function toggle(key, event) {
@@ -102,8 +102,9 @@ const timeline = computed(() => {
 </script>
 
 <template>
-  <article>
-    <div v-if="turn.first && !live" class="separator">新对话</div>
+  <article :data-turn="turn.key">
+    <div v-if="turn.first && turn.branch" class="origin"><GitBranch/>源自 {{ turn.branch.title }} · 第 {{ turn.branch.position }} 轮</div>
+    <div v-else-if="turn.first && !live" class="separator">新对话</div>
     <div class="prompt-row">
       <button v-if="editable" title="编辑并重发" aria-label="编辑并重发" @click="$emit('retry','edit')"><Pencil/></button>
       <div class="question">
@@ -119,6 +120,7 @@ const timeline = computed(() => {
       <small v-if="turn.model">{{ turn.model }}</small>
       <span v-if="live" class="typing" role="status" aria-label="正在回复"><i/><i/><i/></span>
       <small v-if="turn.stopped">已停止</small>
+      <button v-if="editable && !live && turn.key && turn.text && !turn.stopped" title="从此处创建分支" aria-label="从此处创建分支" @click="$emit('fork')"><GitBranch/></button>
       <button v-if="editable" title="重新生成" aria-label="重新生成" @click="$emit('retry','retry')"><RotateCw/></button>
       <button v-if="!live && turn.text" title="复制回复" aria-label="复制回复" @click="copy"><Check v-if="copied"/><Copy v-else /></button>
     </div>
@@ -195,6 +197,8 @@ const timeline = computed(() => {
 
 <style scoped>
 article { flex:none; min-width:0; overflow-wrap:anywhere; margin-bottom:16px; line-height:1.62; color:var(--text); }
+.origin { font-size:11px; text-align:center; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin:4px 0 14px; }
+.origin svg { width:13px; height:13px; vertical-align:-2px; margin-right:5px; }
 article:first-of-type .separator { display:none; }
 .separator { font-size:11px; text-align:center; color:var(--muted); margin:0 0 14px; }
 .question { margin:0 0 10px auto; padding:9px 12px; background:var(--agent-bubble); border-radius:12px 12px 4px 12px; width:fit-content; max-width:94%; white-space:pre-wrap; max-height:205px; overflow:auto; }

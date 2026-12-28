@@ -105,9 +105,9 @@ async function standalone(agent) {
 }
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-async function launch(suffix, extra = {}) {
+async function launch(suffix, extra = {}, documentPath = file) {
   const app = await electron.launch({ executablePath, env: { ...env, ...extra }, args: [
-    resolve('.'), '--user-data-dir=' + join(temp, 'profile-' + suffix), root, file,
+    resolve('.'), '--user-data-dir=' + join(temp, 'profile-' + suffix), root, documentPath,
   ] })
   const page = await app.firstWindow()
   await app.evaluate(({BrowserWindow}) => {
@@ -159,17 +159,29 @@ async function captureComposer(page, name) {
   }})
 }
 
-async function checkNeutralSurface(locator) {
-  const colors = await locator.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundColor))
+async function checkChatSurface(locator) {
+  const colors = await locator.evaluateAll(nodes => {
+    const root = document.documentElement
+    const dark = root.dataset.theme === 'dark'
+    const context = new OffscreenCanvas(1,1).getContext('2d')
+    const theme = getComputedStyle(root)
+    const expected = (name) => theme.getPropertyValue(name).trim()
+    return nodes.map(node => {
+      const color = getComputedStyle(node).backgroundColor
+      context.fillStyle = color
+      context.fillRect(0,0,1,1)
+      const [red, green, blue] = context.getImageData(0,0,1,1).data
+      const exact = node.id === 'assistant-panel' || node.matches('.excerpt') ? '--panel' : node.matches('.composer') ? '--canvas' : ''
+      return {color, ok: dark ? (exact ? context.fillStyle === expected(exact) :
+        red < green && green < blue && blue - red <= 26 && blue < 74) : red === green && green === blue}
+    })
+  })
   assert.ok(colors.length, String(locator))
-  for (const color of colors) {
-    const channels = color.match(/^rgb\((\d+), (\d+), (\d+)\)$/)
-    assert.ok(channels && channels[1] === channels[2] && channels[2] === channels[3], String(locator)+' '+color)
-  }
+  for (const {color,ok} of colors) assert.ok(ok, String(locator)+' '+color)
 }
 
 async function checkReferenceAlignment(container) {
-  await checkNeutralSurface(container.locator('.agent-reference'))
+  await checkChatSurface(container.locator('.agent-reference'))
   // A Range measures the font box, so it can miss a visibly lower Latin filename beside CJK text.
   const screenshot = await container.screenshot({ caret:'hide' })
   const metrics = await container.evaluate(async (node,bytes) => {
@@ -1965,6 +1977,13 @@ async function exerciseBackground() {
     await button(panel,'继续此对话').click()
     await page.waitForFunction(()=>document.querySelector('.agent-input')?.innerText.includes('跨会话保留'))
     assert.equal(await panel.locator('article').count(),0)
+    await trigger.locator('.agent-count').waitFor()
+    await button(panel,'历史会话').click()
+    const unread = panel.locator('.entry').filter({hasText:'诊断报文格式'})
+    await unread.getByText('未读',{exact:true}).waitFor()
+    await shot('unread')
+    await unread.locator('.open').click()
+    await trigger.locator('.agent-count').waitFor({state:'detached'})
     assert.equal((await sample(app.process().pid)).cli,0)
     assert.deepEqual(errors,[])
     console.log('后台运行、审批与完成通知、历史浏览、隔离草稿、编辑与排序、立即追加和中断确认通过。')
@@ -2066,7 +2085,7 @@ async function exerciseContinuity() {
     await confirmation.waitFor()
     assert.equal(await excerpt.count(),0)
     await shot('handoff')
-    await checkNeutralSurface(panel.locator('.excerpt'))
+    await checkChatSurface(panel.locator('.excerpt'))
     await confirmation.screenshot({path:join(output,'continuity-card.png')})
     await button(confirmation,'编辑').click()
     assert.match(await excerpt.inputValue(),/10 ms/)
@@ -2096,8 +2115,8 @@ async function exerciseContinuity() {
         await page.locator('.theme-menu').getByText('深色',{exact:true}).click()
       }
       await shot(theme === '浅色' ? 'mixed' : 'mixed-dark')
-      await checkNeutralSurface(panel)
-      for (const selector of ['.composer','.question','.attachment']) await checkNeutralSurface(panel.locator(selector))
+      await checkChatSurface(panel)
+      for (const selector of ['.composer','.question','.attachment']) await checkChatSurface(panel.locator(selector))
     }
     await button(panel,'移除 signal.txt').click()
     await chat.fill('检查边界条件')
@@ -2137,6 +2156,160 @@ async function exerciseContinuity() {
     await shot('error')
     throw error
   } finally { await app.close() }
+}
+
+async function exerciseDiscovery() {
+  const directory = join(temp,'profile-discovery','assistant-v1')
+  await mkdir(directory,{recursive:true})
+  const digest = createHash('sha256').update(process.platform === 'win32' ? root.toLowerCase() : root).digest('hex')
+  const now = Date.now()
+  const turns = Array.from({length:65},(_,index) => ({
+    key:'sensor-'+index,id:'sensor-private',session:'sensor',agent:'codex',model:'GPT-5.5',
+    first:index === 0,title:index === 0 ? '采样周期与边界检查' : undefined,
+    input:'核对通道 '+index+' 的配置',text:'通道 '+index+' 的采样周期是 10 ms。',updated:now-(70-index)*60000,
+  }))
+  Object.assign(turns[5],{input:'信号采样周期是多少？',text:'默认每 **10 ms** 采样一次。'})
+  Object.assign(turns[6],{input:'帮我检查一下延迟。',text:'连续两次采样都有效时，最迟 **20 ms** 更新。'})
+  Object.assign(turns[7],{input:'如果接收中断了呢？',steers:['也看下超时边界。'],text:'建议单独记录最后一帧的接收时间。'})
+  Object.assign(turns[8],{input:'哪些情况需要测试？',text:'重点测 **计数器回绕** 和超时边界。先用 15、0、1 验证连续接收。'})
+  Object.assign(turns[9],{input:'接着检查校验位。'})
+  turns.push({key:'frame',id:'frame-private',first:true,title:'接收报文解析',input:'信号里哪些位需要保留？',
+    text:'低 **4 位** 是滚动计数器，取值区间为 0 到 15。\n\n在 `Frame.c:15` 中，掩码 `0x0F` 只保留最低四位。\n\n```c\nuint8_t count = byte & 0x0Fu;\n```',updated:now-3000})
+  turns.push({key:'frame2',id:'frame-private',session:'frame',first:false,input:'还有哪些边界需要注意？',
+    text:'除了超时，还需要覆盖 **计数器回绕**。\n\n- 15 → 0 是正常跳转。\n- 15 → 1 表示可能漏了一帧。\n- 0 → 0 可能是重复帧。',updated:now})
+  await writeFile(join(directory,digest+'-codex.jsonl'),turns.map(turn=>JSON.stringify(turn)+'\n').join(''))
+  await writeFile(join(directory,digest+'-antigravity.jsonl'),JSON.stringify({
+    key:'period',id:'another-private',first:true,title:'通信测试用例',input:'补一个计数器回绕用例',text:'用例已补齐。',updated:now-420000,
+  })+'\n')
+  const sampleFile = join(root,'Frame.c')
+  await writeFile(sampleFile,`#include <stdint.h>
+#include <stdbool.h>
+
+#define COUNTER_MASK   0x0Fu
+#define TIMEOUT_MS     20u
+
+typedef struct {
+    uint32_t last_rx_ms;
+    uint8_t counter;
+    bool ready;
+} FrameState;
+
+static uint8_t read_counter(uint8_t byte)
+{
+    return byte & COUNTER_MASK;
+}
+
+bool accept_frame(FrameState *state,
+                  uint8_t byte, uint32_t now)
+{
+    const uint8_t count = read_counter(byte);
+
+    if (state->ready) {
+        // The counter wraps from 15 to 0.
+        uint8_t next = read_counter(state->counter + 1u);
+        if (count != next) {
+            return false;
+        }
+    }
+
+    state->counter = count;
+    state->last_rx_ms = now;
+    state->ready = true;
+    return true;
+}
+
+bool expired(const FrameState *state, uint32_t now)
+{
+    return state->ready &&
+           now - state->last_rx_ms >= TIMEOUT_MS;
+}
+`)
+  const {app,page} = await launch('discovery',{},sampleFile)
+  const panel = page.locator('#assistant-panel')
+  const card = panel.locator('#agent-history')
+  const chat = page.getByLabel('给助手发送消息',{exact:true})
+  const errors = []
+  page.on('pageerror',error=>errors.push(error.message))
+  const shot = async (name, target=panel) => {
+    await page.mouse.move(20,150)
+    await target.screenshot({path:join(output,'p1-'+name+'.png'),animations:'disabled',caret:'hide'})
+  }
+  try {
+    await page.evaluate(()=>{
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+      localStorage.setItem('chert.assistantWidth','418')
+    })
+    await open(page,'codex')
+    await button(page,'切换主题').click()
+    await page.getByRole('menuitemradio',{name:'深色',exact:true}).click()
+    await panel.locator('article[data-turn="frame2"]').waitFor()
+    await checkChatSurface(panel)
+    await checkChatSurface(panel.locator('.question'))
+    await checkChatSurface(panel.locator('.composer'))
+    await shot('dark',page)
+    await chat.fill('这一条先保留')
+    await chat.press('Control+f')
+    const search = card.getByLabel('搜索历史会话')
+    await search.fill('计数器回绕')
+    await card.locator('.hit').first().waitFor()
+    assert.equal(await card.locator('.hit').count(),1)
+    await button(card,'仅搜索当前会话').click()
+    await card.locator('.hit').nth(2).waitFor()
+    assert.doesNotMatch(await card.innerText(),/\*\*/)
+    await shot('search')
+    await search.fill('超时边界')
+    await card.locator('.hit').filter({hasText:'追加'}).waitFor()
+    await search.fill('通道')
+    await button(card,'显示更多消息').click()
+    await card.locator('.hit').nth(47).waitFor()
+    await search.fill('计数器回绕')
+    await card.locator('.hit').filter({hasText:'第 9 轮'}).click()
+    const target = panel.locator('article[data-turn="sensor-8"]')
+    await target.waitFor()
+    await page.waitForFunction(()=>CSS.highlights.has('chert-chat-match'))
+    assert.equal(await page.evaluate(()=>[...CSS.highlights.get('chert-chat-match')][0].toString()),'计数器回绕')
+    const recent = button(panel,'返回最近对话')
+    await recent.waitFor()
+    const panelBox = await panel.boundingBox()
+    const backBox = await recent.boundingBox()
+    assert.ok(backBox.x > panelBox.x && backBox.x + backBox.width < panelBox.x + panelBox.width)
+    await shot('match')
+    await recent.click()
+    await panel.locator('article[data-turn="sensor-64"]').waitFor()
+    await chat.press('Control+f')
+    await search.fill('计数器回绕')
+    await search.press('Enter')
+    await target.waitFor()
+    await button(target,'从此处创建分支').click()
+    await panel.locator('.origin').waitFor()
+    await panel.locator('.origin').scrollIntoViewIfNeeded()
+    await shot('source')
+    assert.equal(await panel.locator('article').count(),4)
+    assert.doesNotMatch(await panel.locator('.thread').textContent(),/校验位|通道 64/)
+    await chat.fill('在这里单独补齐回绕测试。')
+    await chat.press('Enter')
+    await panel.locator('.excerpt').waitFor()
+    await shot('branch')
+    await button(panel,'编辑').click()
+    const excerpt = panel.getByLabel('交接内容')
+    assert.match(await excerpt.inputValue(),/计数器回绕/)
+    assert.doesNotMatch(await excerpt.inputValue(),/校验位|通道 64/)
+    await button(panel,'取消发送').click()
+    await button(panel,'历史会话').click()
+    await card.getByText('接收报文解析',{exact:true}).click()
+    await page.waitForFunction(()=>document.querySelector('.agent-input')?.innerText.includes('这一条先保留'))
+    await button(panel,'历史会话').click()
+    await card.getByText('采样周期与边界检查 · 分支',{exact:true}).click()
+    await panel.locator('.origin').waitFor()
+    assert.equal(await chat.innerText(),'在这里单独补齐回绕测试。')
+    assert.equal((await sample(app.process().pid)).cli,0)
+    assert.deepEqual(errors,[])
+    console.log('正文跨助手和会话内搜索、追加命中、翻页定位、分支与草稿隔离、深色主题通过。')
+  } catch(error) {
+    await page.screenshot({path:join(output,'p1-error.png')})
+    throw error
+  } finally {await app.close()}
 }
 
 async function exerciseHistory() {
@@ -2292,14 +2465,16 @@ try {
   else if (process.argv.includes('--live-continuity')) await liveContinuity()
   else if (process.argv.includes('--background')) await exerciseBackground()
   else if (process.argv.includes('--continuity')) await exerciseContinuity()
+  else if (process.argv.includes('--discovery')) await exerciseDiscovery()
   else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!['--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+  if (!['--discovery','--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
     if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) {
       await exerciseCursorUsage()
       await exerciseContinuity()
       await exerciseBackground()
+      await exerciseDiscovery()
       await exerciseReview()
     }
     if (!process.argv.includes('--stream')) await exerciseHistory()

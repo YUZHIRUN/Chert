@@ -88,15 +88,18 @@ const assistantOpen = ref(false)
 const assistantPanel = ref(null)
 const assistantReference = shallowRef(null)
 const keepAssistant = ref(false)
-const assistantCache = { drafts:shallowReactive(new Map()), resume:null }
+const assistantCache = {
+  drafts:shallowReactive(new Map()), resume:null,
+  unread:shallowReactive(new Map()),
+  identity:(root, agent, key) => JSON.stringify([root,agent,key]),
+}
 const assistantStatus = ref('')
-const assistantUnread = shallowRef(null)
+const assistantUnread = computed(() => [...assistantCache.unread.values()].at(-1))
 let releasePanel
 watch([assistantOpen, assistantStatus], ([visible, status]) => {
   clearTimeout(releasePanel)
   if (visible) {
     keepAssistant.value = true
-    assistantUnread.value = null
   } else if (!status && assistantEnabled.value && keepAssistant.value) {
     releasePanel = setTimeout(() => {
       if (assistantPanel.value?.prepareRelease()) keepAssistant.value = false
@@ -106,7 +109,13 @@ watch([assistantOpen, assistantStatus], ([visible, status]) => {
 
 function assistantNotice({ root, key, agent, title, state, requestId }) {
   if (!assistantEnabled.value || !roots.value.includes(root)) return
-  if (!assistantOpen.value) assistantUnread.value = {root, state}
+  if (key && state !== '待审批' && state !== '队列已暂停') {
+    const unread = assistantCache.unread
+    const identity = assistantCache.identity(root,agent,key)
+    unread.delete(identity)
+    unread.set(identity, {root,agent,key,state})
+    if (unread.size > 64) unread.delete(unread.keys().next().value)
+  }
   const id = notify({
     tone: state === '任务失败' ? 'warning' : 'info',
     title:'Chert Agent · ' + state, description:title,
@@ -390,7 +399,7 @@ watch(roots, (projects, previous = []) => {
     if (projects.includes(project)) continue
     for (const [key, entry] of assistantCache.drafts) if (entry.root === project) assistantCache.drafts.delete(key)
     if (assistantCache.resume?.root === project) assistantCache.resume = null
-    if (assistantUnread.value?.root === project) assistantUnread.value = null
+    for (const [id, entry] of assistantCache.unread) if (entry.root === project) assistantCache.unread.delete(id)
     iarRequests.delete(project)
     clearTimeout(iarRefreshTimers.get(project))
     iarRefreshTimers.delete(project)
@@ -2849,7 +2858,7 @@ onMounted(async () => {
       assistantCache.drafts.clear()
       assistantCache.resume = null
       assistantStatus.value = ''
-      assistantUnread.value = null
+      assistantCache.unread.clear()
       clearTimeout(releasePanel)
     }
   })
@@ -2963,9 +2972,10 @@ onBeforeUnmount(() => {
       >
       <button v-if="assistantEnabled" class="theme-trigger assistant-toggle"
         :data-status="assistantStatus || assistantUnread?.state || undefined"
-        :title="['Chert Agent', assistantStatus || assistantUnread?.state].filter(Boolean).join(' · ')"
+        :title="['Chert Agent', assistantStatus || assistantUnread?.state, assistantCache.unread.size && assistantCache.unread.size + ' 个未读会话'].filter(Boolean).join(' · ')"
         aria-label="Chert Agent" :aria-pressed="assistantOpen" @click="toggleAssistant">
         <AgentIcon />
+        <span v-if="!assistantStatus && assistantCache.unread.size" class="agent-count">{{ assistantCache.unread.size > 9 ? '9+' : assistantCache.unread.size }}</span>
       </button>
       <div class="theme-control">
         <button
@@ -3610,7 +3620,9 @@ onBeforeUnmount(() => {
 
 <style>
 .theme-trigger.assistant-toggle { position:relative; color:var(--muted); border-radius:8px; }
-.assistant-toggle[data-status]::after {
+.agent-count { position:absolute; top:0; right:-1px; padding:0 3px; min-width:13px; line-height:13px;
+  font-weight:600; font-size:10px; border-radius:8px; color:var(--canvas); background:var(--text); box-shadow:0 0 0 1px var(--bar); }
+.assistant-toggle[data-status]:not(:has(.agent-count))::after {
   content:''; position:absolute; top:3px; right:3px; width:7px; height:7px; border-radius:50%;
   background:light-dark(#168055,#57cb99); box-shadow:0 0 0 1.5px var(--bar);
 }

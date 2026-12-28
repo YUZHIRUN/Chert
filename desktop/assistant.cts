@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { ConversationLog, conversationTitle, type Turn } from './assistantHistory.cjs'
+import { ConversationLog, conversationTitle, type Turn, type SearchCursor } from './assistantHistory.cjs'
 import { ReviewBook, TurnReview, type ReviewClient } from './assistantReview.cjs'
 import { join, relative } from 'node:path'
 import { AgentLink, agents, executable, type Agent, type AgentEvent, type Access, type ImageInput } from './agentProtocol.cjs'
@@ -81,7 +81,7 @@ type Query = {
   requestId?: string
   access?: Access
   action: 'preferences' | 'setAccess' | 'history' | 'connect' | 'send' | 'stop' | 'decide' | 'disconnect' | 'catalog' | 'select' | 'selectMode' | 'usage' | 'resetCredit'
-    | 'steer' | 'sessions' | 'renameSession' | 'deleteSession'
+    | 'steer' | 'sessions' | 'renameSession' | 'deleteSession' | 'searchHistory' | 'forkSession'
     | 'reviewFile' | 'keepFile' | 'undoFile'
   turn?: string
   path?: string
@@ -97,6 +97,7 @@ type Query = {
   token?: string
   allow?: boolean
   before?: number
+  cursor?: SearchCursor
 }
 type Active = {
   logAgent: Agent
@@ -189,6 +190,7 @@ function prepareInput(query: Query) {
 // Read backwards by byte offset so a long conversation never enters the main process in full.
 export class Assistant {
   private readonly log = new ConversationLog()
+  private readonly searches = new Map<string, symbol>()
   readonly reviews = new ReviewBook()
   private active?: Active
   private configuring = false
@@ -234,6 +236,25 @@ export class Assistant {
     const path = recordPath(this.directory, root, agent)
     if (action === 'preferences') return { access: (await preferences(path)).access }
     if (action === 'sessions') return this.log.list(path)
+    if (action === 'searchHistory') {
+      const searchKey = client.id + ':' + agent
+      this.searches.delete(searchKey)
+      if (typeof query.input !== 'string' || query.input.length > 128) throw Error('搜索内容限 128 个字符。')
+      const term = query.input.trim()
+      if (!term) return {hits:[]}
+      const cursor = query.cursor
+      if (cursor && (typeof cursor.session !== 'string' || !Number.isSafeInteger(cursor.before) || cursor.before <= 0))
+        throw Error('搜索位置无效，请重新搜索。')
+      const token = Symbol()
+      this.searches.set(searchKey, token)
+      const current = () => this.searches.get(searchKey) === token && client.current()
+      try {
+        const result = await this.log.search(path, term, query.session, cursor, current)
+        return current() ? result : {hits:[]}
+      } finally {
+        if (this.searches.get(searchKey) === token) this.searches.delete(searchKey)
+      }
+    }
     if (action === 'history') {
       const page = await this.log.page(path, query.session, query.before)
       if (!query.before && query.revision && page.turns.at(-1)?.key === query.revision)
@@ -293,6 +314,14 @@ export class Assistant {
     }
     if (current?.task) throw Error('请先停止当前请求。')
     if (this.configuring) throw Error('正在保存更改。')
+    if (action === 'forkSession') {
+      if (!query.session || typeof query.session !== 'string' || !query.turn || !query.before || !client.current())
+        throw Error('请选择要创建分支的回复。')
+      if (current?.updating) throw Error('请等待助手设置完成。')
+      this.configuring = true
+      try { return await this.log.fork(path, query.session, query.before, query.turn, agent) }
+      finally { this.configuring = false }
+    }
     if (editingLog) {
       if (!query.session || typeof query.session !== 'string') throw Error('请选择会话。')
       if (current?.updating) throw Error('请等待助手设置完成。')
@@ -385,7 +414,7 @@ export class Assistant {
       const last = page?.turns.at(-1)
       if (page?.session) slot.session = page.session
       if (!query.fresh && (last?.key ?? '') !== query.revision) throw Error('对话已更新，请重新打开面板。')
-      slot.needsHandoff = !!last && (last.agent ?? slot.logAgent) !== agent
+      slot.needsHandoff = !!last && (!!last.branch || (last.agent ?? slot.logAgent) !== agent)
       if (last && !last.id && !slot.needsHandoff) throw Error('此会话无法继续，请新建对话。')
       const previous = slot.needsHandoff ? '' : last?.id ?? ''
       const file = await locate(agent, client.roots, this.packages)

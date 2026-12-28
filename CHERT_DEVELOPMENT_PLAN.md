@@ -1,6 +1,6 @@
 # Chert 产品需求与开发计划
 
-**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows x64 性能对照、语言包来源与许可复核、随版清单、故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。R13 分阶段接入用户选择的本机 Agent，R13.1 已在 Windows 验证 Antigravity 与 Codex 的接入、恢复和回收。R13.2 已用真实 Codex、Antigravity 和 Cursor 在 Windows 验证逐文件审阅与撤销保护。R13.3A 已验证 Cursor 独立安装、登录与 ACP 对话，以及五款 CLI 在 Windows x64 上的按需安装与版本核对。R13.3B 暂停。R13.3D 两轮会话 P0 已在 Windows 实现，真实 Codex 已验证接收摘录、回合内追加、后台运行及通知返回。macOS、Linux 实机验收归入 R14。**
+**R01–R09 已通过 Windows 桌面验收。R10 Git 进阶已完成 Windows 回归。R11 C/C++ 语言服务已完成 Windows 功能回归，R12.1 统一语言设置、可选语法包与服务回收已完成 Windows 功能回归，R12.2 通用 LSP 框架已完成 Windows 功能验证。R12.3 按需安装语言支持包已完成 Windows 功能验证。R12.4 JavaScript / TypeScript 与 Python 已通过 Windows 功能验证。R12.5A Rust 和 R12.5B 的 HTML、CSS、Vue 单文件组件和 Tailwind CSS 已通过 Windows 功能验证。R12.5C 的 XML / ARXML、JSON、TOML 和 YAML 已通过 Windows 功能验证。统一语言包与 R12.5D 的 10 组按需文件分析已在 Windows 验证。R12.6 已完成 Windows x64 性能对照、语言包来源与许可复核、随版清单、故障恢复、版本兼容性与 23 种语言的诊断分级回归，已验证双窗口设置同步与 Vue 服务复用。R13 分阶段接入用户选择的本机 Agent，R13.1 已在 Windows 验证 Antigravity 与 Codex 的接入、恢复和回收。R13.2 已用真实 Codex、Antigravity 和 Cursor 在 Windows 验证逐文件审阅与撤销保护。R13.3A 已验证 Cursor 独立安装、登录与 ACP 对话，以及五款 CLI 在 Windows x64 上的按需安装与版本核对。R13.3B 暂停。R13.3D 两轮 P0 与会话 P1 已在 Windows 完成本地回归，真实 Codex 已验证接收摘录、回合内追加、后台运行及通知返回。macOS、Linux 实机验收归入 R14。**
 
 **计划基线：2026-12-02，Dev 提交 `0235ca17cb`**
 
@@ -25,7 +25,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | 编辑 | 编辑与撤销重做、折行、折叠、括号匹配、缩进、自动保存、行列跳转、多光标、按行编辑、注释、片段、空白字符、列参考线、Vim、当前文件大纲、独立代码字体、小地图与 Markdown 实时预览 | R11–R12 接入更多语言服务 |
 | 搜索 | 文件名与工程正文搜索、路径筛选、列表与目录树、匹配选项、文件内替换、跨文件差异预览及选择性替换，支持单独编辑每处替换文本，正文搜索结果可在编辑区集中查看和修改片段 | 按后续轮次持续做真实工程回归。 |
 | 语言 | 已接入 C/C++、Rust、JavaScript、TypeScript、JSON、Markdown 的语法着色入口。C/C++ 已接入 clangd 导航、补全、行内提示、诊断、重命名及 clang-format 格式化。 | 已接入通用 LSP 客户端和按需安装，JS / TS、Python 与 Rust 已通过 Windows 功能验证。后续分批验证其余语言。 |
-| Git、终端、助手 | Windows 已验收集成终端、多会话和 Git。R13.1–R13.3A 已验证三款本机助手、工程引用和撤销保护。 | 暂停 R13.3B，先做 R13.3D 会话体验 P0。验收后恢复 DeepSeek Harness、Kimi Code 接入。 |
+| Git、终端、助手 | Windows 已验收集成终端、多会话和 Git。R13.1–R13.3A 已验证三款本机助手、工程引用和撤销保护。 | R13.3D 会话体验 P0、P1 已完成本地回归。R13.3B 暂停，验收后恢复 DeepSeek Harness、Kimi Code 接入。 |
 
 文件读写基线已验证 UTF-8 BOM、LF 与 CRLF 保留、外部修改冲突保护和同名新建保护。当前普通文本打开上限为 32 MiB。超过普通文本打开上限的工程搜索结果可查看只读定位片段。
 
@@ -594,7 +594,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 | R13.1 两种协议与对话 | 首次配置助手与可选技能。在输入框切换助手、模型、强度与权限，引用选区、文件、图片和文档。查看上下文、额度、进度与变更摘要，支持追问、停止、历史与停用 | Antigravity 使用 `agy acp`，Codex 使用 `codex app-server --listen stdio://`。以真实 CLI 验证协议和回收，以受控样本补充异常路径。单窗口单工程绑定，默认全应用最多运行一个 Agent。测量接入前后成本。 |
 | R13.2 工程上下文与修改审阅 | 明确附加选区、文件、诊断、Git 差异、终端片段及能力允许的图片。查看工具执行与变更，处理未保存内容 | 复用编辑器版本检查与差异视图。仅对有明确归属且版本匹配的修改提供撤销。并发改动或外部直接写盘先审阅。回退对话不回退文件。 |
 | R13.3A Cursor 与 CLI 管理 | 五款 CLI 按需安装、独立更新。Cursor 复用会话、审阅、撤销，按模型提供 Fast 和推理档位 | 在没有 Cursor 和 Orca 的环境中完成安装、授权和对话。核对模型参数、工程信任、恢复、追问、取消和回收。 |
-| R13.3D 会话体验 P0（提前） | 会话与模型解耦、草稿保护、编辑重发与重新生成、追加指令、后台运行、运行中浏览会话、队列管理 | 验证跨助手交接、取消和失败、旧记录兼容、面板释放后恢复、审批归属、队列隔离及无多余常驻进程。 |
+| R13.3D 会话体验 P0 与 P1（提前） | 会话与模型解耦、草稿保护、编辑重发与重新生成、追加指令、后台运行、运行中浏览会话、队列管理、消息搜索定位、独立分支与未读提醒 | 验证跨助手交接、取消和失败、旧记录兼容、面板释放后恢复、审批归属、队列隔离及无多余常驻进程。 |
 | R13.3B–C 扩展适配（暂停） | 恢复后依次接入 DeepSeek Harness、Kimi Code | 分别验证登录、版本、工具、追问、恢复与取消。只有已验证的能力才显示入口。 |
 | R13.4 全量验收 | 核对五款 Agent 的能力与资源开销 | 多窗口、万条历史、长对话、故障恢复、账号切换、手动修改冲突和版本兼容性回归。进阶并行任务、主动预测与后台自动化另列 R15。 |
 
@@ -695,7 +695,22 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 - 真实助手补验须显式运行 `node checks/assistant-desktop.mjs --live-review <codex|antigravity|cursor>`，会消耗对应账号的用量。仅在独立临时 Git 工程 SignalLab 使用真实 CLI 的文件编辑工具。Codex 0.177.1、Antigravity 1.6.4 和 Cursor 2026.12.23-045d656 分别修改 `sensor.c` 和 `sensor.h`。撤销源文件后逐字节核对工作区偏移量 12、暂存版本 8 和头文件的修改。确认撤销头文件时模拟用户把宏从 4 改为 9，三者都保留 9 并切换到只读对照。该样例不覆盖任意命令写盘的归属。
 - 实测 Antigravity 在 Windows 上有时用原生盘符报告编辑开始，用带前导斜杠的盘符报告结束。活动列表与审阅使用同一条路径校验规则。跨工程、网络路径、Git 元数据和无法确认来源的文件仍不可自动撤销。
 
-#### R13.3D 会话体验 P0（提前，R13.3B 继续暂停）
+#### R13.3D 会话体验 P0 与 P1（提前，R13.3B 继续暂停）
+
+**P1 · 查找消息、创建分支与未读状态**
+
+1. 历史会话支持跨助手搜索当前工程内的提问、追加指令和回复。面板内按 `Ctrl+F` 限定到当前会话。结果显示会话名、回合、来源和摘要，每轮返回首个命中，点击按回合标识定位。旧页保留「返回最近对话」。
+2. 从已保存且正常完成的回复创建独立分支。只复制截至该回复的最近最多 4 轮可见文字，过长内容保留首尾。首次发送可编辑最多 6,000 字符的摘录，也可仅发送当前问题。原生会话、文件、附件、工具操作、审阅及撤销权限不继承。删除原对话后分支仍可使用。
+3. 运行与待审批状态优先显示在标题栏。后台完成的未读提示按工程、助手记录和会话区分，读到对应会话的最新内容才清除。仅在当前窗口保留最近 64 条，移除工程或关闭助手功能时清理。
+4. 深色面板采用项目栏底色，输入区、文字、边框继承工作台主题。气泡和引用按主题文字色轻微提亮，浅色模式保持原配色。
+
+交互参考 [Orca 消息查找](https://github.com/stablyai/orca/blob/main/src/shared/native-chat/find/native-chat-session-find.ts)、[从回复分支](https://github.com/stablyai/orca/blob/main/src/renderer/src/components/native-chat/messages/actions/use-native-chat-fork.ts)和[会话提醒](https://github.com/stablyai/orca/blob/main/src/shared/agent-session/view/agent-session-attention.ts)。Chert 复用本地日志和已有偏移索引，输入停顿 200 ms 后开始查询，换词或关闭时取消。每个日志每页最多 24 个命中，单次读取最多 50 轮、4 MiB。查找和分支不调用模型，无新增依赖、常驻进程或独立全文索引。
+
+**Windows 验证记录**
+
+- `node checks/assistant-protocol.mjs` 覆盖旧日志、分页、取消、过期定位、分支独立线程和删除原会话。5,000 轮合成记录已建立偏移索引后，查询单个正文命中，本机一次取样 14 ms，不含输入等待和界面绘制。
+- 与 `7ddc9a2879` 在相同环境中构建对照。按 `index.html` 引用的 JS 与 CSS 分别 gzip 后求和，入口从 282,333 增至 282,522 字节（+189），按需加载的 AssistantPanel 从 49,421 增至 52,193 字节（+2,772）。该指标只反映前端资源体积，不代表进程内存或启动耗时。
+- `node checks/assistant-desktop.mjs --discovery` 在隔离的 SignalLab 工程中使用样例日志，验证跨助手与会话内查找、追加指令、旧消息定位、返回最近对话、分支和草稿隔离。`--background --release` 用模拟任务检查未读状态、审批、队列与面板释放。深浅模式均做窗口回归。新建原生线程使用模拟协议验证，未请求线上模型。
 
 **第二轮 P0 · 工作不中断**
 
@@ -731,7 +746,7 @@ Chert 是面向日常代码工作的轻量桌面 IDE。最常用的一条路径�
 #### R13.3A Cursor
 
 - 优先使用用户选择由 Chert 管理的 Cursor CLI。没有托管安装时检测本机独立 CLI，Windows 还可复用 Orca 随附的同名运行包。仅在配置向导、复查或发起连接时检测。用 [Cursor 官方 CLI](https://cursor.com/cli) 发起浏览器登录，保留原授权页，在同一浏览器配置中打开最新邮件链接。Chert 最多等待 12 分钟，支持取消，不读取账号库。选择助手时使用 [Cursor 官方图标](https://cursor.com/brand)。
-- Windows x64 的「选择助手」支持分别安装、检查更新、修复和移除 Cursor、Antigravity、Codex、DeepSeek Harness、Kimi Code。前三款可直接聊天。后两款先提供终端启动命令，聊天适配仍归 R13.3B–D。向导离线加载 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/website/public/favicon.svg) 和 [Kimi](https://www.kimi.com/en/resources/kimi-brand) 官方 SVG，Kimi 使用深浅色产品标志。
+- Windows x64 的「选择助手」支持分别安装、检查更新、修复和移除 Cursor、Antigravity、Codex、DeepSeek Harness、Kimi Code。前三款可直接聊天。后两款先提供终端启动命令，聊天适配仍归 R13.3B–C。向导离线加载 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/website/public/favicon.svg) 和 [Kimi](https://www.kimi.com/en/resources/kimi-brand) 官方 SVG，Kimi 使用深浅色产品标志。
 - 用户操作时才查询厂商发布信息，不轮询、不随 IDE 分发 CLI、不改系统 PATH。Cursor 仅读取官方脚本中的版本号，不执行脚本。Antigravity 读取 Google 发布清单，Codex、DeepSeek 读取 npm 包元数据，Kimi 通过 npm 版本定位官方 GitHub 发布包。DeepSeek 单独下载 Node.js 和依赖，禁用 npm 安装脚本。无需维护 Chert 下载服务器或版本清单，厂商的发布格式变化时仍需维护对应解析逻辑。
 - 各助手使用独立目录。流式下载并校验发布摘要，解包后在隔离环境核对版本，再原子替换安装记录。更新失败或取消保留原版。移除只针对托管安装，不修改外部 CLI 和登录信息。
 - 第一次连接前确认工程和 CLI 路径。取消时保留草稿，不启动 CLI。信任仅在当前窗口的对应工程有效，关闭工程、切换信任对象或停用后失效。Agent、Plan、Ask 与权限策略分开。
