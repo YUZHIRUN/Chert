@@ -1483,6 +1483,12 @@ async function runGit(action, options = {}, inline = false, folder = gitDirector
 }
 
 const projectMenu = ref(null)
+const welcomeProjects = computed(() => recent.value.map(path => {
+  const name = fileName(path)
+  const prefix = path.slice(0, -name.length)
+  const parent = prefix.length > 1 && prefix.at(-2) !== ':' ? prefix.slice(0, -1) : prefix
+  return { path, name, parent }
+}))
 const recentProjects = computed(() => recent.value.filter(path =>
   !roots.value.some(folder => pathKey(path) === pathKey(folder))))
 function projectAction(action) {
@@ -3512,38 +3518,42 @@ onBeforeUnmount(() => {
           </section>
         </EditorGroupLayout>
         <div v-else v-show="!fragmentRequest.current" class="welcome">
-          <section class="welcome-content">
+          <section class="welcome-content" :class="{ 'welcome-compact': welcomeProjects.length < 2 }">
             <div class="welcome-title">
               <img class="mark" :src="flintMark" alt="" />
               <h1>欢迎使用 Chert</h1>
             </div>
-            <div class="welcome-grid">
-              <section>
-                <h3>开始</h3>
+            <div class="welcome-panel">
+              <div class="welcome-actions" role="group" aria-label="开始">
                 <button class="start-action primary" @click="safe(() => changeRoot())">
                   <FolderOpen />打开工程<ChevronRight />
                 </button>
                 <button class="start-action" @click="safe(openFile)">
-                  <FileText />打开文件<kbd>Ctrl O</kbd>
+                  <FileText />打开文件<kbd>Ctrl + O</kbd>
                 </button>
                 <button class="start-action" @click="newFile">
-                  <FilePlus2 />新建文件<kbd>Ctrl N</kbd>
+                  <FilePlus2 />新建文件<kbd>Ctrl + N</kbd>
                 </button>
-              </section>
-              <section>
-                <h3>最近工程</h3>
-                <p v-if="!recent.length" class="empty">暂无最近工程</p>
-                <button
-                  v-for="path in recent"
-                  :key="path"
-                  class="recent"
-                  :title="path"
-                  @click="safe(() => changeRoot(path))"
-                >
-                  <Folder :size="16" /><span
-                    >{{ fileName(path) }}<small>{{ path }}</small></span
+              </div>
+              <section v-if="welcomeProjects.length" aria-labelledby="recent-heading">
+                <h2 id="recent-heading">
+                  最近工程<small v-if="welcomeProjects.length > 1" aria-hidden="true">{{ welcomeProjects.length }}</small>
+                </h2>
+                <div class="welcome-projects">
+                  <button
+                    v-for="{ path, name, parent } in welcomeProjects"
+                    :key="path"
+                    class="recent"
+                    :title="path"
+                    @click="safe(() => changeRoot(path))"
                   >
-                </button>
+                    <Folder :size="16" />
+                    <span>
+                      <strong>{{ name }}</strong>
+                      <small v-if="parent" dir="rtl"><bdi dir="ltr">{{ parent }}</bdi></small>
+                    </span>
+                  </button>
+                </div>
               </section>
             </div>
           </section>

@@ -123,6 +123,14 @@ await writeFile(
     '        case CANSM_BAUD_STOP:',
     '#endif',
     '        case CANSM_WAKE_STOP:',
+    '            if (fallback > 0)',
+    '            {',
+    ' '.repeat(14),
+    '',
+    '                return fallback;',
+    '',
+    '            }',
+    '',
     '            return 1;',
     '        default:',
     '            return 0;',
@@ -168,6 +176,24 @@ const tab = (name) => panel().getByRole('tab', { name, exact: true })
 const choice = (group, label) =>
   panel().getByRole('group', { name: group }).getByRole('button', { name: label, exact: true })
 const outline = () => page.getByRole('dialog', { name: '当前文件大纲' })
+async function checkIndentGuides(row, levels) {
+  const { span, indent } = await row.evaluate((line) => {
+    const guide = getComputedStyle(line, '::before')
+    const start = line.getBoundingClientRect().left + parseFloat(guide.left)
+    const nodes = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+    for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+      const index = node.data.search(/\S/)
+      if (index < 0) continue
+      const range = document.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, index + 1)
+      return { span: parseFloat(guide.width), indent: range.getBoundingClientRect().left - start }
+    }
+    throw new Error('未找到缩进后的代码')
+  })
+  const lastGuide = indent * (levels - 1) / levels
+  assert.ok(span >= lastGuide + 1 && span <= indent - 1, `${levels} 级缩进线绘制范围异常 ${span} / ${indent}px`)
+}
 async function checkCodePalette(theme) {
   await editor().focus()
   await page.keyboard.press('Control+Home')
@@ -519,6 +545,7 @@ try {
       .evaluate((line) => line.style.getPropertyValue('--chert-indent-width')),
     '2ch',
   )
+  await checkIndentGuides(editor().locator('.cm-line').filter({ hasText: 'int table' }), 1)
   await page.waitForFunction(() => {
     const canvas = document.querySelector('.editor-minimap canvas')
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
@@ -563,6 +590,18 @@ try {
   await structural('case CANSM_BAUD_STOP:', 'key', 'case').waitFor()
   await structural('case CANSM_WAKE_STOP:', 'key', 'case').waitFor()
   await structural('default:', 'key', 'default').waitFor()
+  const deepReturn = editor().locator('.cm-line').filter({ hasText: 'return fallback;' })
+  await checkIndentGuides(deepReturn, 4)
+  assert.deepEqual(
+    await deepReturn.evaluate((line) => {
+      const start = line.previousElementSibling.previousElementSibling
+      const rows = []
+      for (let row = start; rows.length < 6; row = row.nextElementSibling)
+        rows.push(row.style.getPropertyValue('--chert-indent-end'))
+      return rows
+    }),
+    ['16ch', '16ch', '16ch', '16ch', '12ch', '12ch'],
+  )
   assert.equal(
     await editor()
       .locator('.cm-line')
@@ -607,6 +646,7 @@ try {
     }),
     { width: '4ch', extent: '8ch', blank: '8ch', gradient: true },
   )
+  await checkIndentGuides(nested, 2)
   const nestedComment = editor().locator('.cm-line').filter({ hasText: 'nested comment alignment' })
   assert.equal(await nestedComment.evaluate((line) => line.style.getPropertyValue('--chert-indent-end')), '8ch')
   const topLevelComment = editor().locator('.cm-line').filter({ hasText: 'top-level comment alignment' })

@@ -12,6 +12,7 @@ import {
   FolderOpen,
   Search,
   RotateCw,
+  ChevronRight,
   Check,
   Minus,
   Plus,
@@ -444,7 +445,9 @@ defineExpose({ showModal, opened })
                     编译参数由 clangd 从其他文件推断。
                   </p>
                   <details v-if="project.analyzedFile || (project.iar?.database && !project.selected)" class="compile-details">
-                    <summary>分析详情</summary>
+                    <summary class="mica-disclosure">
+                      <ChevronRight :size="14" aria-hidden="true" />分析详情
+                    </summary>
                     <dl>
                       <template v-if="project.iar?.database && !project.selected">
                         <dt>生成方式</dt>
@@ -465,7 +468,9 @@ defineExpose({ showModal, opened })
                     </dl>
                   </details>
                   <details v-if="project.missingHeaders.length" class="compile-details compile-headers">
-                    <summary>找不到 {{ project.missingHeaders.length }} 个头文件</summary>
+                    <summary class="mica-disclosure">
+                      <ChevronRight :size="14" aria-hidden="true" />找不到 {{ project.missingHeaders.length }} 个头文件
+                    </summary>
                     <ul>
                       <li v-for="({ line, message }, index) in project.missingHeaders" :key="index">
                         第 {{ line + 1 }} 行 · {{ message }}

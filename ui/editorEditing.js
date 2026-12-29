@@ -330,18 +330,23 @@ function guideDecorations(view, width) {
     let after = 0
     for (let offset = 1; offset <= blankLineLookaround && number - offset >= 1; offset++) {
       const previous = number - offset
-      const columns = guideIndent(doc.line(previous))
+      const line = doc.line(previous)
+      const columns = guideIndent(line)
       if (columns !== null) {
-        before = columns
+        // Blank lines just inside a delimiter belong to its body, one level deeper.
+        const opensBlock = /[({\[:]\s*(?:\/\/.*|\/\*.*\*\/\s*)?$/.test(line.text)
+        before = opensBlock ? columns + width : columns
         break
       }
       first = previous
     }
     for (let offset = 1; offset <= blankLineLookaround && number + offset <= doc.lines; offset++) {
       const next = number + offset
-      const columns = guideIndent(doc.line(next))
+      const line = doc.line(next)
+      const columns = guideIndent(line)
       if (columns !== null) {
-        after = columns
+        const closesBlock = /^\s*[)}\]]/.test(line.text)
+        after = closesBlock ? columns + width : columns
         break
       }
       last = next

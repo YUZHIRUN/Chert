@@ -1,7 +1,7 @@
 <script setup>
 import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { errorText } from './noticeMessage.js'
-import { CircleAlert, Trash2, TriangleAlert, X } from '@lucide/vue'
+import { ChevronRight, CircleAlert, Trash2, TriangleAlert, X } from '@lucide/vue'
 
 const dialog = ref(null)
 const safeAction = ref(null)
@@ -65,7 +65,9 @@ defineExpose({ show })
             <h2 id="workbench-dialog-title">{{ active.request.title }}</h2>
             <p id="workbench-dialog-detail">{{ active.request.detail }}</p>
             <details v-if="active.request.technicalDetail" class="technical-detail">
-              <summary>技术详情</summary>
+              <summary class="mica-disclosure">
+                <ChevronRight :size="14" aria-hidden="true" />技术详情
+              </summary>
               <pre>{{ errorText(active.request.technicalDetail) }}</pre>
             </details>
           </div>

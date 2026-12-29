@@ -7,6 +7,17 @@ import { execFileSync } from 'node:child_process'
 import { _electron as electron } from 'playwright-core'
 import executablePath from 'electron'
 
+for (const file of await readdir('ui', { recursive: true })) {
+  if (!file.endsWith('.vue')) continue
+  const markup = await readFile(join('ui', file), 'utf8')
+  if (file !== 'MicaSelect.vue') {
+    assert.doesNotMatch(markup, /<(?:select|datalist)\b/i, file + ' 请使用 MicaSelect，避免系统下拉样式')
+  }
+  if (file !== 'MicaCheckbox.vue') {
+    assert.doesNotMatch(markup, /<input\b[^>]*\btype=["']checkbox["']|\brole=["']checkbox["']/i, file + ' 请使用 MicaCheckbox')
+  }
+}
+
 const runDir = await mkdtemp(join(tmpdir(), 'chert-dev-check-'))
 const project = join(runDir, '动力控制')
 const screenshots = resolve('artifacts', 'windows-preview')
@@ -74,6 +85,12 @@ async function launch(name, ...paths) {
 const welcome = await launch('welcome')
 try {
   await welcome.page.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
+  assert.equal(await welcome.page.locator('.welcome .recent').count(), 0)
+  const actions = welcome.page.getByRole('group', { name: '开始', exact: true }).getByRole('button')
+  const boxes = await actions.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()))
+  assert.equal(boxes.length, 3)
+  assert.ok(boxes.every((box, index) => box.x === boxes[0].x && (!index || box.y > boxes[index - 1].bottom)),
+    '没有最近工程时，三个入口应当独立成行')
   assert.equal(await welcome.page.evaluate(() => window.chert.preloadEditor), false)
   assert.equal(await welcome.page.evaluate(() => Array.from(document.styleSheets)
     .some(sheet => /\/(EditorPane|SettingsDialog)-/.test(sheet.href))), false)
@@ -218,7 +235,17 @@ try {
   const [session] = (await readdir(sessionFolder)).filter((name) => name.endsWith('.json'))
   assert.ok(session)
   const blockedWrite = join(sessionFolder, session + '.tmp')
-  await mkdir(blockedWrite)
+  // The previous tab close can still be atomically replacing this session via the same .tmp file.
+  const deadline = performance.now() + 2000
+  for (;;) {
+    try {
+      await mkdir(blockedWrite)
+      break
+    } catch (error) {
+      if (error.code !== 'EEXIST' || performance.now() >= deadline) throw error
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
   try {
     await welcome.page.getByRole('button', { name: '关闭窗口', exact: true }).click()
     const failure = welcome.page.getByRole('alertdialog', { name: '无法保存窗口会话' })
@@ -235,6 +262,37 @@ try {
   throw error
 } finally {
   await welcome.app.close()
+}
+
+const recentRoots = [project, ...Array.from({ length: 7 }, (_, index) => join(runDir, '控制器-' + index, 'IAR'))]
+await mkdir(join(runDir, 'recent'))
+await Promise.all(recentRoots.slice(1).map(path => mkdir(path, { recursive: true })))
+await writeFile(join(runDir, 'recent', 'recent.json'), JSON.stringify(recentRoots))
+const recentWindow = await launch('recent', project)
+try {
+  const { page, app } = recentWindow
+  const home = page.locator('.welcome')
+  const entries = home.locator('.recent')
+  await entries.last().waitFor()
+  assert.deepEqual(await entries.evaluateAll(items => items.map(item => item.title)), recentRoots)
+  assert.match(await entries.last().locator('small').innerText(), /控制器-6$/)
+  for (const [width, height, columns] of [[1280, 760, 2], [740, 480, 1]]) {
+    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), [width, height])
+    await page.waitForFunction(width => Math.abs(innerWidth - width) <= 4, width)
+    const layout = await home.evaluate(element => {
+      const list = element.querySelector('.welcome-projects')
+      return {
+        columns: getComputedStyle(list).gridTemplateColumns.split(' ').length,
+        overflow: element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight,
+        scrollable: list.scrollHeight > list.clientHeight,
+      }
+    })
+    assert.deepEqual(layout, { columns, overflow: false, scrollable: columns === 1 })
+  }
+  await entries.last().click()
+  await page.waitForFunction(path => document.querySelector('.project-chip')?.title === path, recentRoots.at(-1))
+} finally {
+  await recentWindow.app.close()
 }
 
 const restored = await launch('welcome', project)

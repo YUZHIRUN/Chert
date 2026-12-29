@@ -125,13 +125,13 @@ button:disabled { opacity:.5; }
 button:enabled:hover,button[aria-expanded=true] { background:var(--hover); color:var(--title); }
 button :deep(svg) { flex:none; width:14px; height:14px; }
 .build { background:var(--agent-chip); border-radius:8px; color:var(--text); }
-.target { color:var(--muted); gap:2px; padding:0 5px 0 0; }
+.target { color:var(--muted); gap:4px; padding:0 8px 0 0; }
 .target::before { content:''; height:12px; width:1px; background:var(--line); margin-right:4px; }
 .target :deep(svg) { width:12px; }
 .target span,small,b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .target span { max-width:60px; }
 section { position:absolute; bottom:calc(100% + 2px); left:0; z-index:6; width:min(345px,100%);
-  background:var(--canvas); border:1px solid var(--line); border-radius:13px; box-shadow:0 8px 25px #0002;
+  background:var(--popup-bg); border:1px solid var(--popup-border); border-radius:13px; box-shadow:var(--popup-shadow);
   display:flex; flex-direction:column; max-height:min(400px,58cqh); color:var(--text); overflow:hidden; }
 header,footer { padding:6px 9px; gap:3px; }
 header { border-bottom:1px solid var(--fine); }

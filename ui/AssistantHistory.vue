@@ -218,7 +218,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 em { font-style:normal; margin-right:6px; color:var(--accent-text); }
-section { position:absolute; z-index:10; inset:42px 8px auto; max-height:min(70%,492px); display:flex; flex-direction:column; gap:8px; padding:10px; background:var(--panel); border:1px solid var(--line); border-radius:13px; box-shadow:0 10px 30px #0002,0 2px 6px #0001; }
+section { position:absolute; z-index:10; inset:42px 8px auto; max-height:min(70%,492px); display:flex; flex-direction:column; gap:8px; padding:10px; background:var(--popup-bg); border:1px solid var(--popup-border); border-radius:13px; box-shadow:var(--popup-shadow); }
 header, .search, button, .entry, .rename, .remove { display:flex; align-items:center; }
 header { color:var(--title); justify-content:space-between; padding-left:6px; }
 button, .search { color:var(--muted); border-radius:6px; }

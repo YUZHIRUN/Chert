@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from 'vue'
-import { CircleAlert, Info, TriangleAlert } from '@lucide/vue'
+import { ChevronRight, CircleAlert, Info, TriangleAlert } from '@lucide/vue'
 
 const props = defineProps({ notice: { type: Object, required: true } })
 const copied = ref('')
@@ -28,7 +28,9 @@ async function copyDetails() {
         <button v-for="action in notice.actions" :key="action.label" type="button" @click="action.run()">{{ action.label }}</button>
       </div>
       <details v-if="notice.detail" class="notice-details">
-        <summary>技术详情</summary>
+        <summary class="mica-disclosure">
+          <ChevronRight :size="14" aria-hidden="true" />技术详情
+        </summary>
         <pre>{{ notice.detail }}</pre>
         <div class="notice-detail-actions">
           <button type="button" @click="copyDetails">复制详情</button>

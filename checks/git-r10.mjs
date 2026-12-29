@@ -510,11 +510,8 @@ async function checkWorktrees() {
   const otherCount = readGit('status', {}, other.path).status.entries.length
   if (otherCount) assert.equal(await count.innerText(), String(otherCount))
   else await count.waitFor({ state: 'hidden' })
-  await page.locator('.git-repository-choice summary[aria-label="选择 Git 工程"]').click()
   const current = available.find((item) => item.current)
-  const choice = page.getByRole('region', { name: '源代码管理', exact: true }).locator('.git-repository-list')
-  const rootName = current.path.split(/[\\/]/).at(-1)
-  await button(rootName, choice).click()
+  await page.getByRole('combobox', { name: '选择 Git 工程' }).selectOption(resolve(current.path))
   await gitStatus.getByText(current.branch, { exact: true }).waitFor()
   const currentCount = readGit('status', {}, current.path).status.entries.length
   if (currentCount) assert.equal(await count.innerText(), String(currentCount))

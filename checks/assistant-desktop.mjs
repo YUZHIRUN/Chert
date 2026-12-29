@@ -1675,6 +1675,7 @@ async function exerciseCursorUsage() {
           {agent:'deepseek',label:'DeepSeek Harness'},
           {agent:'kimi',label:'Kimi Code'},
         ]}
+        if (query.action === 'setAccess') return query.access === 'full' ? {cancelled:true} : {access:query.access}
         if (query.action !== 'usage') throw Error(query.action)
         const at = Date.now() - 65000
         if (query.agent === 'antigravity') throw Error('Antigravity 暂不支持当前地区。')
@@ -1750,6 +1751,13 @@ async function exerciseCursorUsage() {
     await button(wizard,'恢复助手默认字号').click()
     assert.equal(await page.evaluate(() => localStorage.getItem('chert.chatFont')), '14')
     assert.equal(await wizard.locator('.font-adjust button').nth(1).evaluate(el => el.scrollHeight <= el.clientHeight + 1), true)
+    const access = wizard.getByRole('combobox', { name: '当前助手权限' })
+    await access.selectOption('full')
+    await access.locator('option[value="auto"]:checked').waitFor({state:'attached'})
+    assert.equal(await access.inputValue(), 'auto', '取消完全访问后应保留原权限')
+    await access.selectOption('ask')
+    await access.locator('option[value="ask"]:checked').waitFor({state:'attached'})
+    assert.equal(await access.inputValue(), 'ask')
     const fold = wizard.getByRole('checkbox', { name: '完成后折叠处理过程' })
     assert.equal(await wizard.locator('.gui-check__box').count(), 1)
     await fold.uncheck()

@@ -1,11 +1,17 @@
 <script setup>
+import MicaSelect from './MicaSelect.vue'
 import { DEFAULT_CHAT_FONT_SIZE } from './workbenchPreferences.js'
 import { logos } from './assistantAgents.js'
 import MicaCheckbox from './MicaCheckbox.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ArrowRight, Check, CheckCircle2, ChevronLeft, Download, ExternalLink, FileCheck2, RefreshCw, Terminal, Trash2, Copy } from '@lucide/vue'
+import { ArrowRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Download, ExternalLink, FileCheck2, RefreshCw, Terminal, Trash2, Copy } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 
+const accessChoices = [
+  { value: 'ask', label: '请求批准' },
+  { value: 'auto', label: '替我批准' },
+  { value: 'full', label: '完全访问' },
+]
 const props = defineProps({ agent: String, configured: Boolean, access: String, canSetAccess: Boolean, accessError: String })
 const fontSize = defineModel('fontSize', { type: Number })
 const foldProcess = defineModel('foldProcess', { type: Boolean })
@@ -123,10 +129,8 @@ onBeforeUnmount(() => {
             <MicaCheckbox :checked="foldProcess" @change="foldProcess = $event" />
           </label>
           <label class="setting" v-if="agent !== 'trae'">当前助手权限
-            <select aria-label="当前助手权限" :disabled="!canSetAccess" :value="access"
-              @change="emit('access', $event.target.value); $event.target.value = access">
-              <option value="ask">请求批准</option><option value="auto">替我批准</option><option value="full">完全访问</option>
-            </select>
+            <MicaSelect aria-label="当前助手权限" :disabled="!canSetAccess" :model-value="access"
+              :options="accessChoices" @update:model-value="emit('access', $event)" />
           </label>
           <p class="warning" v-if="accessError" role="alert">{{ accessError }}</p>
         </section>
@@ -210,7 +214,9 @@ onBeforeUnmount(() => {
         <h2>Chert 工作台技能</h2>
         <p>让助手识别编辑器选区、保护未保存的修改，并报告改动和验证结果。</p>
         <details v-if="info.skill.preview">
-          <summary>查看 SKILL.md</summary>
+          <summary class="mica-disclosure">
+            <ChevronRight :size="14" aria-hidden="true" />查看 SKILL.md
+          </summary>
           <pre>{{ info.skill.preview }}</pre>
         </details>
         <small class="scope">{{ info.skill.error || (info.skill.conflict ? '此位置已有其他文件，已保留原文件。' :
@@ -275,10 +281,10 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--canvas); bo
 .agent-preferences h2 { font-size: 14px; }
 .agent-preferences .return { margin: 0 0 14px -6px; }
 .preference-group { margin-top: 10px; padding: 0 12px; border: 1px solid var(--fine); border-radius: 10px; background: var(--canvas); }
-.setting { display: flex; justify-content: space-between; align-items: center; gap: 6px 12px; min-height: 45px; flex-wrap: wrap; padding-block: 8px; }
+.setting { display: flex; justify-content: space-between; align-items: center; gap: 6px 8px; min-height: 45px; flex-wrap: wrap; padding-block: 8px; }
 .setting + .setting { border-top: 1px solid var(--fine); }
-.setting select, .font-adjust { margin-left: auto; background: var(--surface); border-radius: 6px; border: 1px solid var(--input); color: var(--text); font-size: 12px; }
-.setting select { padding: 4px 6px; }
+.font-adjust { margin-left: auto; background: var(--surface); border-radius: 6px; border: 1px solid var(--input); color: var(--text); font-size: 12px; }
+.setting .mica-select { margin-left: auto; width: 100px; font-size: 12px; background: var(--surface); }
 .font-adjust, .skill-setting small { display: inline-flex; align-items: center; gap: 3px; }
 .font-adjust button { white-space: nowrap; flex: none; min-width: 26px; height: 26px; color: var(--text); font-variant-numeric: tabular-nums; }
 .skill-setting { margin: 4px 0 12px; padding: 4px 2px 12px; border-bottom: 1px solid var(--fine); }

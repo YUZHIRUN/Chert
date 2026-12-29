@@ -1,4 +1,5 @@
 <script setup>
+import MicaSelect from './MicaSelect.vue'
 import { isPreviewClick } from './editorGroups.js'
 import { computed, nextTick, ref, watch } from 'vue'
 import { Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, Diff, Ellipsis, File, FolderOpen, GitBranchPlus, GitFork, GitMerge, Pencil, Trash2, Unlink, Minus, PanelsTopLeft, Plus, RefreshCw, TriangleAlert, Undo2 } from '@lucide/vue'
@@ -8,7 +9,8 @@ import GitWorktrees from './GitWorktrees.vue'
 import AgentIcon from './AgentIcon.vue'
 import PaneDivider from './PaneDivider.vue'
 import NoticeMessage from './NoticeMessage.vue'
-import { within } from './workspacePaths.js'
+import { within, workspaceRootLabels } from './workspacePaths.js'
+import MicaCheckbox from './MicaCheckbox.vue'
 import { gitMark, gitParentPath, gitProblem } from './gitWorkspace.js'
 
 const props = defineProps({
@@ -119,6 +121,11 @@ const stashError = ref(null)
 let dialogRequest = 0
 
 const branchItems = ref([])
+const branchChoices = computed(() => branchItems.value.map(({ name, id }) => ({
+  value: name, label: name, detail: id.slice(0, 8),
+})))
+const projectChoices = computed(() => Array.from(workspaceRootLabels(props.roots),
+  ([value, label]) => ({ value, label, title: value })))
 const branchContext = ref(null)
 const branchPending = ref(false)
 const branchSelection = computed(() => ['mergeBranch', 'deleteBranch'].includes(actionMode.value))
@@ -421,12 +428,8 @@ watch([() => props.directory, () => repository.value?.root], () => {
       </div>
     </div>
     <button v-if="!roots.length" type="button" class="outline within" @click="emit('open-project')">打开 Git 工程…</button>
-    <details v-if="roots.length > 1" class="git-repository-choice">
-      <summary aria-label="选择 Git 工程" :title="repository?.root || directory">{{ nameOf(directory) }}<ChevronDown :size="13" /></summary>
-      <div class="git-repository-list">
-        <button v-for="root in roots" :key="root" :title="root" @click="emit('select-root', root); $event.currentTarget.closest('details').open = false">{{ nameOf(root) }}</button>
-      </div>
-    </details>
+    <MicaSelect v-if="roots.length > 1" class="git-repository-choice" aria-label="选择 Git 工程"
+      :model-value="directory" :options="projectChoices" @update:model-value="emit('select-root', $event)" />
     <div v-if="result?.parentRoot" class="git-parent-offer">
       <strong><GitFork :size="15" />在父目录发现 Git 仓库</strong>
       <span :title="result.parentRoot">{{ result.parentRoot }}</span>
@@ -573,10 +576,8 @@ watch([() => props.directory, () => repository.value?.root], () => {
             <p v-else-if="!branchItems.length && !stashError" class="git-note">暂无其他本地分支。</p>
             <template v-else-if="branchItems.length">
               <label for="git-source-branch">{{ actionMode === 'mergeBranch' ? '来源分支' : '待删除分支' }}</label>
-              <select id="git-source-branch" v-model="actionText" :disabled="!!busy">
-                <option value="" disabled>选择本地分支</option>
-                <option v-for="item in branchItems" :key="item.name" :value="item.name">{{ item.name }} · {{ item.id.slice(0, 8) }}</option>
-              </select>
+              <MicaSelect id="git-source-branch" v-model="actionText" :options="branchChoices"
+                placeholder="选择本地分支" :disabled="!!busy" />
               <p class="git-note" v-if="actionMode === 'deleteBranch'">仅删除已合入当前分支的本地分支，保留远端分支。</p>
               <p class="git-note" v-else-if="actionText">将 {{ actionText }} 合并至 {{ branchContext.previous }}，可能产生合并提交。</p>
             </template>
@@ -606,10 +607,9 @@ watch([() => props.directory, () => repository.value?.root], () => {
             <textarea v-if="actionMode === 'commit' || actionMode === 'commitSelected'" id="git-action-input" ref="actionInput"
               v-model="actionText" rows="4" :disabled="!!busy" @keydown.ctrl.enter.prevent="submitAction"></textarea>
             <input v-else-if="actionLabel.field" id="git-action-input" ref="actionInput" v-model="actionText" :disabled="!!busy" />
-            <button v-if="actionMode === 'createBranch'" class="git-check" type="button"
-              role="checkbox" :aria-checked="checkout" :disabled="!!busy" @click="checkout = !checkout">
-              <span aria-hidden="true"><Check v-if="checkout" :size="12" /></span>创建后切换
-            </button>
+            <label v-if="actionMode === 'createBranch'" class="git-check">
+              <MicaCheckbox :checked="checkout" :disabled="!!busy" @change="checkout = $event" />创建后切换
+            </label>
             <p v-else-if="actionMode === 'stashAll'" class="git-note">将包含未跟踪文件。</p>
           </template>
           <NoticeMessage v-if="stashError || (actionAttempted && error)"
@@ -678,11 +678,7 @@ watch([() => props.directory, () => repository.value?.root], () => {
 .git-repository-name strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .git-repository-name small { flex: none; font-size: 11px; color: var(--muted); }
 .git-repository-name button { flex: none; margin-left: auto; }
-.git-repository-choice { margin: 8px 10px 0; }
-.git-repository-choice summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 1px solid var(--input); border-radius: 7px; background: var(--surface); cursor: pointer; }
-.git-repository-choice summary::-webkit-details-marker { display: none; }
-.git-repository-list { display: grid; max-height: 150px; overflow: auto; margin-top: 3px; padding: 3px; border: 1px solid var(--fine); border-radius: 7px; background: var(--surface); }
-.git-repository-list button { text-align: left; padding: 4px 6px; border-radius: 4px; }
+.git-repository-choice { margin: 8px 10px 0; flex: none; }
 .git-note { margin: 5px 0; padding: 4px 7px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .git-dialog-notice {
   padding: 8px;
@@ -706,23 +702,22 @@ watch([() => props.directory, () => repository.value?.root], () => {
 .git-file strong { font-weight: 550; font-size: 12px; }
 .git-file small { color: var(--muted); font-size: 10px; }
 .git-icon { width: 26px; height: 26px; display: grid; place-items: center; flex: none; border-radius: 6px; color: var(--muted); }
-.git-icon:enabled:hover, .git-repository-list button:hover { color: var(--accent-text); background: var(--hover); }
+.git-icon:enabled:hover { color: var(--accent-text); background: var(--hover); }
 .git-action-dialog { width: min(500px, calc(100vw - 48px)); padding: 0; border: 1px solid var(--popup-border); border-radius: 14px; background: var(--popup-bg); color: var(--text); box-shadow: var(--popup-shadow); }
 .git-action-dialog::backdrop { background: #0f172a34; }
 .git-action-dialog form { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 9px; padding: 22px; }
 .git-action-dialog h2 { margin: 0 0 7px; color: var(--title); font-size: 17px; }
 .branch-target { margin: 0 0 6px; color: var(--muted); }
 .branch-target strong { color: var(--title); margin-left: 5px; }
-.git-action-dialog :is(textarea, input, select) { min-width: 0; width: 100%; padding: 9px 11px; border: 1px solid var(--input); border-radius: 8px; background: var(--canvas); color: var(--text); font: inherit; }
+#git-source-branch { width: 100%; min-height: 36px; }
+.git-action-dialog :is(textarea, input) { min-width: 0; width: 100%; padding: 9px 11px; border: 1px solid var(--input); border-radius: 8px; background: var(--canvas); color: var(--text); font: inherit; }
 .git-action-dialog textarea { resize: vertical; }
 .git-action-dialog :is(textarea, input):focus { outline: 2px solid var(--focus); border-color: var(--primary); }
 .git-stash-list { display: grid; max-height: min(260px, 40vh); overflow: auto; gap: 4px; }
 .git-stash-list button { display: grid; gap: 3px; padding: 6px 8px; border-radius: 6px; text-align: left; overflow-wrap: anywhere; }
 .git-stash-list button[aria-pressed='true'] { background: var(--selected); color: var(--accent-text); }
 .git-stash-list small { color: var(--muted); }
-.git-check { display: flex; align-items: center; gap: 7px; justify-self: start; padding: 4px 5px; border-radius: 5px; }
-.git-check span { display: grid; place-items: center; width: 15px; height: 15px; border: 1px solid var(--input); border-radius: 4px; }
-.git-check[aria-checked='true'] span { background: var(--action-background); color: var(--action-color); }
+.git-check { display: flex; align-items: center; gap: 5px; justify-self: start; cursor: pointer; }
 .git-action-dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 6px 0 0; border: 0; background: transparent; }
 .git-action-dialog footer button { min-width: 65px; min-height: 34px; padding: 0 13px; border: 1px solid var(--input); border-radius: 7px; }
 </style>

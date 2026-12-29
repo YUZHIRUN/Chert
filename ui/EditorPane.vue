@@ -1174,7 +1174,8 @@ defineExpose({
   position: absolute;
   inset-block: 0;
   inset-inline-start: 8px;
-  inline-size: var(--chert-indent-end);
+  /* Stop between guides so fractional ch rounding can't paint another repeat over the first character. */
+  inline-size: calc(var(--chert-indent-end) - var(--chert-indent-width) / 2);
   background: repeating-linear-gradient(
     to right,
     var(--indent-guide) 0 1px,

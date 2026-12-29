@@ -1,4 +1,5 @@
 <script setup>
+import MicaSelect from './MicaSelect.vue'
 import { computed, nextTick, ref, shallowRef, watch, onBeforeUnmount } from 'vue'
 import {
   ArrowUp, Check, ChevronDown, FileCode, FileText, ListPlus,
@@ -15,6 +16,7 @@ const props = defineProps({
   preparing:Boolean, confirming: Boolean, reviewingQueue:Boolean, conversation: Boolean, locked: Boolean, stopping: Boolean, visible: Boolean, context: Object, browsing: Boolean, connect: Function, folders: Map,
 })
 const emit = defineEmits(['picture','cancelDecision','send','stop','error','setup','project','disconnect','access'])
+const projectChoices = computed(() => Array.from(props.folders, ([value, label]) => ({ value, label, title: value })))
 const draft = defineModel()
 const panel = ref(null), input = ref(null), search = ref(null)
 const menu = ref('')
@@ -555,9 +557,9 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
       </template>
       <template v-if="menu === 'attach'">
         <label class="workspace" v-if="folders.size > 1 && !locked">
-          <Folder/><select aria-label="助手工程" :value="project" @change="close(); emit('project',$event.target.value)">
-            <option v-for="[path, name] of folders" :key="path" :value="path">{{ name }}</option>
-          </select>
+          <Folder/>
+          <MicaSelect aria-label="助手工程" :model-value="project" :options="projectChoices"
+            @update:model-value="close(); emit('project', $event)" />
         </label>
         <button class="option" @click="menu=''; upload.click()"><Paperclip/>添加图片或文件…</button>
         <button class="option" :disabled="!doc" @click="attach(true)"><TextSelect/>编辑器选区</button>
@@ -624,8 +626,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
 <style scoped>
 .dock:not(:has(.foot)) { margin-bottom:11px; }
 .dock { margin:8px 11px 0; position:relative; flex:none; min-width:0; font-size:12px; }
-.composer,.popup { background:var(--canvas); border:1px solid var(--line); border-radius:13px; padding:10px; }
-.composer { border-radius:15px; box-shadow:0 2px 6px #00000008,0 1px 2px #00000006; }
+.composer { background:var(--canvas); border:1px solid var(--line); padding:10px; border-radius:15px; box-shadow:0 2px 6px #00000008,0 1px 2px #00000006; }
 .foot .usage { gap:5px; font-size:11.5px; font-variant-numeric:tabular-nums; min-width:0; }
 .foot .mode-label { margin-left:auto; flex:none; font-size:11.5px; }
 .foot .usage img { width:14px; height:14px; }
@@ -662,12 +663,12 @@ input[hidden] { display:none; }
 .dock.preparingDraft { margin-bottom:11px; }
 .preparing { color:var(--muted); margin:0 4px 0 auto; }
 .tools button:not(.model) { flex:none; }
-button.model { margin-left:auto; padding:5px 3px; color:var(--text); gap:4px; }
+button.model { margin-left:auto; padding:5px 7px; color:var(--text); gap:4px; }
 .model svg { width:12px; }
 .model .agent-icon { width:14px; height:14px; }
 .model[data-connected=true] .agent-icon { color:var(--accent-text); }
 .workspace { padding:4px 9px; }
-.workspace select { flex:1; min-width:0; font:inherit; color:var(--text); background:var(--panel); padding:5px; border-radius:6px; border:1px solid var(--line); }
+.workspace .mica-select { flex: 1; }
 .model small,.quota small,.list small { font-size:11px; color:var(--muted); white-space:nowrap; }
 .popup img { width:16px; height:16px; flex:none; }
 .policy[aria-expanded=true] { background:var(--hover); }
@@ -679,7 +680,7 @@ button.model { margin-left:auto; padding:5px 3px; color:var(--text); gap:4px; }
 .submit:disabled { background:var(--agent-chip); color:var(--text); }
 .foot { color:var(--muted); padding:4px 3px 5px; font-size:11px; flex-wrap:wrap; }
 .foot svg { width:13px;height:13px; }
-.popup { position:absolute; bottom:calc(100% + 5px); right:0; display:flex; flex-direction:column; gap:3px; overflow:auto; background:var(--panel); padding:5px; border-radius:10px; box-shadow:0 6px 24px #0002,0 1px 4px #0001; z-index:6; width:min(100%,292px); }
+.popup { position:absolute; bottom:calc(100% + 5px); right:0; display:flex; flex-direction:column; gap:3px; overflow:auto; background:var(--popup-bg); border:1px solid var(--popup-border); padding:5px; border-radius:10px; box-shadow:var(--popup-shadow); z-index:6; width:min(100%,292px); }
 .popup.attach,.popup.access,.popup.usage { left:0; right:auto; }
 .popup.files { left:0; right:auto; }
 .files .option[aria-selected=true] { background:var(--selected); }

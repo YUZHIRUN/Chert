@@ -1,5 +1,6 @@
 <script setup>
-import { nextTick, ref, watch } from 'vue'
+import MicaSelect from './MicaSelect.vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, ChevronUp, CloudUpload, GitBranch, GitMerge, RefreshCw } from '@lucide/vue'
 import { gitProblem } from './gitWorkspace.js'
 
@@ -18,6 +19,7 @@ const popup = ref(null)
 const open = ref(false)
 const options = ref(null)
 const remote = ref('')
+const remoteChoices = computed(() => options.value?.remotes.map(value => ({ value, label: value })) ?? [])
 let generation = 0
 
 function close() {
@@ -92,9 +94,7 @@ watch(() => props.directory, close)
       </div>
       <label v-if="options?.remotes.length > 1" class="git-remotes">
         远端
-        <select v-model="remote" aria-label="选择 Git 远端">
-          <option v-for="name in options.remotes" :key="name" :value="name">{{ name }}</option>
-        </select>
+        <MicaSelect v-model="remote" aria-label="选择 Git 远端" :options="remoteChoices" />
       </label>
       <button type="button" class="merge-branch" :disabled="!!busy || !status.branch || status.unborn || status.entries.some(entry => entry.conflict)"
         @click="close(); emit('merge')"><GitMerge :size="14"/>合并分支…</button>
@@ -114,7 +114,7 @@ watch(() => props.directory, close)
 
 <style scoped>
 .git-status { display: flex; align-items: center; min-width: 0; gap: 6px; }
-.git-status-anchor { display: flex; align-items: center; gap: 5px; padding: 2px 6px; border-radius: 4px; min-width: 0; color: var(--muted); }
+.git-status-anchor { display: flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; border-radius: 4px; min-width: 0; color: var(--muted); }
 .git-status-anchor:hover, .git-status-anchor[aria-expanded='true'] { background: var(--hover); color: var(--accent-text); }
 .git-status-anchor span, .git-status-feedback, .git-branches button span, .git-upstream strong {
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -138,7 +138,7 @@ watch(() => props.directory, close)
 .git-branches { max-height: 36vh; overflow: auto; border-top: 1px solid var(--fine); margin-top: 4px; padding-top: 4px; }
 .git-branches-heading, .git-branches p { margin: 0; padding: 5px 8px; color: var(--muted); overflow-wrap: anywhere; }
 .git-remotes { display: flex; align-items: center; gap: 8px; padding: 4px 8px; color: var(--muted); }
-.git-remotes select { flex: 1; min-width: 0; padding: 4px; border: 1px solid var(--input); border-radius: 5px; color: var(--text); background: var(--surface); }
+.git-remotes .mica-select { flex: 1; }
 .busy-icon { animation: git-status-spin 1s linear infinite; }
 @keyframes git-status-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .busy-icon { animation: none; } }

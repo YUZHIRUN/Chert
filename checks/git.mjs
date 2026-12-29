@@ -653,6 +653,34 @@ async function checkMenus() {
   await search.waitFor({ state: 'hidden' })
 }
 
+async function checkBranchPicker() {
+  await gitAction('合并分支…')
+  const dialog = page.getByRole('dialog', { name: '合并分支', exact: true })
+  const field = dialog.getByRole('combobox', { name: '来源分支' })
+  const confirm = dialog.getByRole('button', { name: '合并', exact: true })
+  await field.click()
+  assert.ok(await confirm.isDisabled())
+  const picker = await field.evaluate(element => ({
+    appearance: getComputedStyle(element).appearance,
+    open: element.matches(':open'),
+    inset: element.getBoundingClientRect().right - element.querySelector('button svg').getBoundingClientRect().right,
+    values: [...element.options].filter(option => option.getBoundingClientRect().height).map(option => option.value),
+  }))
+  assert.equal(picker.appearance, 'base-select')
+  assert.ok(picker.open && picker.inset >= 8)
+  assert.ok(picker.values.includes('review') && !picker.values.includes('main') && !picker.values.includes(''))
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  assert.equal(await field.inputValue(), picker.values.at(-1))
+  assert.ok(await confirm.isEnabled())
+  await field.click()
+  await page.keyboard.press('Escape')
+  assert.ok(await dialog.isVisible())
+  assert.equal(await field.evaluate(element => element.matches(':open')), false)
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await dialog.waitFor({ state: 'hidden' })
+}
+
 async function checkMoreActions() {
   async function action(name) {
     await button('更多 Git 操作').click()
@@ -667,6 +695,10 @@ async function checkMoreActions() {
   }
   await action('新建分支…')
   const branch = page.getByRole('dialog', { name: '新建分支', exact: true })
+  const checkout = branch.getByRole('checkbox', { name: '创建后切换' })
+  assert.ok(await checkout.isChecked())
+  await checkout.uncheck()
+  await checkout.check()
   await branch.getByLabel('分支名称').fill('invalid branch name')
   await branch.getByRole('button', { name: '创建', exact: true }).click()
   await branch.getByRole('alert').getByText('分支名称无效', { exact: true }).waitFor()
@@ -875,6 +907,7 @@ try {
   await section('工作区变更').getByText('signal.txt').waitFor()
   await checkChangeSections()
   await checkHistory()
+  await checkBranchPicker()
   await section('工作区变更').getByText('signal.txt').waitFor()
   await status().getByText('main', { exact: true }).waitFor()
   assert.equal(await panel().getByText('main', { exact: true }).count(), 0)

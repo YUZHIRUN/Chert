@@ -1,6 +1,6 @@
 <script setup>
 import { nextTick, ref, watch } from 'vue'
-import { FileCode, X } from '@lucide/vue'
+import { ChevronRight, FileCode, X } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 
 const props = defineProps({ request: Object })
@@ -79,7 +79,10 @@ function editName() {
             <p class="rename-summary">{{ preview.files.length }} 个文件，{{ preview.count }} 处修改 · 应用后需保存</p>
             <div class="rename-files">
               <details v-for="(file, index) in preview.files" :key="file.path" :open="index === 0 || undefined">
-                <summary><FileCode :size="14" /><span :title="file.label">{{ file.label }}</span><span>{{ file.changes.length }}</span></summary>
+                <summary class="mica-disclosure">
+                  <ChevronRight :size="14" aria-hidden="true" /><FileCode :size="14" />
+                  <span :title="file.label">{{ file.label }}</span><span>{{ file.changes.length }}</span>
+                </summary>
                 <div v-for="(change, occurrence) in file.changes" :key="occurrence" class="rename-line">
                   <span>{{ change.line }}</span>
                   <code :title="change.context">{{ change.leading }}<del>{{ change.before }}</del><ins>{{ change.insert }}</ins>{{ change.trailing }}</code>
@@ -125,8 +128,6 @@ header p, .rename-summary { color: var(--muted); font-size: 12px; overflow-wrap:
 .rename-files { display: grid; gap: 6px; margin-top: 12px; max-height: min(42vh, 360px); overflow: auto; }
 details { min-width: 0; border: 1px solid var(--popup-border); border-radius: 7px; }
 summary { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 7px 9px; cursor: pointer; }
-summary::before { content: '›'; color: var(--muted); }
-details[open] summary::before { transform: rotate(90deg); }
 summary svg, summary span:last-child { flex: none; color: var(--accent-text); }
 summary span:first-of-type { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rename-line { display: flex; gap: 10px; min-width: 0; padding: 3px 10px; font-size: 12px; }
