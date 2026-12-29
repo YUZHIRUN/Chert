@@ -2,11 +2,12 @@
 import { logos, names } from './assistantAgents.js'
 import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, ChevronRight, Copy, FileCode, LoaderCircle, CircleAlert, FileText, SquareTerminal, ListChecks, Wrench, RotateCw, Pencil, Search, BookOpen, GitBranch } from '@lucide/vue'
+import AssistantPicture from './AssistantPicture.vue'
 import { renderMessage } from './assistantMarkdown.js'
 import { messageParts } from './assistantAttachments.js'
 
-const props = defineProps({ foldProcess: { type: Boolean, default: true }, turn: Object, pictures: Array, live: Boolean, editable: Boolean, agent: String, project: String })
-const emit = defineEmits(['picture','open-file','error','review','retry','fork'])
+const props = defineProps({ foldProcess: { type: Boolean, default: true }, turn: Object, pictures: Array, generated: Map, live: Boolean, editable: Boolean, agent: String, project: String })
+const emit = defineEmits(['picture','resize','open-file','error','review','retry','fork'])
 const copied = ref(false)
 const expanded = ref(new Set())
 const showFailure = ref(false)
@@ -56,8 +57,27 @@ function follow(event) {
 }
 
 const Prose = ({ text, project }) => {
-  try { return h('div', {class:'reply formatted', innerHTML:renderMessage(text, project)}) }
-  catch { return h('div', {class:'reply plain'}, text) }
+  try {
+    const images = []
+    const html = renderMessage(text, project, images)
+    if (!images.length) return h('div', {class:'reply formatted', innerHTML:html})
+    // Keep mounted thumbnails stable while more tokens stream into the same paragraph.
+    const template = document.createElement('template')
+    template.innerHTML = html
+    const render = node => {
+      if (node.nodeType === Node.TEXT_NODE) return node.textContent
+      const index = node.dataset.picture
+      if (index !== undefined) {
+        const image = images[index]
+        return h(AssistantPicture, {
+          key:[project,index,image.path || image.url].join('|'), image, project,
+          onPicture:file => emit('picture',file), onOpenFile:path => emit('open-file',path), onResize:() => emit('resize'),
+        })
+      }
+      return h(node.localName, Object.fromEntries(Array.from(node.attributes,attr => [attr.name,attr.value])), Array.from(node.childNodes,render))
+    }
+    return h('div', {class:'reply formatted'}, Array.from(template.content.childNodes,render))
+  } catch { return h('div', {class:'reply plain'}, text) }
 }
 
 function describe(steps) {
@@ -87,13 +107,13 @@ const timeline = computed(() => {
   let offset = 0
   function prose(end) {
     const content = text.slice(offset, end)
-    if (content.trim()) blocks.push({ key:'message-' + offset, text:content })
+    if (content.trim()) blocks.push({ key:'message-' + offset, text:content, offset })
     offset = end
   }
   for (const step of props.turn.steps || []) {
     const at = Number.isInteger(step.at) ? Math.max(offset, Math.min(step.at, text.length)) : offset
     if (at > offset) prose(at)
-    if (!blocks.at(-1)?.steps) blocks.push({ key:'tools-' + offset, steps:[], plan:[], failed:0, retried:0, blocked:0 })
+    if (!blocks.at(-1)?.steps) blocks.push({ key:'tools-' + offset, offset, steps:[], plan:[], failed:0, retried:0, blocked:0 })
     const group = blocks.at(-1)
     if (step.kind === 'plan') group.plan.push(step)
     else group.steps.push(step)
@@ -121,9 +141,34 @@ const answer = computed(() => {
 const foldable = computed(() => !props.live && !props.turn.stopped && !props.turn.interrupted &&
   !!(props.turn.summary || props.turn.steps?.length || (props.turn.finalOffset > 0 && answer.value !== props.turn.text)))
 const collapsed = computed(() => foldable.value && !processOpen.value)
-const visibleBlocks = computed(() => collapsed.value
-  ? (answer.value ? [{key:'answer', text:answer.value}] : [])
-  : timeline.value)
+const visibleBlocks = computed(() => {
+  const blocks = collapsed.value
+    ? (answer.value ? [{key:'answer', text:answer.value, offset:props.turn.text.length - answer.value.length}] : [])
+    : timeline.value
+  const images = props.turn.replyImages
+  if (!images?.length) return blocks
+  // Generated pictures are deliverables even when earlier tool activity is folded.
+  const result = []
+  let index = 0
+  function insert() {
+    const image = images[index++]
+    result.push({key:image.id, image})
+  }
+  for (const block of blocks) {
+    while (images[index]?.at <= block.offset) insert()
+    if (!block.text) { result.push(block); continue }
+    let start = 0
+    while (images[index]?.at < block.offset + block.text.length) {
+      const end = images[index].at - block.offset
+      if (end > start) result.push({key:block.key + '-' + start, text:block.text.slice(start,end)})
+      insert()
+      start = end
+    }
+    if (start < block.text.length) result.push({key:block.key + '-' + start, text:block.text.slice(start)})
+  }
+  while (index < images.length) insert()
+  return result
+})
 
 function durationLabel(duration, live = false) {
   if (!Number.isFinite(duration) || duration < 0) return ''
@@ -188,6 +233,8 @@ const WorkTimer = defineComponent({
     <div class="timeline" @click="follow">
       <template v-for="block in visibleBlocks" :key="block.key">
         <Prose v-if="block.text" v-memo="[block.text, project]" :text="block.text" :project="project"/>
+        <AssistantPicture v-else-if="block.image" :image="block.image" :file="generated?.get(block.image.id)?.file"
+          :project="project" @picture="emit('picture',$event)" @open-file="emit('open-file',$event)" @resize="emit('resize')"/>
         <details v-else class="trace" @toggle="toggle(block.key,$event)">
           <summary>
             <LoaderCircle v-if="running(block.steps) || running(block.plan)" class="spin"/>
@@ -222,7 +269,7 @@ const WorkTimer = defineComponent({
     <div v-if="live" class="waiting" role="timer" aria-label="正在回复">
       <span class="typing" aria-hidden="true"><i/><i/><i/></span><WorkTimer :start="turn.startedAt"/>
     </div>
-    <small v-if="!live && !turn.stopped && !turn.text && !files.length">任务结束，未返回文字。</small>
+    <small v-if="!live && !turn.stopped && !turn.text && !turn.replyImages?.length && !files.length">任务结束，未返回文字。</small>
     <div v-if="turn.interrupted" class="interrupted" role="status">
       <div><CircleAlert/><strong>任务中断</strong>
         <span>{{ files.length ? '重试前请核对改动' : '本轮未完成' }}</span>

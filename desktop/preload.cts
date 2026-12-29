@@ -4,6 +4,7 @@ const methods = [
   'gitFile',
   'openGitWorktree',
   'assistant',
+  'assistantMedia',
   'enableAssistant',
   'openTerminal',
   'writeTerminal',

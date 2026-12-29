@@ -41,6 +41,7 @@ class WindowState {
   dirty: boolean
   dirtyPaths = new Set<string>()
   iarEntries = new Map<string, string>()
+  imageRequests?: Map<string, AbortController>
   iarBuilder?: import('./iarBuild.cjs').IarBuildTools
   iarChoices = new Map<string, IarTarget[]>()
   listening = false
@@ -156,6 +157,7 @@ let changingAssistant = false
 const disabledFlag = () => join(app.getPath('userData'), 'assistant-disabled')
 
 async function releaseAssistant(state: WindowState, removing?: string) {
+  state.imageRequests?.forEach(request => request.abort())
   if (!removing || cursorTrust.get(state)?.root === removing) cursorTrust.delete(state)
   if (!assistant?.busy(state.win.id)) assistant?.reviews.release(state.win.id, removing)
   if (removing && !assistant?.owns(state.win.id, removing)) return
@@ -186,11 +188,47 @@ handle('enableAssistant', async (state, enabled: boolean) => {
     }
     assistantEnabled = enabled
     for (const other of windows.values()) {
+      if (!enabled) other.imageRequests?.forEach(request => request.abort())
       if (!other.win.isDestroyed()) other.win.webContents.send('chert:assistantEnabled', enabled)
     }
   } finally {
     changingAssistant = false
   }
+})
+
+handle('assistantMedia', async (state, query) => {
+  const { root, action, id } = query ?? {}
+  const current = () => assistantEnabled && !changingAssistant && !state.closing &&
+    !state.win.isDestroyed() && state.workspace.roots.includes(root)
+  if (action === 'cancel') {
+    state.imageRequests?.get(id)?.abort()
+    return
+  }
+  if (!current()) throw Error('请先打开对应工程。')
+  if (action === 'external') {
+    const active = state.imageRequests ??= new Map()
+    if (typeof id !== 'string' || id.length > 64 || active.has(id) || active.size >= 2) throw Error('请稍后再加载图片。')
+    const controller = new AbortController()
+    active.set(id,controller)
+    try {
+      const { externalPicture } = await import('./assistantMedia.cjs')
+      if (!current() || controller.signal.aborted) throw Error('已取消。')
+      const result = await externalPicture(query.url,controller.signal)
+      if (current() && !controller.signal.aborted) return result
+      throw Error('已取消。')
+    } finally {
+      active.delete(id)
+    }
+  }
+  const { picture, projectFile } = await import('./assistantMedia.cjs')
+  if (!current()) throw Error('工程已关闭。')
+  const file = await projectFile(root,query.path)
+  if (!current()) throw Error('工程已关闭。')
+  if (action === 'file') return file
+  if (action !== 'image' || !/\.(?:png|jpe?g|webp|gif)$/i.test(file)) throw Error('图片格式不支持。')
+  const bytes = await readLimitedFile(file,8,'图片')
+  if (!current()) throw Error('工程已关闭。')
+  return picture(bytes)
 })
 
 handle('assistant', async (state, query) => {
@@ -1335,11 +1373,15 @@ function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) 
     }
   })
   win.webContents.on('render-process-gone', () => releaseFirmware(state))
-  win.webContents.on('did-start-loading', () => releaseFirmware(state))
+  win.webContents.on('did-start-loading', () => {
+    state.imageRequests?.forEach(request => request.abort())
+    releaseFirmware(state)
+  })
   win.on('closed', () => {
     releaseFirmware(state)
     finishConfirmation(state, false)
     state.flush?.reject(Error('窗口已关闭。'))
+    state.imageRequests?.forEach(request => request.abort())
     cancelAgentSetup(windowId)
     assistant?.reviews.release(windowId)
     void assistant?.shutdown(windowId)

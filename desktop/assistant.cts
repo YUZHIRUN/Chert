@@ -433,7 +433,7 @@ export class Assistant {
     const event = (message: AgentEvent) => {
       if (this.active !== slot) return
       if (message.type === 'closed' && !slot.task) void this.shutdown(slot.owner)
-      const scoped = ['activity','text','approval','steerReady'].includes(message.type)
+      const scoped = ['activity','text','picture','approval','steerReady'].includes(message.type)
       client.send({ root, agent, ...message, ...(scoped && slot.running ? { requestId:slot.running.id } : {}) })
     }
     // Keep one local transcript, but never pass one provider's native session ID to another.
@@ -482,7 +482,7 @@ export class Assistant {
     }
     const input = query.input as string
     const title = !slot.saved && query.title !== undefined ? validateTitle(query.title) : undefined
-    const guidance = '[Chert] For multi-step work, briefly report concrete progress to the user between tool batches in their language. Use project-relative file:line links. Follow the user’s requested response format.'
+    const guidance = '[Chert] For multi-step work, briefly report concrete progress to the user between tool batches in their language. Use project-relative file:line links. For project images, use ![caption](relative/path.png). Follow the user’s requested response format.'
     const review = new TurnReview(root, client)
     await review.capture(query.attachments?.map(attachment => attachment.name) ?? [])
     if (query.build) {
@@ -517,13 +517,13 @@ export class Assistant {
     const selection = controls.snapshot()
     const model = selection.models.find(item => item.id === selection.model)?.label || selection.model
     const activity = { agent, steers, ...link.activity.record(0), model, session: slot.session, updated: Date.now(),
-      finalOffset: link.finalOffset,
+      finalOffset: link.finalOffset, replyImages: link.replyImages.length ? link.replyImages : undefined,
       attachments: query.attachments?.map(attachment => attachment.name),
       offsets: query.attachments?.map(attachment => attachment.offset ?? null) }
     const includedTools = activity.steps.some(step => ['execute', 'edit', 'tool'].includes(step.kind))
     const files = await review.finish(activity.changes, includedTools, !!failure)
     activity.duration = Math.round(performance.now() - started)
-    if (failure && !link.response && !activity.changes.length && !activity.steps.length && !steers.length) throw failure
+    if (failure && !link.response && !link.replyImages.length && !activity.changes.length && !activity.steps.length && !steers.length) throw failure
     const interrupted = !!failure && !link.stopped && !slot.cancelled
     const turn: Turn = {
       ...activity, key: randomUUID(), id: link.conversation, input, title, text: link.response,

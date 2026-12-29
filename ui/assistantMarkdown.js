@@ -1,12 +1,12 @@
 import MarkdownIt from 'markdown-it'
 
 const parser = new MarkdownIt({ html:false, linkify:false, breaks:true, maxNesting:16 })
-  .disable(['image','autolink'])
+  .disable('autolink')
 // File URLs are rendered only as workspace buttons. No link produces a browser href.
 const validate = parser.validateLink
 parser.validateLink = url => /^file:\/\/\//i.test(url) || validate(url)
 const escape = parser.utils.escapeHtml
-const extension = '(?:[ch](?:pp|xx|c|h)?|inl|cu|cs|csproj|sln|java|pyi?|rs|go|kt|swift|rb|ts[x]?|[mc]?js[x]?|vue|svelte|css|scss|less|html?|xml|arxml|toml|ya?ml|jsonc?|mdx?|txt|rst|log|csv|sql|sh|ps1|bat|cmd|ino|ew[pw]|cmake|ini|cfg|conf|lock|svg|png|jpe?g|webp|gif)'
+const extension = '(?:[ch](?:pp|xx|c|h)?|inl|cu|cs|csproj|sln|java|pyi?|rs|go|kt|swift|rb|ts[x]?|[mc]?js[x]?|vue|svelte|css|scss|less|html?|xml|arxml|toml|ya?ml|jsonc?|mdx?|txt|rst|log|csv|tsv|pdf|bin|i?hex|s(?:19|28|37|rec|[123])|mot|sql|sh|ps1|bat|cmd|ino|ew[pw]|cmake|ini|cfg|conf|lock|svg|png|jpe?g|webp|gif|avif|bmp|ico)'
 const pathPattern = '(?:(?:[a-z]:)?[\\\\/])?(?:[\\p{L}\\p{N}_.@+-]+[\\\\/])*[\\p{L}\\p{N}_@+-][\\p{L}\\p{N}_.@+-]*\\.' + extension
 const position = '(?:(?:#L|:)(\\d{1,9})(?:(?:C|:)(\\d{1,9}))?(?:-L?\\d+)?)?'
 const linkPattern = new RegExp('(?<![\\p{L}\\p{N}_./:%\\\\-])(' + pathPattern + position + ')(?![\\w/\\\\-]|\\.\\w)', 'giu')
@@ -44,13 +44,36 @@ function codeLink(target) {
   return opening(target) + escape(label) + '</button>'
 }
 
+parser.renderer.rules.image = (tokens,index,options,env) => {
+  const token = tokens[index]
+  const source = token.attrGet('src')
+  const label = token.content.trim().slice(0,160)
+  const path = fileTarget(source,env.root,true)?.path
+  if (env.link === 'button') return escape(label || '图片')
+  if (path && /\.(?:svg|avif|bmp|ico)$/i.test(path)) return codeLink({path,line:0,column:1})
+  const image = { name:label || path?.split('/').at(-1) || '图片' }
+  if (path && /\.(?:png|jpe?g|webp|gif)$/i.test(path)) image.path = path
+  else if (source?.length <= 4096 && /^https:\/\//i.test(source) && URL.canParse(source)) {
+    const url = new URL(source)
+    if (!url.username && !url.password && !url.port) {
+      image.url = url.href
+      image.host = url.hostname
+    }
+  }
+  if (!image.path && !image.url) return escape(image.name) + '（图片不可用）'
+  if (!env.images || env.images.length >= 16)
+    return image.path ? codeLink({path:image.path,line:0,column:1}) : escape(image.name)
+  return '<span data-picture="' + (env.images.push(image) - 1) + '"></span>'
+}
+
 const inlineCode = parser.renderer.rules.code_inline
 parser.renderer.rules.code_inline = (tokens, index, options, env, self) => {
   const target = !env.link && fileTarget(tokens[index].content,env.root)
   return target ? codeLink(target) : inlineCode(tokens,index,options,env,self)
 }
 parser.renderer.rules.link_open = (tokens,index,options,env) => {
-  const target = fileTarget(tokens[index].attrGet('href'),env.root,true)
+  const imageOnly = tokens[index + 1]?.type === 'image' && tokens[index + 2]?.type === 'link_close'
+  const target = !imageOnly && fileTarget(tokens[index].attrGet('href'),env.root,true)
   env.link = target ? 'button' : 'span'
   return target ? opening(target) : '<span>'
 }
@@ -72,6 +95,6 @@ parser.renderer.rules.text = (tokens,index,options,env) => {
   return result + escape(text.slice(offset))
 }
 
-export function renderMessage(text, root) {
-  return parser.render(text,{root})
+export function renderMessage(text, root, images) {
+  return parser.render(text,{root,images})
 }

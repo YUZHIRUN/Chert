@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -138,6 +138,99 @@ function fake(agent, access = 'ask') {
   }
   return { link, child, calls, events, send, answer, next, connect, update }
 }
+
+{
+  const root = 'C:/Demo Repo'
+  const images = []
+  const html = renderMessage('![采样](output/图%201.png) ![示例](https://images.example.com/chart.png)\n\n' +
+    '[报告](output/report.pdf) [表格](output/data.tsv) `demo.s19` app.bin app.hex',root,images)
+  assert.deepEqual(images, [
+    {name:'采样',path:'output/图 1.png'},
+    {name:'示例',url:'https://images.example.com/chart.png',host:'images.example.com'},
+  ])
+  assert.equal(html.match(/data-picture=/g).length,2)
+  assert.equal(html.match(/class="source-link"/g).length,5)
+  assert.doesNotMatch(html,/src=|href=|<img|images.example/)
+  for (const source of ['![图](../outside.png)','![图](C:/Private/secret.png)','![图](file:///C:/Demo%20Repo/.git/file.png)',
+      '![图](https://user:pw@example.org/a.png)','![图](data:image/png;base64,QQ==)','![图](http://localhost/image.png)',
+      '`![代码](image.png)`','```\n![图](output/plot.png)\n```']) {
+    const blocked = []
+    assert.doesNotMatch(renderMessage(source,root,blocked),/data-picture|<img|src=|href=/)
+    assert.deepEqual(blocked,[])
+  }
+}
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+{
+  const {picture,inlinePicture,projectFile,externalPicture} = await import('../dist-shell/assistantMedia.cjs')
+  const bytes = Buffer.from(png,'base64')
+  assert.equal(picture(bytes).mimeType,'image/png')
+  assert.throws(() => picture(Buffer.from('<svg></svg>')),/损坏/)
+  assert.throws(() => inlinePicture(png,'image/gif',bytes.length),/损坏/)
+  assert.throws(() => inlinePicture(png,'image/png',bytes.length-1),/超过/)
+  bytes.writeUInt32BE(0xffffffff,16)
+  assert.throws(() => picture(bytes),/分辨率/)
+  for (const url of ['file:///a.png','https://127.1/logo','https://[::1]/','http://example.com','https://a:b@site.invalid/','https://example.com:9443/a'])
+    await assert.rejects(externalPicture(url,new AbortController().signal),/HTTPS/)
+  const root = process.cwd()
+  assert.equal(await projectFile(root,'README.md'),join(root,'README.md'))
+  const sandbox = await mkdtemp(join(tmpdir(),'chert-media-'))
+  try {
+    const work = join(sandbox,'workspace')
+    const other = join(sandbox,'other')
+    await mkdir(work)
+    await mkdir(other)
+    await writeFile(join(other,'outside.png'),Buffer.from(png,'base64'))
+    await symlink(other,join(work,'linked'),process.platform === 'win32' ? 'junction' : 'dir')
+    await assert.rejects(projectFile(work,'linked/outside.png'),/其他位置/)
+  } finally { await rm(sandbox,{recursive:true,force:true}) }
+  for (const file of ['../README.md','.git/config','C:/Windows/win.ini','\\\\other\\share\\image.png','file.png:alt.png'])
+    await assert.rejects(projectFile(root,file),/当前工程/)
+}
+
+for (const agent of ['antigravity','codex']) {
+  const {link,events,send,answer,next,connect,update} = fake(agent)
+  await connect()
+  try {
+    const request = link.prompt('图片')
+    if (agent === 'codex') {
+      const params = {threadId:'session',turnId:'media'}
+      const output = item => send({method:'item/completed',params:{...params,item:{type:'imageGeneration',status:'completed',...item}}})
+      answer((await next('turn/start')).id,{turn:{id:'media'}})
+      send({method:'item/agentMessage/delta',params:{...params,itemId:'text',delta:'波形'}})
+      output({id:'1',result:png})
+      output({id:'2',result:'',fileId:'unknown',savedPath:join(process.cwd(),'output','chart.png')})
+      output({id:'3',fileId:'unknown'})
+      output({id:'4',savedPath:join(process.cwd(),'..','private.png')})
+      send({method:'turn/completed',params:{...params,turn:{id:'media',status:'completed'}}})
+    } else {
+      const id = (await next('session/prompt')).id
+      const image = (sessionId,data) => send({method:'session/update',params:{sessionId,update:{
+        sessionUpdate:'agent_message_chunk',content:{type:'image',data,mimeType:'image/png'},
+      }}})
+      update('波形')
+      image('other',png)
+      image('session',png)
+      image('session','invalid')
+      update('结束')
+      answer(id,{stopReason:'end_turn'})
+    }
+    await request
+    const pictures = events.filter(event => event.type === 'picture')
+    assert.equal(pictures.length,agent === 'codex' ? 4 : 2)
+    assert.equal(pictures[0].image.at,2)
+    assert.equal(pictures[0].file.data,png)
+    assert.deepEqual(events.filter(event=>event.type==='text' || event.type==='picture').slice(0,2).map(event=>event.type),['text','picture'])
+    assert.equal(link.response,agent === 'codex' ? '波形' : '波形结束')
+    assert.doesNotMatch(JSON.stringify(link.replyImages),/iVBOR|unknown|private\.png/)
+    if (agent === 'codex') {
+      assert.equal(link.replyImages[1].path,'output/chart.png')
+      assert.match(link.replyImages[2].error,/未返回/)
+      assert.match(link.replyImages[3].error,/范围/)
+    } else assert.match(link.replyImages[1].error,/损坏|无效/)
+  } finally { await link.close() }
+}
+console.log('Agent 图片输出、文件边界、格式与内存限额通过。')
 
 for (const id of ['other', '', undefined, 'x'.repeat(513), 7]) {
   const { link, answer, next, events, calls } = fake('codex')
@@ -1060,6 +1153,10 @@ async function checkRestore() {
       if (method === 'turn/steer') reply({turnId:'step'})
       if (method === 'turn/start') {
         reply({turn:{id:'step'}})
+        if (params.input.some(row => row.type === 'image'))
+          send({method:'item/completed',params:{threadId,turnId:'step',item:{
+            type:'imageGeneration',id:'reply-chart',status:'completed',result:png,savedPath:join(root,'reply.png'),
+          }}})
         if (threadId === 'continued') send({method:'item/agentMessage/delta',params:{threadId,turnId:'step',itemId:'note',delta:'采样周期已核对。'}})
         complete = () => send({method:'turn/completed',params:{threadId,turn:{id:'step',status:'completed'}}})
         if (threadId === 'after-edit' || threadId === 'before-confirmation') {
@@ -1128,6 +1225,8 @@ async function checkRestore() {
     assert.deepEqual(history.turns.at(-1).steers,['不要改源文件'])
     await assert.rejects(host.request(client,steer), /已变化/)
     assert.deepEqual(history.turns[0].attachments,['a.c#L2-L2','wave.png'])
+    assert.equal(history.turns[0].replyImages[0].path,'reply.png')
+    assert.equal(history.turns.at(-1).replyImages,undefined)
     assert.ok(!JSON.stringify(history).includes('int reading = 3;'))
     assert.ok(!JSON.stringify(history).includes(picture))
     await host.shutdown()

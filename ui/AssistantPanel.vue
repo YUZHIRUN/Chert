@@ -1,6 +1,6 @@
 <script setup>
 import { DEFAULT_CHAT_FONT_SIZE, fontWheel } from './workbenchPreferences.js'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 import {
   ArrowDown, Check, CircleAlert, History, FileSearch, ArrowLeft, ChevronRight,
   Plus, ShieldCheck, Settings2, Pencil, X,
@@ -49,7 +49,7 @@ watch(alert, () => { expandedError.value = false })
 const queue = shallowRef([])
 const paused = ref(false)
 const following = ref(true)
-let nextId = 0, scrollFrame = 0
+let nextId = 0, scrollFrame = 0, lastAutoScroll = -1
 const approval = shallowRef(null)
 const fresh = ref(false)
 const session = ref('')
@@ -94,10 +94,12 @@ const steering = ref(false)
 const delivering = ref(false)
 const retry = shallowRef(null)
 const snapshots = new Map()
+const generated = shallowReactive(new Map())
 const sendingFiles = shallowRef()
 const picture = shallowRef(null)
 const pictureDialog = ref(null)
 const pictureSize = shallowRef(null)
+watch(project, () => { generated.clear(); picture.value = null })
 
 async function viewPicture(file) {
   pictureSize.value = null
@@ -170,6 +172,7 @@ function deleted(key, current, owner) {
   props.cache.unread.delete(props.cache.identity(project.value,owner,key))
   drafts.delete(key)
   for (const [id, snapshot] of snapshots) if (snapshot.session === key) snapshots.delete(id)
+  for (const [id, entry] of generated) if (entry.session === key) generated.delete(id)
   emit('forget', key)
   if (current) { connected.value = ''; change('deleted') }
 }
@@ -293,12 +296,17 @@ function bottom(force = false) {
   if (!following.value || scrollFrame) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
-    if (feed.value && following.value) feed.value.scrollTop = feed.value.scrollHeight
+    if (feed.value && following.value) {
+      feed.value.scrollTop = feed.value.scrollHeight
+      lastAutoScroll = feed.value.scrollTop
+    }
   })
 }
 
 function trackScroll() {
   const node = feed.value
+  // Image decoding can grow the feed between our scroll and Chromium's scroll event.
+  if (following.value && node.scrollTop === lastAutoScroll) return
   following.value = node.scrollHeight - node.scrollTop - node.clientHeight < 42
 }
 
@@ -338,7 +346,11 @@ async function reveal(path, line = 0, column = 1) {
       target = exact || matches[0] || target
     } catch (error) { alert.value = errorText(error); return }
   }
-  if (within(target,root)) emit('open-file', target, line, column)
+  if (!within(target,root)) return
+  try {
+    const file = await api.assistantMedia({action:'file',root,path:target})
+    if (root === project.value) emit('open-file', file, line, column)
+  } catch (error) { if (root === project.value) alert.value = errorText(error) }
 }
 
 async function history(offset, reuse = false, preferredAgent) {
@@ -634,6 +646,25 @@ function receive(event) {
     connected.value = ''
     return
   }
+  if (event.type === 'picture') {
+    // A short turn's IPC result can overtake its last image event. Only attach it
+    // to the matching request, including a turn that has just finished.
+    const active = pending.value && event.requestId === pending.value.requestId && event.agent === agent.value
+    const completed = !active && turns.value.findLast(turn => turn.requestId === event.requestId &&
+      turn.agent === event.agent && turn.replyImages?.some(image => image.id === event.image.id))
+    if (!active && !completed) return
+    if (event.file) {
+      generated.set(event.image.id,{file:event.file,session:completed?.session || session.value})
+      while (generated.size > 12 || [...generated.values()].reduce((size,entry) => size + entry.file.data.length,0) > 16 * 1024 * 1024)
+        generated.delete(generated.keys().next().value)
+    }
+    if (active) {
+      pending.value.replyImages ??= []
+      pending.value.replyImages.push(event.image)
+    }
+    bottom()
+    return
+  }
   if (event.agent !== agent.value || (event.requestId && event.requestId !== pending.value?.requestId)) return
   switch (event.type) {
     case 'steerReady': steering.value = event.enabled; break
@@ -918,12 +949,16 @@ async function run(action, item, refresh = false) {
       if (result.title) sessionTitle.value = result.title
       session.value = result.session || session.value
       if (session.value) localStorage.setItem('chert.assistant', logAgent.value)
+      for (const image of result.replyImages || []) {
+        const entry = generated.get(image.id)
+        if (entry) entry.session = result.session
+      }
       const turn = { ...pending.value, ...summary, steps:pending.value.steps ?? result.steps,
         duration:result.duration ?? performance.now() - pending.value.startedAt,
         changes:result.changes?.map(file => ({ ...pending.value.changes?.find(item => item.path === file.path), ...file })) ?? pending.value.changes }
       pending.value = null
       turns.value = [...turns.value, turn]
-      if (!props.visible && outcome === '已完成' && (turn.text?.trim() || turn.changes?.length)) emit('finished',root)
+      if (!props.visible && outcome === '已完成' && (turn.text?.trim() || turn.changes?.length || turn.replyImages?.length)) emit('finished',root)
       if (turns.value.length > 50 || turns.value.reduce((sum, item) => sum + item.text.length, 0) > 1024 * 1024)
         await history()
       fresh.value = false
@@ -931,7 +966,7 @@ async function run(action, item, refresh = false) {
   } catch (error) {
     if (root !== project.value) return
     connected.value = ''
-    if (pending.value?.text || pending.value?.steps?.length || pending.value?.changes?.length) {
+    if (pending.value?.text || pending.value?.replyImages?.length || pending.value?.steps?.length || pending.value?.changes?.length) {
       if (turns.value.length >= 50 && !turns.value[0].unsaved) before.value++
       turns.value = [...turns.value.slice(-49), { ...pending.value, duration:performance.now() - pending.value.startedAt,
         stopped:true, unsaved:true, key:previousTurn.value?.key || '' }]
@@ -1092,6 +1127,7 @@ watch(() => props.roots, roots => {
   for (const [key, entry] of drafts) if (!roots.includes(entry.root)) drafts.delete(key)
   if (project.value && roots.includes(project.value)) return
   snapshots.clear()
+  generated.clear()
   picture.value = null
   preview.value = null
   taskDraft = null
@@ -1192,7 +1228,7 @@ onBeforeUnmount(() => {
         <button v-if="preview.before" class="earlier" :disabled="opening" @click="navigate(preview,preview.before)">查看更早的消息</button>
         <div v-if="!preview.turns.length" class="empty"><AgentIcon :size="26"/></div>
         <AssistantReply :fold-process="foldProcess" v-for="turn in preview.turns" :key="turn.key" :turn="turn" :agent="turn.agent || preview.agent"
-          :pictures="snapshots.get(turn.key)?.attachments" @picture="viewPicture"
+          :pictures="snapshots.get(turn.key)?.attachments" :generated="generated" @picture="viewPicture"
           :project="project" :editable="false" @open-file="reveal" @review="file => review(turn,file)" @error="preparationError=$event"/>
       </template>
       <template v-else>
@@ -1202,7 +1238,7 @@ onBeforeUnmount(() => {
         <button v-if="!project" @click="emit('open-project')">打开工程</button>
       </div>
       <AssistantReply :fold-process="foldProcess" v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
-        :pictures="turn === pending ? sendingFiles : snapshots.get(turn.key)?.attachments" @picture="viewPicture"
+        :pictures="turn === pending ? sendingFiles : snapshots.get(turn.key)?.attachments" :generated="generated" @picture="viewPicture" @resize="bottom()"
         :editable="!disabled" @fork="fork(turn,index)" @retry="mode => editMessage(turn,mode)"
         :project="project" :live="turn === pending" @open-file="reveal" @review="file => review(turn, file)" @error="alert=$event"/>
       </template>

@@ -7,6 +7,7 @@ export type Turn = {
   agent?: Agent
   branch?: { session: string; title: string; turn: string; position: number }
   steers?: string[]
+  replyImages?: import('./assistantMedia.cjs').ReplyImage[]
   key: string; id: string; input: string; text: string; stopped: boolean; interrupted?: boolean; first: boolean
   session?: string; updated?: number; title?: string; attachments?: string[]; offsets?: (number | null)[]
 }

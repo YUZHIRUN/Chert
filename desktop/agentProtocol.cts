@@ -1,3 +1,4 @@
+import { inlinePicture, maxImageSize, projectPath, type ReplyImage } from './assistantMedia.cjs'
 import { TurnActivity, type Activity } from './assistantActivity.cjs'
 import { cursorCommand, cursorExecutable } from './cursorCli.cjs'
 import { deepseekExecutable, DeepSeekTools, type DeepSeekCli } from './deepseekCli.cjs'
@@ -73,6 +74,7 @@ type Pending = { method?: string; resolve: (value: Packet) => void; reject: (err
 type Approval = { id: RequestId; token: string; details: string; answer: (allow: boolean) => object }
 export type AgentEvent =
   | { type: 'activity'; activity: Activity }
+  | { type: 'picture'; image: ReplyImage; file?: ImageInput }
   | { type: 'text' | 'warning' | 'closed'; text: string }
   | { type: 'approval'; token: string; details: string }
   | { type: 'ready'; version: string }
@@ -114,10 +116,13 @@ export class AgentLink {
   private readonly changes = new Map<string, string>()
   private early: Packet[] = []
   private earlySize = 0
+  private earlyImageSize = 0
   private messageId = ''
   finalOffset?: number
   private canResume = false
   private images = false
+  private imageBytes = 0
+  replyImages: ReplyImage[] = []
   readonly controls: SessionControls
   readonly activity: TurnActivity
   get sessionKey() { return this.session }
@@ -166,9 +171,17 @@ export class AgentLink {
         while (!this.closed && offset < chunk.length) {
           const end = chunk.indexOf('\n', offset)
           this.frame += chunk.slice(offset, end < 0 ? chunk.length : end)
-          if (this.frame.length > 4 * 1024 * 1024) throw Error('助手单条消息超过限制。')
+          // A single 8 MiB image travels as base64 in one JSON line.
+          if (this.frame.length > 12 * 1024 * 1024) throw Error('助手单条消息超过限制。')
           if (end < 0) return
-          if (this.frame.trim()) this.receive(JSON.parse(this.frame))
+          if (this.frame.trim()) {
+            const packet = JSON.parse(this.frame)
+            if (this.frame.length > 4 * 1024 * 1024 &&
+                !(packet?.method === 'item/completed' && packet.params?.item?.type === 'imageGeneration') &&
+                !(packet?.method === 'session/update' && packet.params?.update?.content?.type === 'image'))
+              throw Error('助手单条消息超过限制。')
+            this.receive(packet)
+          }
           this.frame = ''
           offset = end + 1
         }
@@ -304,8 +317,11 @@ export class AgentLink {
     this.changes.clear()
     this.early = []
     this.earlySize = 0
+    this.earlyImageSize = 0
     this.messageId = ''
     this.finalOffset = undefined
+    this.imageBytes = 0
+    this.replyImages = []
     try {
       if (this.acp) {
         if (this.acpSteering) this.emit({ type: 'steerReady', enabled: true })
@@ -457,8 +473,11 @@ export class AgentLink {
         ['item/agentMessage/delta','turn/plan/updated','turn/completed','turn/diff/updated','error'].includes(method)
         || (['item/started','item/completed'].includes(method) && params.item?.type !== 'reasoning')
       )) {
-        this.earlySize += JSON.stringify(packet).length
-        if (this.earlySize > 2 * 1024 * 1024 || this.early.length >= 512) throw Error('回合确认前收到过多消息，请重试。')
+        if (method === 'item/completed' && params.item?.type === 'imageGeneration')
+          this.earlyImageSize += this.frame.length
+        else this.earlySize += this.frame.length
+        if (this.earlySize > 2 * 1024 * 1024 || this.earlyImageSize > 12 * 1024 * 1024 || this.early.length >= 512)
+          throw Error('回合确认前收到过多消息，请重试。')
         this.early.push(packet)
         return
       }
@@ -486,6 +505,8 @@ export class AgentLink {
       }
       if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text')
         this.append(update.content.text, typeof update.messageId === 'string' ? update.messageId : '')
+      if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'image')
+        this.outputImage(update.content.data, update.content.mimeType)
     } else if (!this.acp) {
       this.activity.codex(method, params, this.text.length)
       const item = params.item
@@ -506,10 +527,34 @@ export class AgentLink {
         this.append(item.text.slice(seen), item.id)
         this.items.delete(item.id)
       }
+      if (method === 'item/completed' && item?.type === 'imageGeneration')
+        this.outputImage(item.result, undefined, item.savedPath, !!item.failure || item.status === 'failed')
       if (method === 'item/started' && item?.type === 'fileChange') {
         if (this.changes.size < 8) this.changes.set(item.id, JSON.stringify(item.changes ?? []).slice(0, 8193))
       }
     }
+  }
+
+  private outputImage(data: unknown, mimeType?: unknown, saved?: unknown, failed = false) {
+    if (this.replyImages.length > 8) return
+    this.activity.flush()
+    this.flush()
+    const path = projectPath(this.root,saved)
+    const image: ReplyImage = { id:randomUUID(), at:this.text.length, path }
+    let file: ImageInput | undefined
+    if (this.replyImages.length === 8) image.error = '仅展示本轮前 8 张图片。'
+    else if (failed) image.error = '图片生成失败。'
+    else if (data) {
+      try {
+        const decoded = inlinePicture(data,mimeType,maxImageSize - this.imageBytes)
+        this.imageBytes += decoded.size
+        file = decoded.file
+      } catch (error) {
+        if (!path) image.error = error instanceof Error ? error.message : '无法读取图片。'
+      }
+    } else if (!path) image.error = saved ? '图片在工程范围之外。' : '助手未返回可预览的图片。'
+    this.replyImages.push(image)
+    this.emit({ type:'picture', image, file })
   }
 
   private beginTurn(id: unknown) {

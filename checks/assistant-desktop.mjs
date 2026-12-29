@@ -1774,6 +1774,208 @@ async function exerciseCursorUsage() {
   } finally {await app.close()}
 }
 
+async function exerciseMedia() {
+  const folder = join(root,'output')
+  await mkdir(folder, {recursive:true})
+  const files = {
+    'signal.csv':'Channel,Frequency (Hz),Period (ms),Amplitude (V)\nCH1,100,10,2.0\n',
+    'signal.tsv':'Channel\tMode\nCH1\tPWM\n',
+    'firmware.bin':Buffer.from([1,2,3,4,5]),
+    'firmware.hex':':051234000102030405A6\n:00000001FF\n',
+    'firmware.s19':'S0030000FC\nS10812340102030405A2\nS5030001FB\nS9030000FC\n',
+    'broken.png':'not an image',
+  }
+  for (const [name,data] of Object.entries(files)) await writeFile(join(folder,name),data)
+  const {app,page} = await launch('reply-images')
+  const panel = page.locator('#assistant-panel')
+  const chat = page.getByLabel('给助手发送消息')
+  const send = async text => { await chat.fill(text); await chat.press('Enter') }
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const network = []
+  await page.route(/^https?:/, route => { network.push(route.request().url()); return route.abort() })
+  try {
+    assert.equal(await page.evaluate(() => performance.getEntriesByType('resource')
+      .some(item => /AssistantPanel-.*\.js/.test(item.name))),false)
+    await page.evaluate(() => {
+      localStorage.setItem('chert.assistant.setup','1')
+      localStorage.setItem('chert.assistant','codex')
+      localStorage.setItem('chert.assistantWidth','420')
+    })
+    await app.evaluate(async ({BrowserWindow,ipcMain},folder) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      win.setSize(1340,866)
+      const fs = process.getBuiltinModule('node:fs/promises')
+      const {join} = process.getBuiltinModule('node:path')
+      await fs.writeFile(join(folder,'report.pdf'),await win.webContents.printToPDF({}))
+      const {PassThrough} = process.getBuiltinModule('node:stream')
+      const https = process.getBuiltinModule('node:https')
+      const module = process.getBuiltinModule('node:module')
+      globalThis.imageLoads = []
+      let file
+      https.get = (url,options,receive) => {
+        const stream = new PassThrough()
+        globalThis.imageLoads.push([url.hostname,Object.keys(options.headers)])
+        if (globalThis.imageLoads.length === 1) {
+          options.signal.addEventListener('abort',() => {
+            globalThis.cancelledImage = true
+            stream.destroy(Error('cancel'))
+          })
+        } else {
+          stream.statusCode = 200
+          stream.headers = {}
+          receive(stream)
+          stream.end(Buffer.from(file.data,'base64'))
+        }
+        return stream
+      }
+      module.syncBuiltinESMExports()
+      const turns = []
+      ipcMain.removeHandler('chert:assistant')
+      ipcMain.handle('chert:assistant',async ({sender},query) => {
+        const emit = data => sender.send('chert:assistantEvent',{root:query.root,agent:query.agent,requestId:query.requestId,...data})
+        if (query.action === 'history' && query.root.endsWith('OtherLab')) return {turns:[],before:0}
+        if (query.action === 'history') return {turns,before:0,session:turns.length ? 'signal' : ''}
+        if (query.action === 'preferences') return {access:'auto'}
+        if (query.action === 'catalog') return {models:[{id:'fixture',label:'本地回放',efforts:[]}],model:'fixture'}
+        if (query.action === 'usage') return {limits:[],at:Date.now()}
+        if (query.action !== 'send') return
+        const turn = {input:query.input,key:'turn-'+turns.length,session:'signal',model:'本地回放',duration:260,text:''}
+        const output = text => { emit({type:'text',text}); turn.text += text }
+        if (!turns.length) {
+          file = query.attachments[0]
+          await fs.writeFile(join(folder,'signal.png'),Buffer.from(file.data,'base64'))
+          output('通道 1 的周期是 **10 ms**，频率是 **100 Hz**。\n\n![通道 1 · 采样波形](output/sig')
+          await new Promise(resolve => { globalThis.finishImage = resolve })
+          output('nal.png)\n\n[采样数据](output/signal.csv) · [测量报告](output/report.pdf) · [固件](output/firmware.s19)')
+          await new Promise(resolve => { globalThis.finishText = resolve })
+          output('\n\n![外部示例](https://images.example.invalid/trace.png)')
+        } else {
+          turn.steps = [{kind:'read',status:'completed',label:'检查通道',at:0}]
+          output('已读取采样记录。')
+          const first = {at:turn.text.length,id:'native-1'}
+          // Exercise a last image arriving after the IPC turn result.
+          globalThis.deliverPicture = () => emit({type:'picture',image:first,file})
+          turn.finalOffset = turn.text.length
+          output('**采样结果** · 通道 1\n\n')
+          const second = {at:turn.text.length,id:'native-2',path:'output/signal.png'}
+          emit({type:'picture',image:second})
+          turn.replyImages = [first,second]
+          output('output/signal.tsv · output/firmware.bin · output/firmware.hex\n\n![损坏](output/broken.png)\n\n![缺少](output/missing.png)')
+        }
+        turns.push(turn)
+        return {...turn,connected:true}
+      })
+    },folder)
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText('浅色',{exact:true}).click()
+    await button(page,'Chert Agent').click()
+    await pastePicture(page)
+    await send('帮我分析采样波形，导出结果。')
+    const first = panel.locator('article').first()
+    await first.getByText(/通道 1 的周期/).waitFor()
+    assert.equal(await first.locator('.reply-image').count(),0)
+    await app.evaluate(() => globalThis.finishImage())
+    const local = first.locator('.thumbnail img').first()
+    await local.waitFor()
+    await local.evaluate(async el => { await el.decode(); el.dataset.identity = 'stream' })
+    await app.evaluate(() => globalThis.finishText())
+    const remote = first.locator('.reply-image').last()
+    await button(remote,'加载图片').waitFor()
+    assert.equal(await local.getAttribute('data-identity'),'stream')
+    assert.deepEqual(await app.evaluate(() => globalThis.imageLoads),[])
+    await page.mouse.move(15,240)
+    await panel.screenshot({path:join(output,'media-light.png')})
+    await local.click()
+    const dialog = page.getByRole('dialog',{name:'图片预览'})
+    await dialog.waitFor()
+    await dialog.getByText('1200 × 720').waitFor()
+    await dialog.evaluate(async node => {
+      await Promise.allSettled(node.getAnimations({subtree:true}).map(animation => animation.finished))
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    })
+    await page.screenshot({path:join(output,'media-full.png'),animations:'disabled'})
+    await page.keyboard.press('Escape')
+    await button(first,'打开 output/signal.png').click()
+    await page.getByRole('region',{name:'图片预览',exact:true}).getByRole('img').waitFor()
+    const openFile = async name => panel.locator('.source-link[data-path="output/'+name+'"]').click()
+    await openFile('report.pdf')
+    await page.locator('.pdf-paper[aria-busy="false"] canvas').first().waitFor()
+    await openFile('firmware.s19')
+    const firmware = page.getByRole('region',{name:'固件预览'})
+    await firmware.getByText('校验通过').waitFor()
+    await openFile('signal.csv')
+    const table = page.getByRole('region',{name:'表格预览'})
+    await table.getByText('2.0',{exact:true}).waitFor()
+    await button(page,'切换主题').click()
+    await page.locator('.theme-menu').getByText('深色',{exact:true}).click()
+    await page.screenshot({path:join(output,'media-dark.png')})
+    await button(remote,'加载图片').click()
+    await button(remote,'取消加载图片').waitFor()
+    await button(remote,'取消加载图片').click()
+    assert.equal(await app.evaluate(()=>globalThis.cancelledImage),true)
+    await button(remote,'加载图片').click()
+    await remote.locator('img').waitFor()
+    assert.deepEqual(await app.evaluate(()=>globalThis.imageLoads),Array(2).fill(['images.example.invalid',['Accept']]))
+    await send('对照这两张图，附上其他格式。')
+    const last = panel.locator('article').nth(1)
+    await last.getByTitle('展开过程').waitFor()
+    await app.evaluate(()=>globalThis.deliverPicture())
+    await last.getByText(/找不到工程文件/).waitFor()
+    await last.getByText(/图片损坏/).waitFor()
+    await page.waitForFunction(() => {
+      const feed = document.querySelector('.thread')
+      return feed.scrollHeight - feed.clientHeight - feed.scrollTop < 3
+    })
+    assert.equal(await last.locator('.reply-image').count(),4)
+    const pictures = last.locator('.thumbnail img')
+    await pictures.nth(1).waitFor()
+    assert.deepEqual(await last.locator('.timeline > *').evaluateAll(nodes => nodes.slice(0,3).map(n=>n.tagName)),['SPAN','DIV','SPAN'])
+    await last.getByTitle('展开过程').click()
+    await last.getByText('已读取采样记录。').waitFor()
+    await last.getByTitle('收起过程').click()
+    await openFile('signal.tsv')
+    await table.getByText('PWM',{exact:true}).waitFor()
+    await openFile('firmware.bin')
+    await firmware.getByText('BIN',{exact:true}).waitFor()
+    await openFile('firmware.hex')
+    await firmware.getByText('Intel HEX').waitFor()
+    await button(page,'Chert Agent').click()
+    await panel.locator('.reply-image').first().waitFor({state:'detached'})
+    await button(page,'Chert Agent').click()
+    await first.scrollIntoViewIfNeeded()
+    await local.waitFor()
+    await button(remote,'加载图片').waitFor()
+    assert.equal(await app.evaluate(()=>globalThis.imageLoads.length),2)
+    await page.getByRole('separator',{name:'调整助手宽度'}).press('Home')
+    await first.scrollIntoViewIfNeeded()
+    await local.evaluate(image=>image.decode())
+    assert.equal(await panel.locator('.thread').evaluate(el => el.scrollWidth > el.clientWidth + 1),false)
+    await panel.screenshot({path:join(output,'media-narrow.png')})
+    const other = join(temp,'OtherLab')
+    await mkdir(other,{recursive:true})
+    await app.evaluate(({dialog},path) => {
+      dialog.showOpenDialog = async () => ({canceled:false,filePaths:[path]})
+    },other)
+    await button(page,'文件').click()
+    await page.getByRole('menuitem',{name:/打开工程/}).click()
+    await page.locator('.project-chip').filter({hasText:'OtherLab'}).waitFor()
+    await first.waitFor({state:'detached'})
+    const staleRoot = await page.evaluate(async root=>{
+      try { await window.chert.assistantMedia({action:'image',root,path:'output/signal.png'});return true }
+      catch {return false}
+    },root)
+    assert.equal(staleRoot,false)
+    assert.deepEqual(network,[])
+    assert.deepEqual(errors,[])
+    console.log('Agent 按需加载、图片、流式多图与折叠、历史重开、窄栏与工程切换、外链离线回放与取消、PDF/CSV/TSV/BIN/HEX/S19 跳转通过。')
+  } catch (error) {
+    console.error((await panel.innerText()).slice(-480))
+    await page.screenshot({path:join(output,'media-failure.png')})
+    throw error
+  } finally { await app.close() }
+}
+
 async function exerciseConversation() {
   await mkdir(join(root,'tests'),{recursive:true})
   await mkdir(join(root,'include'),{recursive:true})
@@ -3166,7 +3368,8 @@ async function cleanCli(agent) {
 }
 
 try {
-  if (process.argv.includes('--clean-trae') || process.argv.includes('--live-trae')) await traeDesktop(process.argv.includes('--clean-trae'))
+  if (process.argv.includes('--media')) await exerciseMedia()
+  else if (process.argv.includes('--clean-trae') || process.argv.includes('--live-trae')) await traeDesktop(process.argv.includes('--clean-trae'))
   else if (process.argv.includes('--clean-kimi')) await cleanCli('kimi')
   else if (process.argv.includes('--clean-deepseek')) await cleanCli('deepseek')
   else if (process.argv.includes('--live-cursor-usage')) await liveCursorUsage()
@@ -3187,8 +3390,9 @@ try {
   else if (process.argv.includes('--history')) await exerciseHistory()
   else if (process.argv.includes('--switch')) await switchAgents()
   else if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) await exercise()
-  if (!['--live-trae','--clean-trae','--clean-kimi','--clean-deepseek','--reliability','--discovery','--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
+  if (!['--media','--live-trae','--clean-trae','--clean-kimi','--clean-deepseek','--reliability','--discovery','--background','--context','--review','--switch','--continuity','--live-continuity','--history','--live-review','--live-models','--clean-cursor','--cursor-usage','--live-cursor-usage'].some(flag => process.argv.includes(flag)) && (!live || process.argv.includes('--sample'))) {
     if (!process.argv.includes('--sample') && !process.argv.includes('--stream')) {
+      await exerciseMedia()
       await exerciseCursorUsage()
       await exerciseContinuity()
       await exerciseBackground()
