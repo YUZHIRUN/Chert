@@ -1253,7 +1253,7 @@ async function closeWindow(state: WindowState) {
 }
 function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) {
   const opensText = (path: string) => !imageTypes.has(extname(path).toLowerCase()) &&
-    !isFirmware(path) && !isIarProject(path)
+    !isFirmware(path) && !/\.(csv|tsv)$/i.test(path) && !isIarProject(path)
   const preloadEditor = record.permittedFiles.some(opensText) || files.some(opensText)
   const win = new BrowserWindow({
     width: 1240,

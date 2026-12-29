@@ -34,6 +34,7 @@ import {
   Monitor,
   PanelsTopLeft,
   Columns2,
+  Table2,
   Eye,
   Terminal as TerminalIcon,
   GitBranch,
@@ -83,6 +84,8 @@ const CodePane = defineAsyncComponent(loadEditor)
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
 const FirmwarePreview = defineAsyncComponent(() => import('./FirmwarePreview.vue'))
 const firmwareViews = new Map()
+const TablePreview = defineAsyncComponent(() => import('./TablePreview.vue'))
+const tableViews = new Map()
 const ImagePreview = defineAsyncComponent(() => import('./ImagePreview.vue'))
 const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
 const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'))
@@ -313,7 +316,10 @@ const documentFor = (tab) => tab?.gitDiff ? tab.sourceDocument : tab
 const activeDocument = computed(() => documentFor(active.value))
 const showingImage = (tab) => !!tab?.image && !tab.imageSource
 const nonText = (tab) => !!tab?.firmware || (!!tab?.image && tab.image !== 'SVG')
-const previewOnly = (tab) => !!tab?.firmware || showingImage(tab)
+const isTable = tab => !!tab?.path && !tab.gitDiff && /\.(csv|tsv)$/i.test(tab.path)
+const showingTable = group => isTable(byId(group.activeId)) && !group.views[group.activeId]?.tableSource
+const previewOnly = (tab, group = focusedGroup.value) => !!tab?.firmware || showingImage(tab) ||
+  (tab?.id === group.activeId && showingTable(group))
 const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiffView = defineAsyncComponent(() => import('./GitDiffView.vue'))
 const GitConflictView = defineAsyncComponent(() => import('./GitConflictView.vue'))
@@ -909,7 +915,7 @@ function activate(tab, group = focusedGroup.value, preview = false) {
       const editor = editors.get(group.id)
       if (editor) editor.focus()
       else document.getElementById('editor-group-' + group.id)?.querySelector('.git-diff')?.focus()
-    } else if (previewOnly(tab)) {
+    } else if (previewOnly(tab, group)) {
       document.getElementById('editor-group-' + group.id)?.querySelector('.tab-current button')?.focus()
     } else if (markdownMode(group) === 'preview') {
       document
@@ -1162,6 +1168,7 @@ function switchKeyUp(event) {
 function place(tab, line, column, match, viewport) {
   if (activeId.value !== tab.id || nonText(tab)) return
   if (tab.image === 'SVG') tab.imageSource = true
+  if (showingTable(focusedGroup.value)) setTableSource(focusedGroup.value, true)
   if (markdownMode(focusedGroup.value) === 'preview') setMarkdownMode(focusedGroup.value, 'split')
   pendingJump = { id: tab.id, line, column, match, viewport }
   nextTick(flushJump)
@@ -1170,7 +1177,8 @@ function flushJump() {
   if (!pane.value || pendingJump?.id !== activeId.value) return
   const point = pendingJump
   pendingJump = null
-  pane.value.jump(point.line, point.column, point.match, point.viewport)
+  if (point.replace) pane.value.replace()
+  else pane.value.jump(point.line, point.column, point.match, point.viewport)
 }
 watch([activeId, focusedId], async () => {
   await nextTick()
@@ -1180,6 +1188,7 @@ watch([activeId, focusedId], async () => {
 })
 watch(pane, flushJump, { flush: 'post' })
 function showLineBar() {
+  if (showingTable(focusedGroup.value)) return tableViews.get(focusedId.value)?.jump()
   if (active.value?.firmware) return firmwareViews.get(focusedId.value)?.jump()
   if (!active.value || showingImage(active.value)) return
   lineInput.value = String(pos.value.line)
@@ -1647,6 +1656,7 @@ async function closeTabs(selections, { confirmDiscard, beforeDetach } = {}) {
 }
 async function save(asNew = false, tab = activeDocument.value, convertTo) {
   if (!tab || nonText(tab) || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
+  if (isTable(tab) && !asNew && !tab.dirty && !convertTo) return
   if (!asNew && (tab.missing || tab.conflict)) {
     throw Error('文件已被其他程序修改或移除。请保留当前编辑并另存为。')
   }
@@ -2357,6 +2367,12 @@ async function jumpFragment(hit) {
   if (hit.large) searchPanel.value?.activate(hit)
   else await jumpMatch(hit)
 }
+function setTableSource(group, source) {
+  const id = group.activeId
+  lineBar.value = false
+  group.views[id] = { ...group.views[id], tableSource: source }
+  scheduleSession()
+}
 function markdownMode(group) {
   return byId(group.activeId)?.language === 'markdown'
     ? group.views[group.activeId]?.markdownMode || 'preview'
@@ -2368,6 +2384,12 @@ function setMarkdownMode(group, mode) {
   scheduleSession()
 }
 async function searchCurrentFile(replace = false) {
+  if (showingTable(focusedGroup.value)) {
+    if (!replace) return tableViews.get(focusedId.value)?.find()
+    setTableSource(focusedGroup.value, true)
+    pendingJump = { id: activeId.value, replace: true }
+    return nextTick(flushJump)
+  }
   if (active.value?.firmware) return firmwareViews.get(focusedId.value)?.find()
   if (showingImage(active.value)) return
   const group = focusedGroup.value
@@ -3416,7 +3438,7 @@ onBeforeUnmount(() => {
                 @location="(location, origin) => safe(() => jumpSymbolLocation(group, location, origin))"
               >
                 <template #actions>
-                  <GitBlame v-if="!previewOnly(byId(group.activeId)) && markdownMode(group) !== 'preview' && blameRepository(byId(group.activeId))" :key="group.activeId"
+                  <GitBlame v-if="!previewOnly(byId(group.activeId), group) && markdownMode(group) !== 'preview' && blameRepository(byId(group.activeId))" :key="group.activeId"
                     :line="group.position?.line || 1"
                     :column="group.position?.column || 1"
                     :pointer="group.blamePoint"
@@ -3427,6 +3449,14 @@ onBeforeUnmount(() => {
                     :request="(line) => blameLine(byId(group.activeId), line)"
                     @toggle="(opened) => { group.blamePoint = null; group.blameTabId = opened ? group.activeId : null; editors.get(group.id)?.focus() }"
                     @commit="showBlameCommit" @error="(error) => notify(gitProblem(error, 'blame'))" />
+                  <div v-if="isTable(byId(group.activeId))" class="markdown-tools table-tools" role="group" aria-label="表格显示方式">
+                    <button type="button" :aria-pressed="showingTable(group)" title="表格预览" @click="setTableSource(group, false)">
+                      <Table2 :size="14" />表格
+                    </button>
+                    <button type="button" :aria-pressed="!showingTable(group)" title="查看和编辑原文" @click="setTableSource(group, true)">
+                      <FileText :size="14" />原文
+                    </button>
+                  </div>
                   <div v-if="byId(group.activeId).image === 'SVG'" class="markdown-tools">
                     <button type="button"
                       aria-label="SVG 图片预览"
@@ -3493,6 +3523,14 @@ onBeforeUnmount(() => {
                 :missing="byId(group.activeId).missing"
                 :draft="byId(group.activeId).image === 'SVG' && byId(group.activeId).dirty
                   ? textOf(byId(group.activeId)) : null"
+              />
+              <TablePreview
+                v-else-if="showingTable(group)"
+                :key="group.activeId"
+                :ref="(view) => view ? tableViews.set(group.id, view) : tableViews.delete(group.id)"
+                :group="group"
+                :tab="byId(group.activeId)"
+                @source="(line) => line ? place(byId(group.activeId), line - 1, 0) : setTableSource(group, true)"
               />
               <MarkdownLayout v-else :mode="markdownMode(group)" :controls="'markdown-source-' + group.id">
                 <CodePane
@@ -3639,6 +3677,11 @@ onBeforeUnmount(() => {
         >Vim · {{ focusedGroup.vimStatus }}</span
       >
       <span v-if="showingImage(activeDocument)">{{ activeDocument.image }} · 图片</span>
+      <template v-else-if="showingTable(focusedGroup)">
+        <span>{{ activeDocument.eol }}</span>
+        <button class="indentation-status" type="button" title="选择文件编码" @click="openPicker('encoding')">{{ activeDocument.encoding }}</button>
+        <span>{{ activeDocument.path.slice(-3).toUpperCase() }}</span>
+      </template>
       <template v-else-if="activeDocument && !activeDocument.firmware"
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
         ><button type="button" class="indentation-status" aria-label="设置文件缩进"
@@ -3817,6 +3860,16 @@ onBeforeUnmount(() => {
   padding: 0;
   border-radius: 5px;
   color: var(--muted);
+}
+.markdown-tools.table-tools button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: auto;
+  white-space: nowrap;
+  padding-inline: 7px;
+  font-size: 12px;
 }
 .markdown-tools button:hover {
   color: var(--accent-text);

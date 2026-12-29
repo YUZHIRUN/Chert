@@ -148,6 +148,7 @@ export function useEditorGroups(tabs) {
         }
         if (['source', 'split', 'preview'].includes(position.markdownMode))
           memo.markdownMode = position.markdownMode
+        if (position.tableSource === true) memo.tableSource = true
         group.views[id] = memo
       }
       if (entry.id === session.focusedGroup) selected = group.id
