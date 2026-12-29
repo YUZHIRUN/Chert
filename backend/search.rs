@@ -869,7 +869,11 @@ pub(crate) fn find_with_index(
                         return Ok(None);
                     }
                     let path = entry.path();
-                    if request.documents.contains_key(path) {
+                    if request.documents.contains_key(path)
+                        || path.extension().is_some_and(|ext| {
+                            ext.eq_ignore_ascii_case(std::ffi::OsStr::new("pdf"))
+                        })
+                    {
                         return Ok(None);
                     }
                     let file = File::open(path)?;

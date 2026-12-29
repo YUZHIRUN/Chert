@@ -605,6 +605,31 @@ handle('imagePreview', async (state, path: string) => {
   return readImage(path, 32)
 })
 
+handle('pdfRange', async (state, path: string, start: number, length: number, version?: string) => {
+  if (!state.workspace.opened.has(path) || extname(path).toLowerCase() !== '.pdf' ||
+      relative(path, await realpath(path)) !== '') throw Error('请先打开 PDF 文件。')
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isInteger(length) || length < 1 || length > 1024 * 1024)
+    throw Error('PDF 读取范围无效。')
+  const file = await openHandle(path, 'r')
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || info.size > 512 * 1024 * 1024) throw Error('仅支持不超过 512 MiB 的 PDF 文件。')
+    if (!info.size) throw Error('PDF 文件为空。')
+    const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join('-')
+    if (version !== undefined && stamp !== version) throw Error('PDF 已更新，请重新加载。')
+    if (start >= info.size) throw Error('PDF 读取范围无效。')
+    const bytes = new Uint8Array(Math.min(info.size - start, length))
+    for (let offset = 0; offset < bytes.length;) {
+      const result = await file.read(bytes, offset, bytes.length - offset, start + offset)
+      if (!result.bytesRead) throw Error('PDF 读取不完整，请重新加载。')
+      offset += result.bytesRead
+    }
+    return { bytes: bytes.buffer, size: info.size, version: stamp }
+  } finally {
+    await file.close()
+  }
+})
+
 const firmwareExtensions = ['bin', 'hex', 'ihex', 's19', 's28', 's37', 'srec', 'mot', 's1', 's2', 's3']
 const isFirmware = (path: string) => firmwareExtensions.includes(extname(path).slice(1).toLowerCase())
 
@@ -1253,7 +1278,7 @@ async function closeWindow(state: WindowState) {
 }
 function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) {
   const opensText = (path: string) => !imageTypes.has(extname(path).toLowerCase()) &&
-    !isFirmware(path) && !/\.(csv|tsv)$/i.test(path) && !isIarProject(path)
+    !isFirmware(path) && !/\.(pdf|csv|tsv)$/i.test(path) && !isIarProject(path)
   const preloadEditor = record.permittedFiles.some(opensText) || files.some(opensText)
   const win = new BrowserWindow({
     width: 1240,

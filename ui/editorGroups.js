@@ -149,6 +149,12 @@ export function useEditorGroups(tabs) {
         if (['source', 'split', 'preview'].includes(position.markdownMode))
           memo.markdownMode = position.markdownMode
         if (position.tableSource === true) memo.tableSource = true
+        if (Number.isSafeInteger(position.pdfPage) && position.pdfPage > 0) {
+          memo.pdfPage = position.pdfPage
+          if (Number.isFinite(position.pdfOffset)) memo.pdfOffset = Math.max(0, Math.min(1, position.pdfOffset))
+          if (['width', 'page'].includes(position.pdfZoom) || (Number.isFinite(position.pdfZoom) &&
+              position.pdfZoom >= 0.25 && position.pdfZoom <= 4)) memo.pdfZoom = position.pdfZoom
+        }
         group.views[id] = memo
       }
       if (entry.id === session.focusedGroup) selected = group.id

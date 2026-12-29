@@ -84,6 +84,8 @@ const CodePane = defineAsyncComponent(loadEditor)
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
 const FirmwarePreview = defineAsyncComponent(() => import('./FirmwarePreview.vue'))
 const firmwareViews = new Map()
+const PdfPreview = defineAsyncComponent(() => import('./PdfPreview.vue'))
+const pdfViews = new Map()
 const TablePreview = defineAsyncComponent(() => import('./TablePreview.vue'))
 const tableViews = new Map()
 const ImagePreview = defineAsyncComponent(() => import('./ImagePreview.vue'))
@@ -315,10 +317,10 @@ watch(() => active.value?.path, (path) => {
 const documentFor = (tab) => tab?.gitDiff ? tab.sourceDocument : tab
 const activeDocument = computed(() => documentFor(active.value))
 const showingImage = (tab) => !!tab?.image && !tab.imageSource
-const nonText = (tab) => !!tab?.firmware || (!!tab?.image && tab.image !== 'SVG')
+const nonText = (tab) => !!tab?.pdf || !!tab?.firmware || (!!tab?.image && tab.image !== 'SVG')
 const isTable = tab => !!tab?.path && !tab.gitDiff && /\.(csv|tsv)$/i.test(tab.path)
 const showingTable = group => isTable(byId(group.activeId)) && !group.views[group.activeId]?.tableSource
-const previewOnly = (tab, group = focusedGroup.value) => !!tab?.firmware || showingImage(tab) ||
+const previewOnly = (tab, group = focusedGroup.value) => !!tab?.pdf || !!tab?.firmware || showingImage(tab) ||
   (tab?.id === group.activeId && showingTable(group))
 const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiffView = defineAsyncComponent(() => import('./GitDiffView.vue'))
@@ -1188,6 +1190,7 @@ watch([activeId, focusedId], async () => {
 })
 watch(pane, flushJump, { flush: 'post' })
 function showLineBar() {
+  if (active.value?.pdf) return pdfViews.get(focusedId.value)?.jump()
   if (showingTable(focusedGroup.value)) return tableViews.get(focusedId.value)?.jump()
   if (active.value?.firmware) return firmwareViews.get(focusedId.value)?.jump()
   if (!active.value || showingImage(active.value)) return
@@ -1243,6 +1246,7 @@ function documentFrom(data) {
       indentationOverride: null,
       version: data.version,
       firmware: data.firmware,
+      pdf: data.pdf,
       image: data.image,
       imageSource: false,
       fileRevision: 0,
@@ -1704,7 +1708,7 @@ function remapTabs(from, target) {
     const previousName = tab.name
     tab.path = target + tab.path.slice(from.length)
     tab.name = fileName(tab.path)
-    if ([previousName, tab.name].some(name => ['image', 'firmware'].includes(fileBadge(name).kind)) &&
+    if ([previousName, tab.name].some(name => ['image', 'firmware', 'pdf'].includes(fileBadge(name).kind)) &&
         previousName.split('.').at(-1)?.toLowerCase() !== tab.name.split('.').at(-1)?.toLowerCase())
       tab.previewTypeChanged = true
     const language = languageOf(tab.path)
@@ -1757,6 +1761,7 @@ async function syncFile(tab, reopen) {
     if (tab.image !== data.image) tab.imageSource = false
     tab.image = data.image
     tab.firmware = data.firmware
+    tab.pdf = data.pdf
     tab.previewTypeChanged = false
     tab.text = data.text ?? ''
     tab.detectedIndentation = detectIndentation(tab.text)
@@ -2384,6 +2389,7 @@ function setMarkdownMode(group, mode) {
   scheduleSession()
 }
 async function searchCurrentFile(replace = false) {
+  if (active.value?.pdf) return pdfViews.get(focusedId.value)?.find()
   if (showingTable(focusedGroup.value)) {
     if (!replace) return tableViews.get(focusedId.value)?.find()
     setTableSource(focusedGroup.value, true)
@@ -2491,6 +2497,7 @@ const openSymbols = () => openPicker('symbols')
 const openCommands = () => openPicker('commands')
 const openSnippets = () => openPicker('snippets')
 const openOutline = () => {
+  if (active.value?.pdf) return pdfViews.get(focusedId.value)?.toggleOutline()
   if (!previewOnly(active.value)) navigation.get(focusedId.value)?.showOutline()
 }
 function editorMenuRows(edits) {
@@ -2581,8 +2588,9 @@ const menuItems = computed(() => ({
     ['返回上一个代码位置', 'Alt+←', () => queueCodeHistory(-1), !codeBack.value.length],
     ['前进到下一个代码位置', 'Alt+→', () => queueCodeHistory(1), !codeForward.value.length],
     ['工程符号搜索…', 'Ctrl+T', openSymbols, !root.value],
-    ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value || previewOnly(active.value)],
-    [active.value?.firmware ? '跳转到地址…' : '跳转到行…', 'Ctrl+G', showLineBar, !active.value || showingImage(active.value)],
+    [active.value?.pdf ? 'PDF 目录' : '当前文件大纲…', 'Ctrl+F12', openOutline,
+      !active.value || (!active.value.pdf && previewOnly(active.value))],
+    [active.value?.pdf ? '跳转到页…' : active.value?.firmware ? '跳转到地址…' : '跳转到行…', 'Ctrl+G', showLineBar, !active.value || showingImage(active.value)],
     ['跳转到定义', 'F12', definition, !active.value || !root.value || previewOnly(active.value)],
     ['跳转到实现', 'Alt+F12', implementation, !canNavigate(active.value, 'implementation')],
     ['查找引用…', 'Shift+F12', showReferences, !canNavigate(active.value, 'references')],
@@ -3507,8 +3515,16 @@ onBeforeUnmount(() => {
                   <X :size="15" />
                 </button>
               </form>
+              <PdfPreview
+                v-if="byId(group.activeId).pdf"
+                :key="group.activeId"
+                :ref="(view) => view ? pdfViews.set(group.id, view) : pdfViews.delete(group.id)"
+                :group="group"
+                :tab="byId(group.activeId)"
+                @position="scheduleSession"
+              />
               <FirmwarePreview
-                v-if="byId(group.activeId).firmware"
+                v-else-if="byId(group.activeId).firmware"
                 :key="group.activeId"
                 :ref="(view) => view ? firmwareViews.set(group.id, view) : firmwareViews.delete(group.id)"
                 :tab="byId(group.activeId)"
@@ -3677,6 +3693,7 @@ onBeforeUnmount(() => {
         >Vim · {{ focusedGroup.vimStatus }}</span
       >
       <span v-if="showingImage(activeDocument)">{{ activeDocument.image }} · 图片</span>
+      <span v-else-if="activeDocument?.pdf">PDF</span>
       <template v-else-if="showingTable(focusedGroup)">
         <span>{{ activeDocument.eol }}</span>
         <button class="indentation-status" type="button" title="选择文件编码" @click="openPicker('encoding')">{{ activeDocument.encoding }}</button>

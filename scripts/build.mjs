@@ -72,7 +72,7 @@ export function buildDevelopmentApp({ onlyIfNeeded = false } = {}) {
     .filter(name => name.endsWith('.cts')).map(name => join('dist-shell', name.slice(0, -4) + '.cjs'))
   const registry = 'desktop/languages.ts'
   const shell = needsBuild(['desktop', 'tsconfig.json', ...packageInputs], [...shellOutputs, 'dist-shell/languages.js'])
-  const uiOutputs = ['dist/index.html', 'dist/chert-window.png', 'dist/language-licenses.txt']
+  const uiOutputs = ['dist/index.html', 'dist/chert-window.png', 'dist/language-licenses.txt', 'dist/pdf/LICENSE']
   if (windows) {
     for (const file of readdirSync('public/terminal/posh-git', { recursive: true, withFileTypes: true })) {
       if (file.isFile()) uiOutputs.push(join('dist', relative('public', join(file.parentPath, file.name))))

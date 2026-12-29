@@ -254,6 +254,9 @@ impl Workspace {
             return Err("冲突：文件已移动或删除，请重新搜索。".into());
         }
         let path = self.tree_target(&request.path, false)?;
+        if crate::streamed_format(&path) == Some("PDF") {
+            return Err("PDF 文件以只读方式打开。".into());
+        }
         let root = self
             .containing_root(&request.path)
             .ok_or("只能替换工程内的文件。")?;

@@ -374,7 +374,7 @@ defineExpose({ showOutline, showReferences, showDefinitions, dismissLocations })
     <span v-else-if="externalDirectory" class="external-directory" :title="externalDirectory">{{
       externalDirectory
     }}</span>
-    <span v-if="tab.image && !tab.imageSource" class="crumb-file" :title="tab.path">
+    <span v-if="tab.pdf || (tab.image && !tab.imageSource)" class="crumb-file" :title="tab.path">
       <FileGlyph :name="tab.name" :size="13" /><span>{{ tab.name }}</span>
     </span>
     <button

@@ -18,6 +18,7 @@ const fileTypes = [
   ['vue', 'mint', 'V', 'vue'],
   ['html', 'copper', 'markup', 'html htm'],
   ['css', 'lilac', 'hash', 'css scss sass less'],
+  ['pdf', 'rose', 'PDF', 'pdf'],
   ['table', 'mint', 'grid', 'csv tsv'],
   ['firmware', 'copper', '01', 'bin hex ihex s19 s28 s37 srec mot s1 s2 s3'],
   ['database', 'amber', 'database', 'sql db sqlite sqlite3'],
