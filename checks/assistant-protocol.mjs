@@ -9,7 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import childProcess, { execFileSync } from 'node:child_process'
 import { mock } from 'node:test'
 import { readDocument } from '../dist-shell/assistantDocuments.cjs'
-import { AgentLink, launchOptions } from '../dist-shell/agentProtocol.cjs'
+import { AgentLink, agents, launchOptions } from '../dist-shell/agentProtocol.cjs'
 import { deepseekExecutable } from '../dist-shell/deepseekCli.cjs'
 import { TurnReview } from '../dist-shell/assistantReview.cjs'
 import { cursorCommand, cursorExecutable, loginAgent } from '../dist-shell/cursorCli.cjs'
@@ -1387,6 +1387,90 @@ async function checkReferencesAndDrafts() {
   other.drafts.delete('id')
   assert.equal(archiveDrafts(other),undefined)
   console.log('选区边界、换行、同文件单次读取、缺失和超长、跨助手草稿隔离及附件脱敏通过。')
+}
+
+async function checkSessionRecovery(agent, scenario) {
+  const names = { deepseek:'deepseek-harness-acp', kimi:'Kimi Code CLI', trae:'traecli-acp', cursor:'Cursor', antigravity:'Antigravity' }
+  const codex = agent === 'codex'
+  const { link, child, answer, send, next, update, calls } = fake(agent)
+  try {
+    const rejected = ['incompatible', 'auth', 'wrong-session'].includes(scenario)
+    const opening = link.connect('session')
+    const handshake = rejected ? assert.rejects(opening) : opening
+    const session = scenario === 'wrong-session' ? 'other' : 'session'
+    if (codex) {
+      answer(1, {})
+      answer((await next('account/read')).id, scenario === 'auth' ? { requiresOpenaiAuth:true } : { account:{ type:'chatgpt' } })
+      if (scenario !== 'auth') answer((await next('thread/resume')).id, {
+        thread:{ id:session }, cwd:process.cwd(), sandbox:{ type:scenario === 'incompatible' ? 'unknown' : 'readOnly' },
+        approvalPolicy:'on-request', approvalsReviewer:'user',
+      })
+    } else {
+      answer(1, {
+        protocolVersion:scenario === 'incompatible' ? 55 : 1, agentInfo:{ name:names[agent] },
+        authMethods:[{ id:'cursor_login' }], agentCapabilities:{ sessionCapabilities:{ resume:{} } },
+      })
+      if (scenario !== 'incompatible') {
+        if (agent === 'cursor') answer((await next('authenticate')).id, {})
+        const { id } = await next('session/resume')
+        if (scenario === 'auth') send({ id, error:{ code:-32000, message:'Authentication required' } })
+        else answer(id, { sessionId:session, configOptions:[{ id:'mode', category:'mode', currentValue:'default' }] })
+      }
+    }
+    await handshake
+    const method = codex ? 'turn/start' : 'session/prompt'
+    assert.equal(calls.some(packet => packet.method === method), false)
+    assert.equal(link.connected, !rejected)
+    if (rejected) return
+
+    const request = link.prompt('读取示例')
+    const fails = ['crash', 'malformed', 'size', 'offline'].includes(scenario)
+    const done = fails ? assert.rejects(request) : request
+    const outgoing = await next(method)
+    if (codex) answer(outgoing.id, { turn:{ id:'now' } })
+    const append = (delta, threadId = 'session') => codex
+      ? send({ method:'item/agentMessage/delta', params:{ threadId, turnId:'now', itemId:'item', delta } })
+      : update(delta, threadId)
+    const complete = cancelled => codex
+      ? send({ method:'turn/completed', params:{ threadId:'session', turn:{ id:'now', status:cancelled ? 'interrupted' : 'completed' } } })
+      : answer(outgoing.id, { stopReason:cancelled ? 'cancelled' : 'end_turn' })
+    if (scenario === 'crash') child.emit('exit', 1)
+    else if (scenario === 'malformed') child.stdout.write('bad\n')
+    else if (scenario === 'size') append('X'.repeat(524289))
+    else if (scenario === 'offline') {
+      append('已收到')
+      child.stdout.end()
+    } else if (scenario === 'interrupted') {
+      link.stop()
+      if (codex) answer((await next('turn/interrupt')).id, {})
+      else await next('session/cancel')
+      append('已取消')
+      complete(true)
+    } else {
+      append('无关消息', 'other')
+      const count = scenario === 'recovered' ? 1500 : 1
+      for (let index = 0; index < count; index++) append('答')
+      complete(false)
+    }
+    await done
+    if (scenario === 'interrupted') {
+      assert.equal(link.stopped, true)
+      assert.equal(link.response, '')
+    } else if (!fails) {
+      append('迟到')
+      assert.equal(link.response, scenario === 'recovered' ? '答'.repeat(1500) : '答')
+    }
+    assert.equal(calls.filter(packet => packet.method === method).length, 1)
+  } finally {
+    await link.close()
+  }
+}
+
+for (const agent of Object.keys(agents)) {
+  for (const scenario of ['incompatible', 'auth', 'wrong-session', 'late', 'interrupted', 'malformed', 'size', 'offline', 'crash', 'recovered']) {
+    await checkSessionRecovery(agent, scenario)
+  }
+  console.log(agent, '本地会话恢复与异常回放 10 项通过。')
 }
 
 await checkReferencesAndDrafts()
