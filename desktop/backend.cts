@@ -26,7 +26,10 @@ function launch(onLanguageEvent: (packet: LanguageEvent) => void) {
       onSearchBatch?: (batch: SearchBatch) => void
     }
   >()
+  let failure: Error | undefined
   const rejectAll = (error: Error) => {
+    // The process can exit before the renderer issues its first request.
+    failure ??= error
     for (const request of pending.values()) request.reject(error)
     pending.clear()
   }
@@ -59,7 +62,7 @@ function launch(onLanguageEvent: (packet: LanguageEvent) => void) {
       rejectAll(new Error('文件服务返回了无效的数据。'))
     }
   })
-  return { child, pending }
+  return { child, pending, get failure() { return failure } }
 }
 export class Backend {
   private current?: ReturnType<typeof launch>
@@ -67,6 +70,11 @@ export class Backend {
   private closed = false
 
   constructor(private readonly onLanguageEvent: (packet: LanguageEvent) => void) {}
+
+  start() {
+    if (!this.closed) this.current ??= launch(this.onLanguageEvent)
+    return this.current
+  }
 
   stopLanguages(provider: Provider) {
     if (provider === 'tree-sitter') {
@@ -152,8 +160,8 @@ export class Backend {
     onSearchBatch?: (batch: SearchBatch) => void,
   ): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error('窗口已关闭。'))
-    if (!this.current) this.current = launch(this.onLanguageEvent)
-    const service = this.current
+    const service = this.start()
+    if (!service || service.failure) return Promise.reject(service?.failure ?? new Error('文件服务未启动。'))
     const id = ++this.serial
     return new Promise((resolve, reject) => {
       service.pending.set(id, { resolve, reject, onSearchBatch })

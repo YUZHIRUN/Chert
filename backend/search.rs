@@ -882,7 +882,24 @@ pub(crate) fn find_with_index(
                         hits: Vec::new(),
                     };
                     document.large = file.metadata()?.len() > EDITABLE_FILE_LIMIT;
-                    scratch.scan(file, &mut document, true, current)?;
+                    if let Err(error) = scratch.scan(file, &mut document, true, current) {
+                        if error.kind() != io::ErrorKind::InvalidData
+                            || document.large
+                            || !current()
+                            || (scratch.window.is_empty()
+                                && !matches!(
+                                    scratch.input.as_slice(),
+                                    [0xff, 0xfe, ..] | [0xfe, 0xff, ..]
+                                ))
+                        {
+                            return Err(error);
+                        }
+                        let bytes = crate::read_bytes(path).map_err(io::Error::other)?;
+                        let decoded = crate::decode(&bytes, None).map_err(io::Error::other)?;
+                        document.position = Position::default();
+                        document.hits.clear();
+                        scratch.scan(decoded.text.as_bytes(), &mut document, false, current)?;
+                    }
                     Ok((!document.hits.is_empty()).then_some(document.hits))
                 };
                 let found = process();

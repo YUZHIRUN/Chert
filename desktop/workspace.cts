@@ -56,8 +56,8 @@ export class WindowWorkspace {
     return this.roots
   }
 
-  async open(path: string, chosen = false) {
-    const file = (await this.backend.request(chosen ? 'chosenFile' : 'open', { path })) as {
+  async open(path: string, chosen = false, encoding?: string) {
+    const file = (await this.backend.request(chosen ? 'chosenFile' : 'open', { path, encoding })) as {
       path: string
     }
     this.track(file.path)

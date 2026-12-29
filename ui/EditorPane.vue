@@ -96,6 +96,7 @@ const props = defineProps({
   typeHints: Boolean,
   parameterHints: Boolean,
   fontFamily: String,
+  fontSize: Number,
   showRuler: Boolean,
   rulerColumn: { type: Number, default: 80 },
 })
@@ -859,7 +860,7 @@ watch(
   { flush: 'post' },
 )
 watch(
-  () => props.fontFamily,
+  [() => props.fontFamily, () => props.fontSize],
   () => view?.requestMeasure(),
   { flush: 'post' },
 )

@@ -1,6 +1,6 @@
 <script setup>
 import { nextTick, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, ChevronUp, CloudUpload, GitBranch, RefreshCw } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ChevronUp, CloudUpload, GitBranch, GitMerge, RefreshCw } from '@lucide/vue'
 import { gitProblem } from './gitWorkspace.js'
 
 const props = defineProps({
@@ -12,7 +12,7 @@ const props = defineProps({
   run: { type: Function, required: true },
 })
 
-const emit = defineEmits(['notification'])
+const emit = defineEmits(['notification', 'merge'])
 const anchor = ref(null)
 const popup = ref(null)
 const open = ref(false)
@@ -96,6 +96,8 @@ watch(() => props.directory, close)
           <option v-for="name in options.remotes" :key="name" :value="name">{{ name }}</option>
         </select>
       </label>
+      <button type="button" class="merge-branch" :disabled="!!busy || !status.branch || status.unborn || status.entries.some(entry => entry.conflict)"
+        @click="close(); emit('merge')"><GitMerge :size="14"/>合并分支…</button>
       <div class="git-branches">
         <div class="git-branches-heading">切换分支</div>
         <p v-if="!options" role="status">正在读取分支…</p>
@@ -124,6 +126,8 @@ watch(() => props.directory, close)
   box-sizing: border-box; padding: 6px; border: 1px solid var(--popup-border); border-radius: 9px;
   background: var(--popup-bg); color: var(--text); box-shadow: var(--popup-shadow); font-size: 12px;
 }
+.merge-branch { width: 100%; }
+.git-upstream strong { overflow: hidden; text-overflow: ellipsis; }
 .git-upstream { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 0; padding: 7px 9px; color: var(--muted); }
 .git-upstream span { white-space: nowrap; }
 .git-status-actions, .git-branches { display: grid; }

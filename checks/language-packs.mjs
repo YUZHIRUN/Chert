@@ -293,6 +293,14 @@ try {
   assert.equal(full.html.folder, full.vue.folder)
   assert.equal(full.css.folder, full.vue.folder)
   await button('Vue').click()
+  const packageDetails = panel().locator('[aria-controls="bundle-details"]')
+  if (await packageDetails.getAttribute('aria-expanded') === 'false') await packageDetails.click()
+  const repairGap = await panel().locator('#bundle-details .compile-actions button').evaluateAll(buttons => {
+    const [first, second] = buttons.map(button => button.getBoundingClientRect())
+    return Math.max(second.left - first.right, second.top - first.bottom)
+  })
+  assert.ok(repairGap >= 7)
+  await packageDetails.click()
   await shot('installed')
   await checkRoles()
   for (const id of ['vue', 'html', 'css', 'rust', 'web', 'toml', 'xml', 'yaml']) {

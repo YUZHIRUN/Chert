@@ -133,6 +133,16 @@ async function exercise() {
   await tool('新建终端').click()
   await tab(2).waitFor()
   await expectOutput('PS ')
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+    await page.waitForFunction(mode => {
+      if (document.documentElement.dataset.theme !== mode) return false
+      const background = getComputedStyle(document.querySelector('.code-editor')).backgroundColor
+      const surfaces = document.querySelectorAll('.terminal-surface .xterm-scrollable-element')
+      return surfaces.length === 2 && [...surfaces].every(node => getComputedStyle(node).backgroundColor === background)
+    }, colorScheme)
+  }
+  assert.equal(await panel().locator('.terminal-tab .offline').count(), 0)
   await command("Write-Output ('second=' + $PID)")
   await expectOutput('\nsecond=')
   const secondPid = Number((await page.evaluate(textFromRows)).match(/\nsecond=(\d+)/)?.[1])
@@ -159,7 +169,8 @@ async function exercise() {
   const nestedPid = Number((await page.evaluate(textFromRows)).match(/\nchild=(\d+)/)?.[1])
   assert.ok(nestedPid > 0)
   process.kill(nestedPid, 0)
-  await tool('关闭当前终端').click()
+  await select(1)
+  await tool('关闭 PowerShell 2').click()
   await tab(2).waitFor({ state: 'detached' })
   await Promise.all([closedProcess(secondPid), closedProcess(nestedPid)])
   assert.equal(await tab(1).getAttribute('aria-selected'), 'true')
@@ -169,6 +180,23 @@ async function exercise() {
   await expectOutput('PS ')
   await command('exit 3')
   await expectOutput('[已退出 · 3]')
+  await tab(3).locator('.offline').waitFor()
+  const compact = await panel().evaluate(dock => {
+    const previous = dock.style.width
+    dock.style.width = '290px'
+    try {
+      return [...dock.querySelectorAll('.session-label')].map(label => {
+        const range = document.createRange()
+        range.selectNodeContents(label.querySelector('.short-name'))
+        const text = range.getBoundingClientRect()
+        const space = label.getBoundingClientRect()
+        return text.width > 0 && text.left >= space.left && text.right <= space.right
+      })
+    } finally {
+      dock.style.width = previous
+    }
+  })
+  assert.deepEqual(compact, [true, true], '窄栏会话编号应完整显示，退出标识不能覆盖名称')
   await tool('关闭当前终端').click()
   await tab(3).waitFor({ state: 'detached' })
   await expectOutput('编译终端中文测试')

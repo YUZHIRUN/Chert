@@ -54,7 +54,7 @@ function keydown(event) {
 <template>
   <div
     class="pane-divider"
-    :class="{ dragging, horizontal }"
+    :class="{ dragging, horizontal, reverse }"
     role="separator"
     tabindex="0"
     :aria-label="label"
@@ -91,7 +91,10 @@ function keydown(event) {
   position: absolute;
   inset-block: 0;
   inset-inline-start: 3px;
-  width: 2px;
+  width: 1px;
+}
+.pane-divider.reverse:not(.horizontal)::before {
+  inset-inline-start: 4px;
 }
 .pane-divider:is(:hover, :focus-visible, .dragging)::before {
   background: var(--primary);
@@ -110,11 +113,10 @@ function keydown(event) {
   inset-inline: 0;
   inset-block: 3px auto;
   width: auto;
-  height: 2px;
+  height: 1px;
 }
 .pane-divider.horizontal.pane-divider-grip::before {
   inset-block-start: 4px;
-  height: 1px;
   background: var(--fine);
 }
 .pane-divider-grip::after {
@@ -123,7 +125,7 @@ function keydown(event) {
   inset-block-start: 3px;
   inset-inline-start: calc(50% - 12px);
   width: 24px;
-  height: 3px;
+  height: 2px;
   border-radius: 2px;
   background: var(--line);
 }

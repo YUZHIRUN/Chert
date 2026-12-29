@@ -230,15 +230,17 @@ onBeforeUnmount(() => observer?.disconnect())
 </template>
 
 <style>
-.tab-preview > button:first-child {
+.tab-preview .document-name {
   position: relative;
+  align-self: stretch;
+  align-content: center;
 }
-.tab-preview > button:first-child::after {
+.tab-preview .document-name::after {
   content: '';
   position: absolute;
-  inset-inline-start: 10px;
+  inset-inline-start: 0;
   bottom: 2px;
-  width: min(18px, calc(100% - 15px));
+  width: min(18px, 100%);
   border-bottom: 1px dashed var(--accent-text);
   pointer-events: none;
 }

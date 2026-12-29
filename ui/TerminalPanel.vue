@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { ChevronDown, ClipboardPaste, Copy, Plus, Terminal as TerminalIcon, Trash2 } from '@lucide/vue'
+import { ChevronDown, ClipboardPaste, Copy, Plus, Terminal as TerminalIcon, X } from '@lucide/vue'
 import '@xterm/xterm/css/xterm.css'
 import PaneDivider from './PaneDivider.vue'
 import AgentIcon from './AgentIcon.vue'
@@ -27,8 +27,9 @@ let disposed = false
 let sizeObserver, stopEvents
 
 function colors(dark) {
+  const background = getComputedStyle(document.documentElement).getPropertyValue('--editor-background').trim()
   return dark ? {
-    background: '#101821', foreground: '#d9e5ef', cursor: '#65cafa',
+    background, foreground: '#d9e5ef', cursor: '#65cafa',
     selectionBackground: '#295171', black: '#19232e', red: '#ff8796',
     green: '#8bd5a2', yellow: '#f3c878', blue: '#82b9ff', magenta: '#ce9df3',
     cyan: '#6fd4e9', white: '#d9e5ef', brightBlack: '#8296a9',
@@ -36,7 +37,7 @@ function colors(dark) {
     brightBlue: '#a7cdff', brightMagenta: '#e1bcff', brightCyan: '#9ee6f4',
     brightWhite: '#f2f8fc',
   } : {
-    background: '#fbfcfe', foreground: '#1e293b', cursor: '#0062ad',
+    background, foreground: '#1e293b', cursor: '#0062ad',
     selectionBackground: '#d6e9fa', black: '#202d3c', red: '#af2548',
     green: '#13673e', yellow: '#80560b', blue: '#195da2', magenta: '#813f9a',
     cyan: '#126a7a', white: '#546277', brightBlack: '#5b6879',
@@ -64,11 +65,18 @@ async function select(id, focusTab = false) {
   selected.value = id
   await nextTick()
   const tab = dock.value?.querySelector('[data-terminal-tab="' + id + '"]')
-  tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  tab?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   updateTerminalSize()
   hasSelection.value = Boolean(active.value?.terminal.hasSelection())
   if (focusTab) tab?.focus()
   else if (props.visible) active.value?.terminal.focus()
+}
+
+function scrollTabs(event) {
+  const list = event.currentTarget
+  if (event.ctrlKey || event.shiftKey || event.deltaX || list.scrollWidth <= list.clientWidth) return
+  event.preventDefault()
+  list.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1)
 }
 
 function tabsKey(event) {
@@ -184,11 +192,11 @@ function receive(event) {
   }
 }
 
-async function closeActive() {
-  const session = active.value
-  if (!session) return
+async function closeSession(session) {
+  if (!session || session.closing) return
+  const connected = session.connected
+  session.closing = true
   try {
-    const index = sessions.indexOf(session)
     session.connected = false
     await api.closeTerminal(session.id)
     if (!sessions.includes(session)) return
@@ -196,8 +204,10 @@ async function closeActive() {
     const removedIndex = sessions.indexOf(session)
     sessions.splice(removedIndex, 1)
     session.terminal.dispose()
-    if (wasActive) await select(sessions[Math.min(index, sessions.length - 1)]?.id ?? null)
+    if (wasActive) await select(sessions[Math.min(removedIndex, sessions.length - 1)]?.id ?? null)
   } catch (cause) {
+    session.closing = false
+    session.connected = connected && !session.exit
     report(cause)
   }
 }
@@ -221,7 +231,9 @@ onMounted(() => {
 })
 watch(() => props.visible, reveal)
 watch(() => props.dark, (value) => {
-  for (const session of sessions) session.terminal.options.theme = colors(value)
+  if (!sessions.length) return
+  const theme = colors(value)
+  for (const session of sessions) session.terminal.options.theme = theme
 })
 onBeforeUnmount(() => {
   disposed = true
@@ -255,24 +267,32 @@ onBeforeUnmount(() => {
     />
     <div id="chert-terminals" class="terminal-panel">
       <header class="terminal-toolbar">
-        <h2><TerminalIcon :size="16" />终端</h2>
-        <div class="terminal-tabs" role="tablist" aria-label="终端会话" @keydown="tabsKey">
-          <button
-            v-for="session in sessions"
-            :id="'terminal-tab-' + session.id"
-            :key="session.id"
-            role="tab"
-            type="button"
-            :data-terminal-tab="session.id"
-            :aria-selected="selected === session.id"
-            :tabindex="selected === session.id ? 0 : -1"
-            :aria-controls="'terminal-session-' + session.id"
-            :title="session.directory + (session.exit ? ' · ' + session.exit : '')"
-            @click="select(session.id)"
-          >
-            <i :class="{ offline: !session.connected }"></i>
-            <span>{{ session.name }} {{ session.id }}</span>
-          </button>
+        <h2><TerminalIcon :size="15" /><span>终端</span></h2>
+        <div class="terminal-tabs" role="tablist" aria-label="终端会话" @keydown="tabsKey" @wheel="scrollTabs">
+          <div v-for="session in sessions" :key="session.id" class="terminal-tab" role="presentation">
+            <button
+              :id="'terminal-tab-' + session.id"
+              role="tab"
+              type="button"
+              :data-terminal-tab="session.id"
+              :aria-selected="selected === session.id"
+              :tabindex="selected === session.id ? 0 : -1"
+              :aria-controls="'terminal-session-' + session.id"
+              :aria-label="session.name + ' ' + session.id"
+              :title="session.name + ' ' + session.id + ' · ' + session.directory + (session.exit ? ' · ' + session.exit : '')"
+              :aria-description="session.exit || (session.connected ? undefined : '正在启动')"
+              @click="select(session.id)"
+            >
+              <i v-if="session.exit" class="offline" aria-hidden="true"></i>
+              <span class="session-label">
+                <span class="session-name">{{ session.name }} {{ session.id }}</span>
+                <span class="short-name">{{ session.name === 'PowerShell' ? 'PS' : session.name }} {{ session.id }}</span>
+              </span>
+            </button>
+            <button type="button" class="terminal-close" :disabled="session.closing"
+              :aria-label="selected === session.id ? '关闭当前终端' : '关闭 ' + session.name + ' ' + session.id"
+              :title="'关闭 ' + session.name + ' ' + session.id" @click="closeSession(session)"><X :size="12"/></button>
+          </div>
         </div>
         <div class="terminal-actions" aria-label="终端操作">
           <button v-if="assistantEnabled && hasSelection && active" type="button" aria-label="将终端选区添加到 Chert Agent"
@@ -281,7 +301,6 @@ onBeforeUnmount(() => {
           <button type="button" aria-label="新建终端" title="在当前工程中新建终端" :disabled="!directory || sessions.length >= 12" @click="createSession"><Plus /></button>
           <button type="button" aria-label="复制终端选区" title="复制终端选区" :disabled="!hasSelection" @click="copy().catch(report)"><Copy /></button>
           <button type="button" aria-label="粘贴到终端" title="粘贴到终端" :disabled="!active?.connected" @click="paste().catch(report)"><ClipboardPaste /></button>
-          <button type="button" aria-label="关闭当前终端" title="关闭当前终端" :disabled="!active" @click="closeActive"><Trash2 /></button>
           <button type="button" aria-label="隐藏终端面板" title="隐藏终端面板" @click="emit('hide')"><ChevronDown /></button>
         </div>
       </header>
@@ -320,96 +339,136 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #fbfcfe;
-}
-:root[data-theme='dark'] .terminal-panel {
-  background: #101821;
+  background: var(--editor-background);
+  container-type: inline-size;
 }
 .terminal-toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex: 0 0 42px;
+  gap: 10px;
+  flex: 0 0 36px;
   min-width: 0;
-  padding-inline: 13px 9px;
-  background: var(--panel);
+  padding-inline: 12px 7px;
+  background: color-mix(in srgb, var(--editor-background) 62%, var(--surface));
   border-bottom: 1px solid var(--fine);
+  user-select: none;
 }
 .terminal-toolbar h2 {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   margin: 0;
   flex: none;
-  color: var(--title);
-  font-size: 13px;
-  font-weight: 650;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
 }
-.terminal-toolbar h2 svg {
-  color: var(--accent-text);
+.terminal-toolbar h2 svg { color: var(--muted); }
+.terminal-toolbar h2::after {
+  content: '';
+  height: 14px;
+  margin-left: 6px;
+  border-right: 1px solid var(--fine);
 }
 .terminal-tabs {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 3px 0 10px;
+  align-self: stretch;
+  gap: 5px;
   min-width: 0;
   flex: 1;
   overflow-x: auto;
   scrollbar-width: none;
-  border-left: 1px solid var(--fine);
 }
-.terminal-tabs button {
-  flex: none;
-  height: 33px;
+.terminal-tab {
+  display: flex;
+  align-items: center;
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 56px;
+  justify-content: center;
+  color: var(--muted);
+}
+.terminal-tab:has(.offline) { min-width: 61px; }
+.terminal-tab:has([aria-selected='true'])::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  inset-inline: 6px;
+  height: 1.5px;
+  background: color-mix(in srgb, var(--primary) 70%, var(--muted));
+  pointer-events: none;
+}
+.terminal-tab button {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding-inline: 9px;
-  border-bottom: 2px solid transparent;
-  border-radius: 6px;
-  color: var(--muted);
+  justify-content: center;
+  gap: 4px;
+  color: inherit;
   font-size: 12px;
   white-space: nowrap;
+  border-radius: 4px;
 }
-.terminal-tabs button[aria-selected='true'] {
-  border-bottom-color: var(--primary);
-  color: var(--accent-text);
-  font-weight: 600;
+.terminal-tab [role=tab] { min-width: 0; height: 28px; padding-inline: 4px; }
+.session-label {
+  container: session / inline-size;
+  width: 7.25em;
+  min-width: 2.7em;
+  text-align: center;
 }
-.terminal-tabs i {
-  width: 5px;
-  height: 5px;
+.session-label .short-name { display: none; }
+@container session (max-width: 85px) {
+  .session-label .session-name { display: none; }
+  .session-label .short-name { display: inline; }
+}
+.terminal-tab [aria-selected=true] { color: var(--title); font-weight: 500; }
+.terminal-tab .terminal-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: color-mix(in srgb, var(--muted) 82%, transparent);
+}
+.terminal-tabs .offline {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--muted);
   border-radius: 50%;
-  background: var(--primary);
-}
-.terminal-tabs i.offline {
-  background: var(--muted);
 }
 .terminal-actions {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
 }
 .terminal-actions button {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 5px;
   color: var(--muted);
 }
-.terminal-actions button:last-child {
-  margin-inline-start: 4px;
-}
-.terminal-actions svg {
-  width: 20px;
-  height: 20px;
-}
-.terminal-actions button:enabled:hover, .terminal-tabs button:hover {
+.terminal-actions button:last-child { margin-inline-start: 3px; }
+.terminal-actions svg { width: 16px; height: 16px; }
+.terminal-actions button:enabled:hover, .terminal-tabs button:enabled:hover {
   background: var(--hover);
-  color: var(--accent-text);
+  color: var(--title);
+}
+@container (max-width: 440px) {
+  .terminal-toolbar { gap: 5px; padding-inline: 6px 4px; }
+  .terminal-toolbar h2 span { display: none; }
+  .terminal-toolbar h2::after { margin-left: 1px; }
+  .terminal-actions { gap: 0; }
+  .terminal-actions button { width: 26px; }
+}
+@container (max-width: 380px) {
+  .terminal-tab [role=tab] { padding-inline: 1px; gap: 2px; }
+  .terminal-tabs .offline { width: 5px; height: 5px; }
+}
+@container (max-width: 310px) {
+  .terminal-toolbar h2 { display: none; }
+  .terminal-tabs { gap: 1px; }
+  .terminal-actions button { width: 24px; }
 }
 .terminal-empty {
   flex: 1;

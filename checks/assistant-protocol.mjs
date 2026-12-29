@@ -139,6 +139,23 @@ function fake(agent, access = 'ask') {
   return { link, child, calls, events, send, answer, next, connect, update }
 }
 
+for (const id of ['other', '', undefined, 'x'.repeat(513), 7]) {
+  const { link, answer, next, events, calls } = fake('codex')
+  try {
+    const rejected = assert.rejects(link.connect('session'), /有效会话|其他会话/)
+    answer(1, {})
+    answer((await next('account/read')).id, { account: { type: 'chatgpt' } })
+    answer((await next('thread/resume')).id, { thread: { id }, cwd: process.cwd(),
+      approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: { type: 'readOnly' } })
+    await rejected
+    assert.equal(link.connected, false)
+    assert.equal(link.conversation, '')
+    assert.ok(!events.some(event => event.type === 'ready'))
+    await assert.rejects(link.prompt('test'), /尚未就绪/)
+    assert.ok(!calls.some(call => call.method === 'turn/start'))
+  } finally { await link.close() }
+}
+
 {
   const commands = []
   const login = mock.method(childProcess,'execFile',(program,args,options,done)=>{

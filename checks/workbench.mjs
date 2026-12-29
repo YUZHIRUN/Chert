@@ -74,6 +74,9 @@ async function launch(name, ...paths) {
 const welcome = await launch('welcome')
 try {
   await welcome.page.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
+  assert.equal(await welcome.page.evaluate(() => window.chert.preloadEditor), false)
+  assert.equal(await welcome.page.evaluate(() => Array.from(document.styleSheets)
+    .some(sheet => /\/(EditorPane|SettingsDialog)-/.test(sheet.href))), false)
   await welcome.page.screenshot({ path: join(screenshots, 'welcome.png') })
   const toolbarButton = name => welcome.page.getByRole('button', { name, exact: true })
   await toolbarButton('源代码管理').click()
@@ -268,6 +271,7 @@ try {
   await editor.waitFor()
   await page.locator('.cm-line').filter({ hasText: 'return add_one' }).waitFor()
   const editableMs = Math.round(performance.now() - start)
+  assert.equal(await page.evaluate(() => window.chert.preloadEditor), true)
   const stats = await app.evaluate(({ app }) =>
     app.getAppMetrics().map((p) => ({ type: p.type, workingSetKiB: p.memory.workingSetSize })),
   )
@@ -412,6 +416,19 @@ try {
   throw error
 } finally {
   await app.close()
+}
+
+const reopened = await launch('editor', project, file)
+try {
+  const { page } = reopened
+  await page.locator('.tab-current .dirty').waitFor()
+  await page.locator('.cm-line').filter({ hasText: '继续编辑' }).waitFor()
+  assert.equal(await page.locator('.tab>button:first-child').filter({ hasText: 'main.c' }).count(), 1)
+  assert.equal(await page.locator('.tree-root').count(), 1)
+  assert.equal(await readFile(file, 'utf8'), '/* 来自其他程序 */\r\n')
+  assert.deepEqual(errors, [])
+} finally {
+  await reopened.app.close()
 }
 
 const filesProject = join(runDir, '文件操作')

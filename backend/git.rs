@@ -31,6 +31,9 @@ enum Action {
     UnstageAll,
     Commit,
     CreateBranch,
+    MergeBranch,
+    RenameBranch,
+    DeleteBranch,
     StashTracked,
     StashAll,
     ApplyStash,
@@ -420,10 +423,10 @@ struct Revision {
 
 fn revision(path: &str, bytes: Option<&[u8]>) -> Revision {
     let text = bytes.and_then(|bytes| {
-        (bytes.len() <= COMPARE_LIMIT && !bytes.contains(&0))
-            .then(|| std::str::from_utf8(bytes).ok())
+        (bytes.len() <= COMPARE_LIMIT)
+            .then(|| crate::decode(bytes, None).ok())
             .flatten()
-            .map(str::to_owned)
+            .map(|data| data.text.into_owned())
     });
     Revision {
         path: path.to_owned(),
@@ -1135,6 +1138,23 @@ fn operation(request: Request) -> Result<Value, String> {
     } else if actual != repository_key(expected) {
         return Err("Git 仓库已变化或尚未启用，请刷新源代码管理。".to_owned());
     }
+    if request.action == Action::Options && request.current {
+        let output = git(
+            &root,
+            &[
+                "for-each-ref",
+                "--format=%(refname:lstrip=2)%09%(objectname)",
+                "refs/heads",
+            ],
+        )?
+        .checked()?;
+        let branches: Vec<_> = output
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(name, id)| json!({ "name": name, "id": id }))
+            .collect();
+        return Ok(json!(branches));
+    }
     if request.action == Action::Options {
         return Ok(json!({ "branches": branches(&root)?, "remotes": remotes(&root)? }));
     }
@@ -1150,6 +1170,22 @@ fn operation(request: Request) -> Result<Value, String> {
         _ => {}
     }
     let state = status(&root, request.action == Action::Status)?;
+    if matches!(
+        request.action,
+        Action::MergeBranch | Action::DeleteBranch | Action::RenameBranch
+    ) {
+        if state.unborn
+            || state.branch.is_none()
+            || state.head.is_none()
+            || request.expected != state.head
+            || request.previous != state.branch
+        {
+            return Err("当前分支或提交已变化，请重新选择。".to_owned());
+        }
+        if state.entries.iter().any(|item| item.conflict) {
+            return Err("请先处理现有合并冲突。".to_owned());
+        }
+    }
     let output = match request.action {
         Action::Status => {
             return Ok(json!({
@@ -1205,7 +1241,44 @@ fn operation(request: Request) -> Result<Value, String> {
             }
             git(&root, &["commit", "-m", request.text.trim()])?.checked()?
         }
-        Action::CreateBranch => {
+        Action::MergeBranch | Action::DeleteBranch => {
+            let target = branches(&root)?
+                .into_iter()
+                .find(|branch| branch == &request.text && Some(branch) != state.branch.as_ref())
+                .ok_or("请选择另一个本地分支。")?;
+            let reference = format!("refs/heads/{target}");
+            let tip = git(&root, &["rev-parse", "--verify", &reference])?.checked()?;
+            if request.revision.as_deref() != Some(tip.trim()) {
+                return Err("所选分支的提交已变化，请重新选择。".to_owned());
+            }
+            if request.action == Action::DeleteBranch {
+                let merged = git(&root, &["merge-base", "--is-ancestor", &reference, "HEAD"])?;
+                if merged.code == Some(1) {
+                    return Err("该分支尚未合入当前分支，已保留。".to_owned());
+                }
+                merged.checked()?;
+                git(&root, &["branch", "-d", "--", &target])?.checked()?
+            } else {
+                protect_dirty(&root, &request, &[])?;
+                if state.entries.iter().any(|entry| entry.worktree != '?') {
+                    return Err("请先提交或储藏已跟踪的变更，再合并分支。".to_owned());
+                }
+                let merge = git(
+                    &root,
+                    &["merge", "--no-edit", "--no-autostash", "--", &reference],
+                )?;
+                if !merge.success
+                    && status(&root, false)?
+                        .entries
+                        .iter()
+                        .any(|entry| entry.conflict)
+                {
+                    return Err("合并遇到冲突，请在源代码管理的冲突文件中处理。".to_owned());
+                }
+                merge.checked()?
+            }
+        }
+        Action::CreateBranch | Action::RenameBranch => {
             if state.unborn {
                 return Err("请先创建第一个提交。".to_owned());
             }
@@ -1217,7 +1290,10 @@ fn operation(request: Request) -> Result<Value, String> {
             if validated.trim_end() != name {
                 return Err("请输入要创建的分支名称。".to_owned());
             }
-            if request.checkout {
+            if request.action == Action::RenameBranch {
+                let current = state.branch.as_deref().ok_or("请先切换到本地分支。")?;
+                git(&root, &["branch", "-m", "--", current, name])?.checked()?
+            } else if request.checkout {
                 protect_dirty(&root, &request, &[])?;
                 git(&root, &["switch", "-c", name, "--"])?.checked()?
             } else {

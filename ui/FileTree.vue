@@ -1,4 +1,5 @@
 <script setup>
+import { isPreviewClick } from './editorGroups.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
 import {
   ChevronsDown,
@@ -94,9 +95,9 @@ function expand(entry) {
   return load(entry.path)
 }
 
-function activate(entry) {
+function activate(entry, event) {
   ++navigation
-  if (!entry.directory) emit('open', entry.path, true)
+  if (!entry.directory) emit('open', entry.path, isPreviewClick(event))
   else if (!isOpen(entry)) expand(entry)
   else if (entry.root) collapsedRoots.add(entry.path)
   else expanded.delete(entry.path)
@@ -175,7 +176,7 @@ function select(entry, event) {
       : [...selection.value.filter((path) => !props.roots.includes(path)), entry.path]
   } else {
     selection.value = [entry.path]
-    activate(entry)
+    activate(entry, event)
   }
 }
 
@@ -504,7 +505,6 @@ onBeforeUnmount(() => {
         :aria-expanded="entry.directory ? isOpen(entry) : undefined"
         :data-path="entry.path"
         @click="select(entry, $event)"
-        @dblclick="!entry.directory && emit('open', entry.path, false)"
         @contextmenu.prevent.stop="openContext($event, entry)"
       >
         <component

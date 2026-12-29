@@ -1,6 +1,24 @@
 import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { pathKey } from './workspacePaths.js'
 
+export const DEFAULT_CHAT_FONT_SIZE = 14
+
+export function fontWheel(size, minimum, maximum) {
+  let distance = 0
+  let last = 0
+  return event => {
+    if (!event.ctrlKey || !event.deltaY || event.altKey || event.metaKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.timeStamp - last > 180 || distance * event.deltaY < 0) distance = 0
+    last = event.timeStamp
+    distance += event.deltaMode ? 40 * Math.sign(event.deltaY) : event.deltaY
+    if (Math.abs(distance) < 35) return
+    size.value = Math.max(minimum, Math.min(maximum, size.value - Math.sign(distance)))
+    distance = 0
+  }
+}
+
 export const interfaceFonts = {
   default: { label: 'Chert 默认' },
   system: { label: '系统界面字体', family: "system-ui, 'Microsoft YaHei UI', sans-serif" },

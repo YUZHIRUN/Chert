@@ -38,6 +38,7 @@ const methods = [
   'applyReplace',
   'open',
   'save',
+  'redecode',
   'create',
   'treeCreate',
   'treeRename',
@@ -85,6 +86,7 @@ const bridge = Object.fromEntries(
 )
 contextBridge.exposeInMainWorld('chert', {
   ...bridge,
+  preloadEditor: process.argv.includes('--chert-preload-editor'),
   onAssistantEnabled(listener: (enabled: boolean) => void) {
     const receive = (_event: Electron.IpcRendererEvent, enabled: boolean) => listener(enabled)
     ipcRenderer.on('chert:assistantEnabled', receive)

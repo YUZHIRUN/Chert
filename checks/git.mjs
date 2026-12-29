@@ -41,6 +41,52 @@ function repositoryRequest(directory, action, options) {
   return reply.value
 }
 
+async function checkBranchActions() {
+  const directory = join(fixture, 'branches')
+  await mkdir(directory)
+  git(directory, 'init', '-q', '-b', 'main')
+  identity(directory)
+  const path = join(directory, 'settings.txt')
+  const commit = async text => {
+    await writeFile(path, text + '\n')
+    git(directory, 'add', '--', 'settings.txt')
+    git(directory, 'commit', '-qm', text)
+  }
+  const main = () => ({ expected: git(directory, 'rev-parse', 'HEAD'), previous: 'main' })
+  const branch = name => {
+    const choices = repositoryRequest(directory, 'options', { current: true })
+    return { ...main(), text: name, revision: choices.find(item => item.name === name).id }
+  }
+  await commit('base')
+  git(directory, 'switch', '-qc', 'sensor')
+  await commit('sensor')
+  git(directory, 'switch', '-q', 'main')
+  const selected = branch('sensor')
+  const run = (action, options = selected) => repositoryRequest(directory, action, options)
+  assert.throws(() => run('deleteBranch'), /尚未合入/)
+  assert.throws(() => run('mergeBranch', { ...selected, dirtyPaths: [path] }), /未保存/)
+  assert.throws(() => run('mergeBranch', { ...selected, revision: selected.expected }), /已变化/)
+  await writeFile(path, 'unsaved to Git\n')
+  assert.throws(() => run('mergeBranch'), /储藏/)
+  assert.equal(await readFile(path, 'utf8'), 'unsaved to Git\n')
+  git(directory, 'restore', 'settings.txt')
+  run('mergeBranch')
+  assert.equal(git(directory, 'rev-parse', 'HEAD'), selected.revision)
+  assert.throws(() => run('deleteBranch'), /已变化/)
+  run('deleteBranch', branch('sensor'))
+  assert.equal(git(directory, 'branch', '--list', 'sensor'), '')
+  run('renameBranch', { ...main(), text: 'release' })
+  assert.equal(git(directory, 'branch', '--show-current'), 'release')
+  git(directory, 'switch', '-qc', 'main')
+  await commit('primary')
+  git(directory, 'switch', '-q', 'release')
+  await commit('alternate')
+  git(directory, 'switch', '-q', 'main')
+  assert.throws(() => run('mergeBranch', branch('release')), /合并遇到冲突/)
+  assert.equal(run('status', {}).status.entries[0].conflict, true)
+  console.log('本地分支合并、删除与重命名，未提交、过期目标与合并冲突保护通过。')
+}
+
 async function checkFirstCommitAndRename() {
   const directory = join(fixture, 'first')
   await mkdir(directory)
@@ -445,6 +491,12 @@ async function checkChangeSections() {
   assert.equal(Number(await divider.getAttribute('aria-valuenow')), dragged)
   await button('折叠工作区变更').click()
   await section('工作区变更').getByText('signal.txt').waitFor({ state: 'hidden' })
+  const seam = await page.locator('.git-history-group').evaluate(history => {
+    const changes = history.previousElementSibling.lastElementChild
+    return parseFloat(getComputedStyle(changes.firstElementChild).borderBottomWidth) +
+      parseFloat(getComputedStyle(history).borderTopWidth)
+  })
+  assert.ok(seam > 0 && seam <= 1, '折叠的工作区与提交历史之间只应有一条细线')
   await button('展开工作区变更').click()
   await section('工作区变更').getByText('signal.txt').waitFor()
   await button('暂存 signal.txt').click()
@@ -569,6 +621,9 @@ async function checkHistory() {
   assert.equal(await diff.locator('.cm-mergeView').count(), 0)
   const revised = diff.getByLabel(/^提交 .+版本$/)
   await revised.getByText('side branch payload', { exact: true }).waitFor()
+  await page.locator('.tab-current.tab-preview').filter({ hasText: '分支文件.txt' }).waitFor()
+  await change.dblclick()
+  await page.locator('.tab-current:not(.tab-preview)').filter({ hasText: '分支文件.txt' }).waitFor()
   assert.equal(await revised.getAttribute('contenteditable'), 'false')
   assert.equal(git(root, 'branch', '--show-current'), 'main')
   await previewDark(process.env.CHERT_R10_HISTORY_PREVIEW)
@@ -667,6 +722,7 @@ async function openDiff(name, expected) {
   else await diff.getByText('新增', { exact: true }).waitFor()
   const revised = diff.getByLabel(right)
   await revised.getByText(expected[1], { exact: true }).waitFor()
+  assert.equal(await page.locator('.tab-current.tab-preview').count(), 1, name + ' 应单击预览')
   assert.equal(await revised.getAttribute('contenteditable'), name.includes('已暂存') ? 'false' : 'true')
   if (expected[0]) assert.equal(await diff.getByLabel(left).getAttribute('contenteditable'), 'false')
   assert.equal(await page.locator('dialog:modal').count(), 0)
@@ -717,6 +773,7 @@ async function checkEditableDiff() {
   await right.getByText('old calibration', { exact: true }).waitFor()
   assert.equal(await readFile(source, 'utf8'), 'new calibration\n')
   await dirtyMark.waitFor()
+  assert.equal(await strip.locator('.tab-current.tab-preview').count(), 0, '编辑右侧文件后应保留对比标签')
   await right.press(undo)
   await right.getByText('new calibration', { exact: true }).waitFor()
   await dirtyMark.waitFor({ state: 'hidden' })
@@ -797,6 +854,7 @@ async function gitAction(name) {
 
 try {
   await checkFirstCommitAndRename()
+  await checkBranchActions()
   await checkHistoryPaging()
   await fixtureRepository()
   const env = { ...process.env }
@@ -827,7 +885,10 @@ try {
   await openDiff('查看已暂存差异 ' + chinese, [null, '标定参数'])
   await button('取消暂存 ' + chinese).click()
   await button('查看工作区变更差异 ' + chinese).waitFor()
+  await button('查看工作区变更差异 ' + chinese).click()
+  await page.locator('.tab-current.tab-preview').filter({ hasText: chinese }).waitFor()
   await checkEditableDiff()
+  assert.equal(await page.locator('.tab').filter({ hasText: chinese }).count(), 0, '相邻变更应复用预览位')
   await checkVisibleDiffSync()
   await checkClosingDiffDraft()
   await checkMenus()

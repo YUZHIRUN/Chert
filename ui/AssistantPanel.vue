@@ -1,4 +1,5 @@
 <script setup>
+import { DEFAULT_CHAT_FONT_SIZE, fontWheel } from './workbenchPreferences.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowDown, Check, CircleAlert, History, FileSearch, ArrowLeft, ChevronRight,
@@ -24,6 +25,11 @@ const savedAgent = localStorage.getItem('chert.assistant')
 const agent = ref(Object.hasOwn(names, savedAgent) ? savedAgent : 'antigravity')
 const configured = ref(localStorage.getItem('chert.assistant.setup') === '1')
 const wizard = ref(!configured.value)
+const chatFont = ref(Math.min(24, Math.max(11, Number(localStorage.getItem('chert.chatFont')) || DEFAULT_CHAT_FONT_SIZE)))
+const foldProcess = ref(localStorage.getItem('chert.foldProcess') !== 'false')
+const zoomChat = fontWheel(chatFont, 11, 24)
+watch(chatFont, value => localStorage.setItem('chert.chatFont', String(value)))
+watch(foldProcess, value => localStorage.setItem('chert.foldProcess', String(value)))
 const project = ref(props.initialProject)
 const folders = computed(() => workspaceRootLabels(props.roots))
 const panel = ref(null)
@@ -296,20 +302,19 @@ function trackScroll() {
   following.value = node.scrollHeight - node.scrollTop - node.clientHeight < 42
 }
 
-async function setup() {
+function setup() {
   if (disabled.value) return
-  try {
-    await disconnect()
-    alert.value = ''
-    wizard.value = true
-  } catch (error) { alert.value = errorText(error) }
+  historyOpen.value = false
+  alert.value = ''
+  wizard.value = true
 }
 
 async function finishSetup(selected) {
+  const initial = !configured.value
   localStorage.setItem('chert.assistant.setup', '1')
   configured.value = true
   wizard.value = false
-  await change('agent', selected)
+  if (initial || selected !== agent.value) await change('agent', selected)
 }
 
 async function reveal(path, line = 0, column = 1) {
@@ -1141,7 +1146,7 @@ onBeforeUnmount(() => {
       :style="pictureSize && {'--ratio':pictureSize.width / pictureSize.height}" @load="measurePicture">
     <div><span>{{ picture.name }}</span><small v-if="pictureSize">{{ pictureSize.width }} × {{ pictureSize.height }}</small></div>
   </dialog>
-  <aside @keydown="findInChat" :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" :data-steering="steering" aria-label="助手面板" :style="{ width: width + 'px' }">
+  <aside @wheel.capture="zoomChat" @keydown="findInChat" :class="{ parked: !visible }" :inert="!visible" ref="panel" id="assistant-panel" :data-busy="busy" :data-steering="steering" aria-label="助手面板" :style="{ width: width + 'px', '--chat-size': chatFont + 'px' }">
     <div class="heading">
       <AgentIcon :size="17" />
       <form v-if="editingTitle" class="title-editor" @submit.prevent="saveTitle"
@@ -1153,7 +1158,7 @@ onBeforeUnmount(() => {
         <button type="button" title="取消" aria-label="取消修改会话名称" :disabled="savingTitle" @mousedown.prevent @click="closeTitle()"><X/></button>
       </form>
       <template v-else>
-        <strong v-if="wizard || !project">Chert Agent</strong>
+        <strong v-if="wizard || !project">{{ wizard && configured ? '助手设置' : 'Chert Agent' }}</strong>
         <button v-else ref="titleButton" class="conversation-title" aria-label="重命名当前会话" :title="preview?.title || displayTitle + ' · 重命名'"
           :disabled="disabled || !!preview" @click="editTitle"><strong>{{ preview?.title || displayTitle }}</strong><Pencil/></button>
         <button v-if="!wizard" :disabled="disabled || !!preview" title="助手设置" aria-label="助手设置" @click="setup"><Settings2/></button>
@@ -1164,7 +1169,9 @@ onBeforeUnmount(() => {
         <button aria-label="关闭助手" :disabled="!canNavigate" :title="taskState ? '收起助手，任务保留' : '关闭助手'" @click="hide"><X /></button>
       </template>
     </div>
-    <AssistantSetup v-if="wizard" :agent="agent" :configured="configured" @finish="finishSetup" @cancel="wizard=false"/>
+    <AssistantSetup v-if="wizard" :agent="agent" :configured="configured" v-model:font-size="chatFont"
+      v-model:fold-process="foldProcess" :access="access" :can-set-access="ready && !locked" :access-error="alert" @access="setAccess"
+      @finish="finishSetup" @cancel="wizard=false" @cli-changed="connected=''"/>
     <template v-else>
     <AssistantHistory v-if="historyOpen && canNavigate" :read-only="locked || !!preview" :key="project" :agent="preview?.agent || logAgent" :session="preview ? (preview.unsent ? '' : preview.key) : session"
       :unread="unread" :task="{state:taskState,agent:logAgent,key:session}" :current-only="currentOnly" :drafts="listDrafts()" :request="request"
@@ -1184,7 +1191,7 @@ onBeforeUnmount(() => {
       <template v-if="preview">
         <button v-if="preview.before" class="earlier" :disabled="opening" @click="navigate(preview,preview.before)">查看更早的消息</button>
         <div v-if="!preview.turns.length" class="empty"><AgentIcon :size="26"/></div>
-        <AssistantReply v-for="turn in preview.turns" :key="turn.key" :turn="turn" :agent="turn.agent || preview.agent"
+        <AssistantReply :fold-process="foldProcess" v-for="turn in preview.turns" :key="turn.key" :turn="turn" :agent="turn.agent || preview.agent"
           :pictures="snapshots.get(turn.key)?.attachments" @picture="viewPicture"
           :project="project" :editable="false" @open-file="reveal" @review="file => review(turn,file)" @error="preparationError=$event"/>
       </template>
@@ -1194,7 +1201,7 @@ onBeforeUnmount(() => {
         <AgentIcon :size="26" />
         <button v-if="!project" @click="emit('open-project')">打开工程</button>
       </div>
-      <AssistantReply v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
+      <AssistantReply :fold-process="foldProcess" v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
         :pictures="turn === pending ? sendingFiles : snapshots.get(turn.key)?.attachments" @picture="viewPicture"
         :editable="!disabled" @fork="fork(turn,index)" @retry="mode => editMessage(turn,mode)"
         :project="project" :live="turn === pending" @open-file="reveal" @review="file => review(turn, file)" @error="alert=$event"/>
@@ -1321,23 +1328,6 @@ html[data-theme="dark"] #assistant-panel img[data-provider="kimi"] { content:url
 </style>
 
 <style scoped>
-:root:not([data-theme="dark"]) #assistant-panel {
-  --canvas: #fff;
-  --surface: #fcfcfc;
-  --panel: #f5f5f5;
-  --bar: #fafafa;
-  --title: #1a1a1a;
-  --text: #343434;
-  --muted: #686868;
-  --line: #dcdcdc;
-  --fine: #00000017;
-  --input: #00000020;
-  --hover: #0000000a;
-  --selected: #00000012;
-  --agent-bubble: #eee;
-  --agent-chip: #f3f3f3;
-  --agent-background: var(--surface);
-}
 .picture-viewer {
   position:fixed; inset:0; width:100vw; height:100vh; max-width:none; max-height:none;
   border:0; margin:0; padding:54px 36px 62px; background:transparent; color:#fff;
@@ -1362,8 +1352,10 @@ html[data-theme="dark"] #assistant-panel img[data-provider="kimi"] { content:url
 .picture-viewer span { overflow:hidden; text-overflow:ellipsis; }
 .picture-viewer small { font-size:12px; color:#fffc; }
 #assistant-panel {
-  --agent-bubble: color-mix(in srgb, var(--panel), var(--text) 10%);
-  --agent-chip: color-mix(in srgb, var(--panel), var(--text) 6%);
+  --agent-bubble: light-dark(color-mix(in srgb, var(--panel), black 4%), color-mix(in srgb, var(--panel), var(--text) 10%));
+  --agent-chip: light-dark(var(--panel), color-mix(in srgb, var(--panel), var(--text) 6%));
+  --hover: color-mix(in srgb, var(--text) 7%, transparent);
+  --selected: color-mix(in srgb, var(--text) 12%, transparent);
   position: relative;
   container-type: size;
   display: flex;
@@ -1371,7 +1363,7 @@ html[data-theme="dark"] #assistant-panel img[data-provider="kimi"] { content:url
   flex: none;
   min-height: 0;
   overflow: hidden;
-  background: var(--agent-background, var(--panel));
+  background: light-dark(var(--surface), var(--panel));
   border-left: 1px solid var(--line);
   color: var(--text);
   font-size: 13px;
@@ -1451,11 +1443,11 @@ button :deep(svg) { width: 15px; height: 15px; }
 .heading > svg { color:var(--muted); }
 #assistant-panel :deep(.agent-reference) {
   display:inline-flex; vertical-align:baseline; align-items:baseline;
-  margin:0 2px; max-width:calc(100% - 4px); font-size:12px; line-height:17px; font-weight:500;
+  margin:0 2px; max-width:calc(100% - 4px); font-size:calc(var(--chat-size) - 1px); line-height:1.42; font-weight:500;
   color:var(--text);
   background:var(--agent-chip);
   border:1px solid var(--fine);
-  border-radius:5px;
+  border-radius:.55em;
 }
 /* The Latin x-height sits below the CJK visual centre. Keep the hit area and close icon on the original line. */
 #assistant-panel :deep(.agent-reference .reference-label) {
@@ -1472,6 +1464,7 @@ button :deep(svg) { width: 15px; height: 15px; }
 .title-editor button[type=submit] { color:var(--accent-text); }
 .permission strong svg { color: var(--accent-text); }
 .thread {
+  font-size: var(--chat-size);
   display: flex;
   flex-direction: column;
   flex: 1;

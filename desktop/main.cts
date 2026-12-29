@@ -112,7 +112,10 @@ function remember(folder: string) {
 async function openRoot(state: WindowState, path: string, append = false) {
   const entry = isIarProject(path) && (await stat(path)).isFile() ? await realpath(path) : undefined
   if (!append) await releaseAssistant(state)
-  const folder = await state.workspace.root(entry ? dirname(entry) : path, append)
+  const directory = entry ? dirname(entry) : path
+  const folder = append && state.workspace.roots.includes(directory)
+    ? directory
+    : await state.workspace.root(directory, append)
   if (entry) state.iarEntries.set(folder, entry)
   else state.iarEntries.delete(folder)
   state.iarChoices.delete(folder)
@@ -489,14 +492,14 @@ handle('recent', (state, path: string) => {
   if (!recent.includes(path)) throw new Error('工程不在最近列表中。')
   return openRoot(state, path)
 })
-handle('chooseFile', async (state) => {
+handle('chooseFile', async (state, encoding?: string) => {
   const choice = await dialog.showOpenDialog(state.win, {
     title: '打开文件',
     properties: ['openFile'],
   })
   if (choice.canceled) return null
   const path = choice.filePaths[0]
-  return isIarProject(path) ? { root: await openRoot(state, path) } : state.workspace.open(path, true)
+  return isIarProject(path) ? { root: await openRoot(state, path) } : state.workspace.open(path, true, encoding)
 })
 handle('iarTargets', async (state, root: string) => {
   if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
@@ -703,8 +706,11 @@ async function withFileWrite(path: string, run: () => Promise<unknown>) {
     if (saves.get(key) === save) saves.delete(key)
   }
 }
-handle('save', (state, path: string, text: string, version: string) =>
-  withFileWrite(path, () => state.workspace.backend.request('save', { path, text, version, provider: serviceFor(languageOf(path)) })),
+handle('redecode', (state, path: string, version: string, encoding?: string) =>
+  state.workspace.backend.request('redecode', { path, version, encoding }),
+)
+handle('save', (state, path: string, text: string, version: string, encoding?: string) =>
+  withFileWrite(path, () => state.workspace.backend.request('save', { path, text, version, encoding, provider: serviceFor(languageOf(path)) })),
 )
 type ReplaceRequest = ContentSearchOptions & {
   path: string
@@ -826,7 +832,7 @@ handle('treeTrash', async (state, paths: string[]) => {
   }
   return { removed, failures }
 })
-handle('create', async (state, text: string, name: string) => {
+handle('create', async (state, text: string, name: string, encoding?: string, eol?: string) => {
   const result = await dialog.showSaveDialog(state.win, {
     title: '另存为新文件',
     defaultPath: join(state.workspace.roots[0] ?? app.getPath('documents'), basename(name)),
@@ -834,6 +840,8 @@ handle('create', async (state, text: string, name: string) => {
   if (result.canceled || !result.filePath) return null
   const created = (await state.workspace.backend.request('create', {
     path: result.filePath,
+    encoding,
+    eol,
     text,
   })) as {
     path: string
@@ -1154,7 +1162,9 @@ async function closeWindow(state: WindowState) {
     reportFailure(error, state)
   }
 }
-function makeWindow(record: SavedWindow, paths: string[]) {
+function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) {
+  const opensText = (path: string) => !imageTypes.has(extname(path).toLowerCase()) && !isIarProject(path)
+  const preloadEditor = record.permittedFiles.some(opensText) || files.some(opensText)
   const win = new BrowserWindow({
     width: 1240,
     height: 800,
@@ -1169,10 +1179,12 @@ function makeWindow(record: SavedWindow, paths: string[]) {
       contextIsolation: true,
       nodeIntegration: false,
       preload: join(__dirname, 'preload.cjs'),
+      additionalArguments: preloadEditor ? ['--chert-preload-editor'] : [],
     },
   })
 
   const state = new WindowState(win, record, paths)
+  if (paths.length || record.roots.length || record.permittedFiles.length) state.workspace.backend.start()
   windows.set(win.webContents.id, state)
   const id = win.webContents.id
   const windowId = win.id
@@ -1264,7 +1276,7 @@ async function openWindows(paths: string[]) {
       files.every((path) => record.permittedFiles.some((file) => relative(file, path) === ''))
     )
   })
-  makeWindow(prior || blankWindow(), paths)
+  makeWindow(prior || blankWindow(), paths, files)
 }
 
 if (!app.requestSingleInstanceLock()) app.quit()
@@ -1285,8 +1297,9 @@ else {
     .then(async () => {
       Menu.setApplicationMenu(null)
       assistantEnabled = !statSync(disabledFlag(), { throwIfNoEntry: false })
-      await loadLanguageTools()
-      languageWarning = await loadPackages()
+      // Service recovery reconciles its grammar bindings against the loaded syntax manifest.
+      const [, syntaxWarning] = await Promise.all([loadLanguageTools(), loadPackages()])
+      languageWarning = syntaxWarning
       const supportWarning = await loadSupport()
       if (supportWarning) languageWarning = [languageWarning, supportWarning].filter(Boolean).join(' ')
       try {

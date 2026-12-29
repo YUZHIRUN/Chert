@@ -3,6 +3,7 @@ let nextSearchToken = 0
 </script>
 
 <script setup>
+import { isPreviewClick } from './editorGroups.js'
 import {
   computed,
   nextTick,
@@ -420,12 +421,12 @@ function clear() {
   query.value = ''
   nextTick(focus)
 }
-function activate(hit) {
+function activate(hit, previewTab = false) {
   selected.value = hit
   if (hit.large) {
     preview.value = hit
     nextTick(() => dialog.value?.showModal())
-  } else emit('jump', hit)
+  } else emit('jump', hit, previewTab)
 }
 onMounted(() => {
   releaseBatches = api.onSearchBatch((batch) => {
@@ -690,7 +691,7 @@ defineExpose({ focus, openReplace, activate, start, filesChanged })
             :class="{ 'tree-file': treeMode, 'nested-result': row.depth > 0 }"
             :style="{ '--tree-indent': Math.min(row.depth, 5) * 11 + 'px' }"
             :title="row.path"
-            @click="emit('open-file', row.path)"
+            @click="emit('open-file', row.path, isPreviewClick($event))"
           >
             <FileGlyph :name="row.name" class="file-glyph" :size="15" /><span
               >{{ row.name
@@ -741,7 +742,7 @@ defineExpose({ focus, openReplace, activate, start, filesChanged })
                   (hit.matchLength > hit.matched.length ? '…' : '') +
                   hit.after
                 "
-                @click="activate(hit)"
+                @click="activate(hit, isPreviewClick($event))"
               >
                 <span class="match-line">{{ hit.line + 1 }}</span
                 ><code class="hit-snippet"

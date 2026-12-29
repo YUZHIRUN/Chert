@@ -1,11 +1,15 @@
 <script setup>
+import { DEFAULT_CHAT_FONT_SIZE } from './workbenchPreferences.js'
 import { logos } from './assistantAgents.js'
+import MicaCheckbox from './MicaCheckbox.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowRight, Check, CheckCircle2, ChevronLeft, Download, ExternalLink, FileCheck2, RefreshCw, Terminal, Trash2, Copy } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 
-const props = defineProps({ agent: String, configured: Boolean })
-const emit = defineEmits(['finish', 'cancel'])
+const props = defineProps({ agent: String, configured: Boolean, access: String, canSetAccess: Boolean, accessError: String })
+const fontSize = defineModel('fontSize', { type: Number })
+const foldProcess = defineModel('foldProcess', { type: Boolean })
+const emit = defineEmits(['finish', 'cancel', 'access', 'cli-changed'])
 const pending = ref('')
 const info = ref(null)
 const selected = ref(props.agent)
@@ -64,7 +68,7 @@ async function run(action, enterprise = false) {
       const result = await request(action)
       if (result.cancelled) return
       info.value.skill = result
-      if (result.installed) emit('finish', selected.value)
+      if (result.installed && !props.configured) emit('finish', selected.value)
     } else if (action === 'loginCli') {
       const result = await api.assistant({action, agent:selected.value, enterprise})
       if (result.loggedIn) loggedIn.value = selected.value
@@ -75,6 +79,7 @@ async function run(action, enterprise = false) {
         update.value = result.upToDate ? '' : result.version
         if (result.upToDate) notice.value = '已是最新版本'
       } else {
+        if (selected.value === props.agent) emit('cli-changed')
         select(selected.value)
         justInstalled.value = result.installed ? selected.value : ''
         loggedIn.value = ''
@@ -100,11 +105,41 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="wizard">
+  <div class="wizard" :class="{ 'agent-preferences': configured }">
     <div class="wizard-content">
-      <div class="progress"><span></span><span :class="{next:skill}"></span></div>
+      <template v-if="configured">
+        <button class="return" :disabled="!!pending" @click="emit('cancel')"><ChevronLeft />返回对话</button>
+        <h2>对话</h2>
+        <section class="preference-group">
+          <div class="setting">
+            <span title="Ctrl + 滚轮">对话字号</span>
+            <div class="font-adjust">
+              <button aria-label="减小助手字号" :disabled="fontSize <= 11" @click="fontSize--">−</button>
+              <button aria-label="恢复助手默认字号" title="恢复默认字号" @click="fontSize = DEFAULT_CHAT_FONT_SIZE">{{ fontSize }} px</button>
+              <button aria-label="增大助手字号" :disabled="fontSize >= 24" @click="fontSize++">+</button>
+            </div>
+          </div>
+          <label class="setting">完成后折叠处理过程
+            <MicaCheckbox :checked="foldProcess" @change="foldProcess = $event" />
+          </label>
+          <label class="setting" v-if="agent !== 'trae'">当前助手权限
+            <select aria-label="当前助手权限" :disabled="!canSetAccess" :value="access"
+              @change="emit('access', $event.target.value); $event.target.value = access">
+              <option value="ask">请求批准</option><option value="auto">替我批准</option><option value="full">完全访问</option>
+            </select>
+          </label>
+          <p class="warning" v-if="accessError" role="alert">{{ accessError }}</p>
+        </section>
+        <div class="setting skill-setting" v-if="info?.skill">
+          <span>Chert 工作台技能</span>
+          <small v-if="info.skill.installed"><Check/>已安装</small>
+          <button v-else-if="!info.skill.conflict && !info.skill.error" :disabled="!!pending" @click="run('installSkill')">安装技能</button>
+          <small v-else>{{ info.skill.error || '已保留同名技能' }}</small>
+        </div>
+      </template>
+      <div v-else class="progress"><span></span><span :class="{next:skill}"></span></div>
       <template v-if="!skill">
-        <header><h2>选择助手</h2>
+        <header><h2>{{ configured ? '助手与工具' : '选择助手' }}</h2>
           <button title="重新检测" aria-label="重新检测" :disabled="!!pending" @click="run('setup')"><RefreshCw /></button>
         </header>
         <p v-if="!info">正在检测本机 CLI…</p>
@@ -133,7 +168,7 @@ onBeforeUnmount(() => {
             <p v-if="pending === 'loginCli' && selected === 'cursor'" class="hint">保留登录页。如需邮件确认，请在同一浏览器窗口的新标签页中打开最新邮件的链接。</p>
             <progress v-if="pending === 'installCli'" :value="percent ?? undefined" max="100" />
           </div>
-          <template v-else>
+          <div v-else :class="{ 'cli-actions': configured }">
             <div class="line">
               <small v-if="choice.managed || !choice.path">{{ choice.managed && choice.version ? (selected === 'trae' ? '中国版 · ' : '') + choice.version : choice.source }}</small>
               <template v-if="choice.managed">
@@ -145,11 +180,11 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="selected === 'trae' && !choice.path" class="hint">云端模型需个人 Lite 及以上或企业账号。</p>
             <template v-if="choice.path && selected === 'deepseek'">
-              <button class="action" @click="skill = true">下一步 <ArrowRight /></button>
+              <button v-if="!configured" class="action" @click="skill = true">下一步 <ArrowRight /></button>
               <button class="sub" @click="run('loginCli')"><ExternalLink/>配置 DeepSeek</button>
             </template>
             <template v-else-if="choice.path && choice.chat">
-              <button v-if="justInstalled !== selected || loggedIn === selected" class="action" @click="skill = true">下一步 <ArrowRight /></button>
+              <button v-if="!configured && (justInstalled !== selected || loggedIn === selected)" class="action" @click="skill = true">下一步 <ArrowRight /></button>
               <div v-if="selected === 'trae' && loggedIn !== selected" class="login-options">
                 <button :class="justInstalled === selected ? 'action' : 'sub'" @click="run('loginCli')"><ExternalLink/>个人登录</button>
                 <button class="sub" @click="run('loginCli',true)"><ExternalLink/>企业登录</button>
@@ -157,7 +192,7 @@ onBeforeUnmount(() => {
               <button v-else :class="justInstalled === selected && loggedIn !== selected ? 'action' : 'sub'" :disabled="loggedIn === selected" @click="run('loginCli')">
                 <Check v-if="loggedIn === selected"/><ExternalLink v-else/>{{ loggedIn === selected ? '已登录' : '登录 ' + choice.label }}
               </button>
-              <button v-if="justInstalled === selected && loggedIn !== selected" class="sub" @click="skill = true">使用已有登录</button>
+              <button v-if="!configured && justInstalled === selected && loggedIn !== selected" class="sub" @click="skill = true">使用已有登录</button>
             </template>
             <template v-else>
               <button v-if="info.supported && !choice.broken" class="action" @click="run('installCli')">
@@ -165,9 +200,10 @@ onBeforeUnmount(() => {
               </button>
               <p v-else-if="!info.supported" class="hint">请安装本机 CLI 后重新检测。</p>
             </template>
-          </template>
+          </div>
         </template>
-        <button v-if="configured" class="sub" :disabled="!!pending" @click="emit('cancel')">返回对话</button>
+        <button v-if="configured && selected !== agent && choice?.path && choice.chat" class="action" :disabled="!!pending"
+          @click="emit('finish', selected)">切换到 {{ choice.label }}</button>
       </template>
       <template v-else>
         <div class="skill-icon"><FileCheck2 :size="25"/></div>
@@ -234,4 +270,29 @@ summary { color:var(--accent-text); cursor:pointer; }
 .back { margin:12px auto 0; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--canvas); border-radius:7px; padding:12px; max-height:200px; overflow:auto; user-select:text; font:12px/1.65 Consolas,monospace; }
 .warning { color:var(--diagnostic-error); overflow-wrap:anywhere; }
+.wizard.agent-preferences { padding: 12px 16px 20px; }
+.agent-preferences .wizard-content { margin: 0 auto; min-width: 0; max-width: 520px; }
+.agent-preferences h2 { font-size: 14px; }
+.agent-preferences .return { margin: 0 0 14px -6px; }
+.preference-group { margin-top: 10px; padding: 0 12px; border: 1px solid var(--fine); border-radius: 10px; background: var(--canvas); }
+.setting { display: flex; justify-content: space-between; align-items: center; gap: 6px 12px; min-height: 45px; flex-wrap: wrap; padding-block: 8px; }
+.setting + .setting { border-top: 1px solid var(--fine); }
+.setting select, .font-adjust { margin-left: auto; background: var(--surface); border-radius: 6px; border: 1px solid var(--input); color: var(--text); font-size: 12px; }
+.setting select { padding: 4px 6px; }
+.font-adjust, .skill-setting small { display: inline-flex; align-items: center; gap: 3px; }
+.font-adjust button { white-space: nowrap; flex: none; min-width: 26px; height: 26px; color: var(--text); font-variant-numeric: tabular-nums; }
+.skill-setting { margin: 4px 0 12px; padding: 4px 2px 12px; border-bottom: 1px solid var(--fine); }
+.skill-setting small { color: var(--muted); overflow-wrap: anywhere; }
+.skill-setting svg { width: 14px; height: 14px; }
+.agent-preferences .choice { padding: 9px 10px; }
+.choice strong, .line small, .device code { min-width: 0; overflow-wrap: anywhere; }
+.login-options { flex-wrap: wrap; }
+.agent-preferences .choices { margin-top: 9px; }
+.cli-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 10px; }
+.cli-actions .line { margin: 0; gap: 5px 8px; min-width: 0; }
+.cli-actions .line:has(> button:only-child) { order: 1; margin-left: auto; }
+.cli-actions .sub { margin: 0; font-size: 12px; }
+.cli-actions .login-options { margin-top: 0; }
+.cli-actions .line > button:only-child, .cli-actions > .sub { border: 1px solid var(--fine); color: var(--text); padding: 7px 10px; }
+.agent-preferences .action { margin-top: 8px; }
 </style>

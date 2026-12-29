@@ -8,6 +8,9 @@ mod search;
 mod search_ignore;
 mod syntax;
 mod terminal;
+mod text_encoding;
+
+use text_encoding::decode;
 mod workspace_files;
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +35,8 @@ struct Request {
     path: PathBuf,
     #[serde(default)]
     text: String,
+    encoding: Option<String>,
+    eol: Option<String>,
     #[serde(default)]
     line: usize,
     #[serde(default)]
@@ -105,6 +110,7 @@ struct Workspace {
     directories: search::DirectoryCache,
     roots: Vec<PathBuf>,
     opened: HashMap<PathBuf, Vec<u8>>,
+    encodings: HashMap<PathBuf, String>,
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {
@@ -128,18 +134,6 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>> {
         return Err("请选择不超过 32 MiB 的普通文件。".into());
     }
     fs::read(path).map_err(|e| format!("读取失败。{e}"))
-}
-
-fn decode(bytes: &[u8]) -> Result<(&str, bool, bool)> {
-    let data = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    let text = std::str::from_utf8(data).map_err(|_| "当前支持 UTF-8 文本，请检查文件编码。")?;
-    if text.contains('\0') {
-        return Err("该文件包含二进制数据。".into());
-    }
-    let crlf = text.matches("\r\n").count();
-    let mixed = text.bytes().filter(|&c| c == b'\r').count() != crlf
-        || (crlf > 0 && text.bytes().filter(|&c| c == b'\n').count() != crlf);
-    Ok((text, crlf > 0, mixed))
 }
 
 fn version(bytes: &[u8]) -> String {
@@ -193,14 +187,19 @@ fn image_format(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn document(path: &Path, bytes: &[u8]) -> Result<Value> {
+fn document(path: &Path, bytes: &[u8], encoding: Option<&str>) -> Result<Value> {
     let image = image_format(path);
     if let Some(format) = image
         && format != "SVG"
     {
         return Ok(json!({"path":path,"image":format,"readOnly":true,"version":version(bytes)}));
     }
-    let (text, crlf, mixed) = decode(bytes)?;
+    let text_encoding::Decoded {
+        text,
+        encoding,
+        crlf,
+        mixed,
+    } = decode(bytes, encoding)?;
     let eol = if mixed {
         "混合"
     } else if crlf {
@@ -212,7 +211,7 @@ fn document(path: &Path, bytes: &[u8]) -> Result<Value> {
         .map_err(|error| error.to_string())?
         .permissions();
     Ok(
-        json!({"path":path,"text":text.replace("\r\n","\n"),"eol":eol,"version":version(bytes),"readOnly":mixed || permissions.readonly(),"image":image}),
+        json!({"path":path,"text":text.replace("\r\n","\n"),"eol":eol,"encoding":encoding,"version":version(bytes),"readOnly":mixed || permissions.readonly(),"image":image}),
     )
 }
 
@@ -284,6 +283,20 @@ impl Workspace {
                         .collect(),
                 ))
             }
+            "redecode" => {
+                let path = absolute(&req.path)?;
+                let bytes = self.opened.get(&path).ok_or("请先打开文件。")?;
+                if version(bytes) != req.version || *bytes != read_bytes(&path)? {
+                    return Err("文件已变化，请重新加载。".into());
+                }
+                let data = document(&path, bytes, req.encoding.as_deref())?;
+                if let Some(encoding) = req.encoding {
+                    self.encodings.insert(path, encoding);
+                } else {
+                    self.encodings.remove(&path);
+                }
+                Ok(data)
+            }
             "open" | "chosenFile" => {
                 let path = absolute(&req.path)?;
                 if req.method == "open" && !self.in_root(&path) && !self.opened.contains_key(&path)
@@ -291,10 +304,17 @@ impl Workspace {
                     return Err("请通过“打开文件”选择工程外的文件。".into());
                 }
                 if let Some(existing) = self.opened.get(&path) {
-                    return document(&path, existing);
+                    return document(
+                        &path,
+                        existing,
+                        self.encodings.get(&path).map(String::as_str),
+                    );
                 }
                 let bytes = read_bytes(&path)?;
-                let data = document(&path, &bytes)?;
+                let data = document(&path, &bytes, req.encoding.as_deref())?;
+                if let Some(encoding) = req.encoding {
+                    self.encodings.insert(path.clone(), encoding);
+                }
                 self.opened.insert(path, bytes);
                 Ok(data)
             }
@@ -302,12 +322,19 @@ impl Workspace {
                 let parent = absolute(req.path.parent().ok_or("无效的目标路径。")?)?;
                 let path = parent.join(req.path.file_name().ok_or("请输入文件名。")?);
                 let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-                temp.write_all(req.text.as_bytes())
-                    .map_err(|e| e.to_string())?;
+                let bytes = text_encoding::encode(
+                    &req.text,
+                    req.encoding.as_deref().unwrap_or("UTF-8"),
+                    req.eol.as_deref() == Some("CRLF"),
+                    None,
+                )?;
+                temp.write_all(&bytes).map_err(|e| e.to_string())?;
                 temp.as_file().sync_all().map_err(|e| e.to_string())?;
                 temp.persist_noclobber(&path)
                     .map_err(|e| format!("无法创建文件。请使用未占用的文件名。{e}"))?;
-                let bytes = req.text.into_bytes();
+                if let Some(encoding) = req.encoding {
+                    self.encodings.insert(path.clone(), encoding);
+                }
                 let created = json!({"path":path, "version":version(&bytes)});
                 self.opened.insert(path, bytes);
                 Ok(created)
@@ -343,7 +370,12 @@ impl Workspace {
                 if !req.version.is_empty() && req.version != version(previous) {
                     return Err("文件已被其他程序修改。请保留当前编辑并另存为。".into());
                 }
-                let (_, crlf, mixed) = decode(previous)?;
+                let text_encoding::Decoded {
+                    encoding,
+                    crlf,
+                    mixed,
+                    ..
+                } = decode(previous, self.encodings.get(&path).map(String::as_str))?;
                 if mixed {
                     return Err("文件使用混合换行符，当前以只读方式打开。".into());
                 }
@@ -353,16 +385,17 @@ impl Workspace {
                 if permissions.readonly() {
                     return Err("文件为只读。".into());
                 }
-                let mut bytes = Vec::new();
-                if previous.starts_with(&[0xef, 0xbb, 0xbf]) {
-                    bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
-                }
-                if crlf {
-                    bytes.extend_from_slice(req.text.replace('\n', "\r\n").as_bytes());
-                } else {
-                    bytes.extend_from_slice(req.text.as_bytes());
-                }
+                let target = req.encoding.as_deref().unwrap_or(encoding);
+                let bytes = text_encoding::encode(
+                    &req.text,
+                    target,
+                    crlf,
+                    (encoding == target).then_some(previous.as_slice()),
+                )?;
                 persist_checked(&path, previous, &bytes, permissions)?;
+                if let Some(encoding) = req.encoding {
+                    self.encodings.insert(path.clone(), encoding);
+                }
                 let saved = json!(version(&bytes));
                 self.opened.insert(path, bytes);
                 Ok(saved)
@@ -382,12 +415,17 @@ impl Workspace {
                         {
                             return Err(format!("无法编辑当前工程之外的文件。{}", path.display()));
                         }
-                        document(&path, &read_bytes(&path)?)
+                        document(
+                            &path,
+                            &read_bytes(&path)?,
+                            self.encodings.get(&path).map(String::as_str),
+                        )
                     })
                     .collect::<Result<Vec<_>>>()
                     .map(Value::Array)
             }
             "close" => {
+                self.encodings.remove(&req.path);
                 self.opened.remove(&req.path);
                 Ok(Value::Null)
             }
@@ -737,7 +775,8 @@ fn main() -> io::Result<()> {
                         for path in request.files.iter().chain(std::iter::once(&request.path)) {
                             if !request.documents.contains_key(path)
                                 && let Some(bytes) = workspace.opened.get(path)
-                                && let Ok((text, _, _)) = decode(bytes)
+                                && let Ok(text_encoding::Decoded { text, .. }) =
+                                    decode(bytes, workspace.encodings.get(path).map(String::as_str))
                             {
                                 request
                                     .documents

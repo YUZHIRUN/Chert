@@ -222,7 +222,7 @@ defineExpose({ focus, reset, insert, removeMention, get value(){ return lastText
 </template>
 
 <style scoped>
-.agent-input { display:block; width:100%; min-width:0; padding:2px 3px; font-size:13px; line-height:1.7; min-height:54px; max-height:min(162px, 18vh); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--title); outline:0; cursor:text; }
+.agent-input { display:block; width:100%; min-width:0; padding:2px 3px; font-size:var(--chat-size); line-height:1.7; min-height:54px; max-height:min(162px, 18vh); overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--title); outline:0; cursor:text; }
 .agent-input[data-empty=true]::before { content:attr(data-placeholder); color:var(--muted); float:left; height:0; pointer-events:none; }
 .agent-input :deep([data-reference]) { user-select:all; padding:0 1px 0 5px; gap:2px; }
 .agent-input :deep(button) { min-width:0; padding:0; color:inherit; font:inherit; }

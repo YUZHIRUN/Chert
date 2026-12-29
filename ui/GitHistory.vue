@@ -1,4 +1,5 @@
 <script setup>
+import { isPreviewClick } from './editorGroups.js'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ChevronDown, ChevronRight, Copy, GitFork, List, RefreshCw } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
@@ -173,9 +174,9 @@ async function select(commit, toggle = true) {
   }
 }
 
-function openFile(entry) {
+function openFile(entry, event) {
   emit('diff', {
-    directory: props.directory, entry, staged: false,
+    directory: props.directory, entry, staged: false, preview: isPreviewClick(event),
     revision: selection.value.id, shortId: selection.value.shortId, base: details.value.base ?? undefined,
   })
 }
@@ -318,7 +319,7 @@ onBeforeUnmount(() => { historyRequest++; detailRequest++ })
               <h5>变更文件 <small>{{ details.files.length }}</small></h5>
               <p v-if="!details.files.length" class="history-note">此提交没有文件变更。</p>
               <button v-for="entry in details.files" :key="entry.path" class="history-file"
-                :aria-label="'查看提交差异 ' + entry.path" :title="entry.path" @click="openFile(entry)">
+                :aria-label="'查看提交差异 ' + entry.path" :title="entry.path" @click="openFile(entry, $event)">
                 <FileGlyph :name="nameOf(entry.path)" :size="15" />
                 <span class="history-file-label">
                   <strong>{{ nameOf(entry.path) }}</strong>

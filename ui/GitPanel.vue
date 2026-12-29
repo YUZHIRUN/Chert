@@ -1,6 +1,7 @@
 <script setup>
+import { isPreviewClick } from './editorGroups.js'
 import { computed, nextTick, ref, watch } from 'vue'
-import { Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, Diff, Ellipsis, File, FolderOpen, GitBranchPlus, GitFork, Unlink, Minus, PanelsTopLeft, Plus, RefreshCw, TriangleAlert, Undo2 } from '@lucide/vue'
+import { Archive, ArchiveRestore, Check, ChevronDown, ChevronRight, Diff, Ellipsis, File, FolderOpen, GitBranchPlus, GitFork, GitMerge, Pencil, Trash2, Unlink, Minus, PanelsTopLeft, Plus, RefreshCw, TriangleAlert, Undo2 } from '@lucide/vue'
 import FileGlyph from './FileGlyph.vue'
 import GitHistory from './GitHistory.vue'
 import GitWorktrees from './GitWorktrees.vue'
@@ -117,7 +118,15 @@ const loadingStashes = ref(false)
 const stashError = ref(null)
 let dialogRequest = 0
 
+const branchItems = ref([])
+const branchContext = ref(null)
+const branchPending = ref(false)
+const branchSelection = computed(() => ['mergeBranch', 'deleteBranch'].includes(actionMode.value))
+const branchLocked = computed(() => !!props.busy || !repository.value?.status.branch || repository.value.status.unborn || conflicted.value)
 const actionLabels = {
+  mergeBranch: { title: '合并分支', confirm: '合并' },
+  deleteBranch: { title: '删除本地分支', confirm: '删除' },
+  renameBranch: { title: '重命名当前分支', field: '新分支名称', confirm: '重命名' },
   commit: { title: '提交已暂存变更', field: '提交说明', confirm: '提交' },
   commitSelected: { title: '提交所选变更', field: '提交说明', confirm: '提交' },
   discard: { title: '放弃工作区变更？', confirm: '放弃变更' },
@@ -129,6 +138,11 @@ const actionLabels = {
 const actionLabel = computed(() => actionLabels[actionMode.value])
 const actionDisabled = computed(() => {
   if (props.busy || props.directory !== actionDirectory.value) return true
+  if (branchSelection.value || actionMode.value === 'renameBranch') {
+    return branchLocked.value || branchPending.value || !actionText.value.trim() ||
+      actionText.value.trim() === branchContext.value?.previous ||
+      (branchSelection.value && !branchItems.value.some(item => item.name === actionText.value))
+  }
   if (actionMode.value === 'applyStash') return !selectedStash.value || loadingStashes.value
   if (['commit', 'commitSelected', 'createBranch'].includes(actionMode.value)) return !actionText.value.trim()
   return false
@@ -202,7 +216,7 @@ function pickEntry(event, group, entry) {
     return
   }
   selectedPaths.value = [entry.path]
-  emit('diff', { directory: props.directory, entry, staged: group.staged })
+  emit('diff', { directory: props.directory, entry, staged: group.staged, preview: isPreviewClick(event) })
 }
 
 async function showFileMenu(event, group, entry) {
@@ -297,7 +311,11 @@ async function openAction(mode, entries = []) {
   actionDirectory.value = directory
   actionMode.value = mode
   actionEntries.value = entries
-  actionText.value = ''
+  branchItems.value = []
+  branchContext.value = branchSelection.value || mode === 'renameBranch'
+    ? { expected: repository.value.status.head, previous: repository.value.status.branch } : null
+  actionText.value = mode === 'renameBranch' ? branchContext.value.previous : ''
+  branchPending.value = branchSelection.value
   actionAttempted.value = false
   checkout.value = true
   stashItems.value = []
@@ -307,6 +325,19 @@ async function openAction(mode, entries = []) {
   actionDialog.value.showModal()
   await nextTick()
   actionInput.value?.focus()
+  if (mode === 'renameBranch') actionInput.value?.select()
+  if (branchSelection.value) {
+    try {
+      const items = await props.request(directory, 'options', { current: true })
+      if (request !== dialogRequest || props.directory !== directory) return
+      branchItems.value = items.filter(item => item.name !== branchContext.value.previous)
+    } catch (error) {
+      if (request === dialogRequest) stashError.value = gitProblem(error, 'options')
+    } finally {
+      if (request === dialogRequest) branchPending.value = false
+    }
+    return
+  }
   if (mode !== 'applyStash') return
   try {
     const items = await props.request(directory, 'stashes')
@@ -320,6 +351,8 @@ async function openAction(mode, entries = []) {
   }
 }
 
+defineExpose({ openMerge: () => { if (!branchLocked.value) return openAction('mergeBranch') } })
+
 function closeAction() {
   dialogRequest++
   actionDialog.value?.close()
@@ -331,8 +364,11 @@ async function submitAction() {
   const action = actionMode.value
   const text = action === 'applyStash' ? selectedStash.value : actionText.value
   const paths = actionEntries.value.map((entry) => entry.path)
-  if (await props.run(action, { text, paths, checkout: action === 'createBranch' && checkout.value }, true))
-    closeAction()
+  const revision = branchItems.value.find(item => item.name === text)?.id
+  const success = await props.run(action, {
+    text, paths, checkout: action === 'createBranch' && checkout.value, ...branchContext.value, revision,
+  }, true)
+  if (success || (action === 'mergeBranch' && conflicted.value)) closeAction()
 }
 
 watch([actionText, selectedStash], () => { actionAttempted.value = false })
@@ -369,6 +405,9 @@ watch([() => props.directory, () => repository.value?.root], () => {
           <hr />
           <button :disabled="!!busy || repository?.status.unborn"
             @click="openAction('createBranch')"><GitBranchPlus :size="14" />新建分支…</button>
+          <button :disabled="branchLocked" @click="openAction('mergeBranch')"><GitMerge :size="14"/>合并分支…</button>
+          <button :disabled="branchLocked" @click="openAction('renameBranch')"><Pencil :size="14"/>重命名当前分支…</button>
+          <button :disabled="branchLocked" @click="openAction('deleteBranch')"><Trash2 :size="14"/>删除本地分支…</button>
           <button @click="showWorktrees"><PanelsTopLeft :size="14" aria-hidden="true" />Git 工作树…</button>
           <hr />
           <button :disabled="!!busy || repository?.status.unborn || conflicted || !(hasTrackedChanges || groups[0].entries.length)"
@@ -413,7 +452,7 @@ watch([() => props.directory, () => repository.value?.root], () => {
         <div class="git-conflict-files">
           <button v-for="entry in conflictEntries" :key="entry.path" type="button" class="git-file list-row"
             :aria-label="'处理冲突 ' + entry.path" :title="entry.path"
-            @click="emit('diff', { directory, entry, staged: false })">
+            @click="emit('diff', { directory, entry, staged: false, preview: isPreviewClick($event) })">
             <FileGlyph :name="nameOf(entry.path)" :size="15" />
             <span><strong>{{ nameOf(entry.path) }}</strong><small v-if="entry.path.includes('/')">{{ gitParentPath(entry.path) }}</small></span>
             <i class="git-mark" data-kind="U" title="合并冲突">U</i>
@@ -525,7 +564,24 @@ watch([() => props.directory, () => repository.value?.root], () => {
       <dialog ref="actionDialog" class="git-action-dialog" aria-labelledby="git-action-title" @cancel.prevent="!busy && closeAction()">
         <form @submit.prevent="submitAction">
           <h2 id="git-action-title">{{ actionLabel.title }}</h2>
-          <template v-if="actionMode === 'applyStash'">
+          <p class="branch-target" v-if="branchContext">
+            {{ actionMode === 'mergeBranch' ? '合并到' : '当前分支' }}
+            <strong>{{ branchContext.previous }}</strong>
+          </p>
+          <template v-if="branchSelection">
+            <p v-if="branchPending" class="git-note" role="status">正在读取分支…</p>
+            <p v-else-if="!branchItems.length && !stashError" class="git-note">暂无其他本地分支。</p>
+            <template v-else-if="branchItems.length">
+              <label for="git-source-branch">{{ actionMode === 'mergeBranch' ? '来源分支' : '待删除分支' }}</label>
+              <select id="git-source-branch" v-model="actionText" :disabled="!!busy">
+                <option value="" disabled>选择本地分支</option>
+                <option v-for="item in branchItems" :key="item.name" :value="item.name">{{ item.name }} · {{ item.id.slice(0, 8) }}</option>
+              </select>
+              <p class="git-note" v-if="actionMode === 'deleteBranch'">仅删除已合入当前分支的本地分支，保留远端分支。</p>
+              <p class="git-note" v-else-if="actionText">将 {{ actionText }} 合并至 {{ branchContext.previous }}，可能产生合并提交。</p>
+            </template>
+          </template>
+          <template v-else-if="actionMode === 'applyStash'">
             <p v-if="loadingStashes" class="git-note" role="status">正在读取储藏…</p>
             <p v-else-if="!stashItems.length && !stashError" class="git-note">暂无储藏。</p>
             <div v-else class="git-stash-list" role="group" aria-label="储藏记录">
@@ -572,7 +628,7 @@ watch([() => props.directory, () => repository.value?.root], () => {
 
 <style scoped>
 .git-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; }
-.git-conflicts { flex: none; max-height: 26%; min-height: 62px; display: flex; flex-direction: column; border-bottom: 1px solid var(--line); }
+.git-conflicts { flex: none; max-height: 26%; min-height: 62px; display: flex; flex-direction: column; border-bottom: 1px solid var(--fine); }
 .git-conflicts h3 { margin: 0; padding: 6px 10px; background: var(--panel); color: #905710; display: flex; align-items: center; gap: 6px; font-size: 12px; }
 :global([data-theme='dark'] .git-conflicts h3) { color: #efbb71; }
 .git-conflicts h3 small { margin-inline-start: auto; color: var(--muted); }
@@ -581,6 +637,8 @@ watch([() => props.directory, () => repository.value?.root], () => {
 .git-heading { justify-content: space-between; min-height: 41px; flex: none; }
 .git-toolbar { display: flex; gap: 4px; }
 .git-more-menu {
+  max-height: calc(100vh - 120px);
+  overflow: auto;
   position: fixed; inset: auto; margin: 0; width: min(218px, calc(100vw - 12px)); padding: 5px;
   border: 1px solid var(--popup-border); border-radius: 9px; color: var(--text);
   background: var(--popup-bg); box-shadow: var(--popup-shadow);
@@ -603,7 +661,7 @@ watch([() => props.directory, () => repository.value?.root], () => {
   overflow: hidden;
 }
 .git-content-compact { flex: none; }
-.git-history-group { border-top: 1px solid var(--fine); }
+.git-group + .git-group, .git-content + .git-history-group { border-top: 1px solid var(--fine); }
 .git-parent-offer {
   display: grid; justify-items: start; gap: 8px; margin: 12px; padding: 12px;
   border: 1px solid var(--fine); border-radius: 9px; background: var(--surface);
@@ -634,7 +692,8 @@ watch([() => props.directory, () => repository.value?.root], () => {
 }
 .git-group { display: flex; flex-direction: column; flex: none; min-height: 0; }
 .git-group-open { flex: 1; }
-.git-group h3 { margin: 0; border-bottom: 1px solid var(--fine); background: var(--surface); }
+.git-group > h3 { margin: 0; background: var(--surface); }
+.git-group-open > h3 { border-bottom: 1px solid var(--fine); }
 .git-group h3 button { display: flex; min-height: 32px; width: 100%; align-items: center; gap: 6px; padding: 4px 10px; text-align: left; font-size: 12px; color: var(--title); }
 .git-group h3 button:hover { background: var(--hover); }
 .git-group h3 svg, .git-group h3 small { color: var(--muted); }
@@ -650,9 +709,11 @@ watch([() => props.directory, () => repository.value?.root], () => {
 .git-icon:enabled:hover, .git-repository-list button:hover { color: var(--accent-text); background: var(--hover); }
 .git-action-dialog { width: min(500px, calc(100vw - 48px)); padding: 0; border: 1px solid var(--popup-border); border-radius: 14px; background: var(--popup-bg); color: var(--text); box-shadow: var(--popup-shadow); }
 .git-action-dialog::backdrop { background: #0f172a34; }
-.git-action-dialog form { display: grid; gap: 9px; padding: 22px; }
+.git-action-dialog form { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 9px; padding: 22px; }
 .git-action-dialog h2 { margin: 0 0 7px; color: var(--title); font-size: 17px; }
-.git-action-dialog :is(textarea, input) { width: 100%; padding: 9px 11px; border: 1px solid var(--input); border-radius: 8px; background: var(--canvas); color: var(--text); font: inherit; }
+.branch-target { margin: 0 0 6px; color: var(--muted); }
+.branch-target strong { color: var(--title); margin-left: 5px; }
+.git-action-dialog :is(textarea, input, select) { min-width: 0; width: 100%; padding: 9px 11px; border: 1px solid var(--input); border-radius: 8px; background: var(--canvas); color: var(--text); font: inherit; }
 .git-action-dialog textarea { resize: vertical; }
 .git-action-dialog :is(textarea, input):focus { outline: 2px solid var(--focus); border-color: var(--primary); }
 .git-stash-list { display: grid; max-height: min(260px, 40vh); overflow: auto; gap: 4px; }

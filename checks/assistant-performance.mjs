@@ -31,7 +31,7 @@ async function sample(app) {
   observer.stdin.write(app.process().pid + '\n')
   const items = JSON.parse((await readings.next()).value)
   assert.ok(items.some(item => item.name === 'chert-core') && items.every(item => item.privateWorkingSetBytes >= 0))
-  assert.ok(!items.some(item => /^(agy|codex)$/i.test(item.name)), '只读场景不应有助手进程')
+  assert.ok(!items.some(item => /^(agy|codex|cursor-agent|cursor|kimi|dsh|traex|traecli|node)$/i.test(item.name)), '只读场景不应有助手进程')
   return { memory: total(items), items }
 }
 const records = []
@@ -64,7 +64,11 @@ async function run(mode, round) {
     await wait(1600)
     const { memory, items } = await sample(app)
     assert.equal(await button(page, 'Chert Agent').count(), mode === 'available' ? 1 : 0)
-    assert.equal(await page.evaluate(() => performance.getEntriesByType('resource').some(r => r.name.includes('AssistantPanel'))), false)
+    // Chromium may omit file:// scripts from Resource Timing. Check the active stylesheets too.
+    const panelLoaded = await page.evaluate(() =>
+      performance.getEntriesByType('resource').some(resource => resource.name.includes('AssistantPanel')) ||
+      Array.from(document.styleSheets).some(sheet => sheet.href?.includes('AssistantPanel-')))
+    assert.equal(panelLoaded, false)
     const row = { mode, round, ms, launch, renderer, memory, items }
     if (round) records.push(row)
     console.log(mode, round, ms, memory)

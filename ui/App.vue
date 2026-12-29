@@ -22,6 +22,7 @@ import {
   FilePlus2,
   FileText,
   Folder,
+  ChevronDown,
   ChevronRight,
   X,
   Minus,
@@ -40,7 +41,6 @@ import {
   Info,
   TriangleAlert,
 } from '@lucide/vue'
-import SettingsDialog from './SettingsDialog.vue'
 import { visiblePacket } from './diagnosticLevels.js'
 import IarTargetPrompt from './IarTargetPrompt.vue'
 import CommandPicker from './CommandPicker.vue'
@@ -56,6 +56,7 @@ import GitBlame from './GitBlame.vue'
 import MarkdownLayout from './MarkdownLayout.vue'
 import {
   editorFonts,
+  fontWheel,
   interfaceFonts,
   iconThemes,
   panelSides,
@@ -77,7 +78,8 @@ import { useLanguageAnalysis, useDocumentDiagnostics } from './useClangdTokens.j
 import { owningRoot, workspacePathLabel, pathKey, within } from './workspacePaths.js'
 import { fileBadge, fileGlyphAppearance } from './fileIcons.js'
 import { archiveDrafts, restoreDrafts } from './assistantDrafts.js'
-const CodePane = defineAsyncComponent(() => import('./EditorPane.vue'))
+const loadEditor = () => import('./EditorPane.vue')
+const CodePane = defineAsyncComponent(loadEditor)
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
 const ImagePreview = defineAsyncComponent(() => import('./ImagePreview.vue'))
 const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
@@ -215,6 +217,7 @@ const lastReadNotice = ref(0)
 const notificationPreview = computed(() => notifications.value.find((item) => item.id === previewId.value))
 const unreadNotice = computed(() => notifications.value.some((item) => item.id > lastReadNotice.value))
 let nextNoticeId = 0
+const settingsDialog = shallowRef(null)
 const settings = ref(null),
   searchPanel = ref(null)
 const searchMode = ref('content')
@@ -312,6 +315,13 @@ const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiffView = defineAsyncComponent(() => import('./GitDiffView.vue'))
 const GitConflictView = defineAsyncComponent(() => import('./GitConflictView.vue'))
 const gitHistoryTarget = ref(null)
+const gitPanel = ref(null)
+const pendingMerge = ref('')
+function mergeBranch() {
+  sidebar.value = 'git'
+  if (gitPanel.value) return gitPanel.value.openMerge()
+  pendingMerge.value = gitDirectory.value
+}
 const resolvingConflict = ref(false)
 const GitStatus = defineAsyncComponent(() => import('./GitStatus.vue'))
 const requestGit = (...args) => api.git(...args)
@@ -324,6 +334,14 @@ const {
   treeRevision.value++
   for (const tab of tabs) syncFile(tab)
 }, notify)
+watch([gitPanel, sidebar, gitDirectory], ([panel, section, directory]) => {
+  if (!pendingMerge.value) return
+  if (section !== 'git' || directory !== pendingMerge.value) pendingMerge.value = ''
+  else if (panel) {
+    pendingMerge.value = ''
+    safe(() => panel.openMerge())
+  }
+}, { flush: 'post' })
 watch(gitFeedback, (feedback) => {
   if (feedback && !showStatusBar.value) notify({ tone: 'info', title: feedback })
 })
@@ -556,7 +574,7 @@ function editorOptions(group, tab, comparing = false) {
     showMinimap: !comparing && showMinimap.value, cppHighlighting: tab.language === 'rust' ? enabled('rust') : cppHighlighting.value,
     typeHints: !comparing && (tab.language === 'rust' ? rustHints.types : typeHints.value),
     parameterHints: !comparing && (tab.language === 'rust' ? rustHints.parameters : parameterHints.value),
-    semantic, fontFamily: editorFont.value,
+    semantic, fontFamily: editorFont.value, fontSize: fontSize.value,
     dimInactiveCode: semantic?.provider !== 'clangd' || dimInactiveCode.value,
     inactiveRegions: analysis?.doc && analysis.doc === semantic.doc ? analysis.inactive : undefined,
     diagnostic: !comparing && tab.path ? diagnostics.value.get(pathKey(tab.path)) : undefined,
@@ -619,7 +637,7 @@ function dismissIarPrompt(project) {
   if (requestedIarPrompt.value === project) requestedIarPrompt.value = null
 }
 function openCompilationStatus(event) {
-  if (compileStatus.value?.group) return settings.value?.showModal(event.currentTarget, 'languages')
+  if (compileStatus.value?.group) return openSettings(event.currentTarget, 'languages')
   if (!iarStatusProject.value) return showCppSettings(event)
   requestedIarPrompt.value = iarStatusProject.value.root
 }
@@ -681,7 +699,7 @@ const missingHeaderTitle = computed(() =>
   missingHeaders.value.map(({ line, message }) => '第 ' + (line + 1) + ' 行 · ' + message).join('\n'),
 )
 function showCppSettings(event) {
-  settings.value?.showModal(event.currentTarget, 'cpp')
+  openSettings(event.currentTarget, 'cpp')
 }
 function reloadCompileDatabase(project) {
   compileDatabaseError.value = null
@@ -926,6 +944,7 @@ const tabMenuRows = computed(() => {
       label: group.pinned.includes(tab.id) ? '取消固定标签' : '固定标签',
       action: () => pinTab(group, tab),
     },
+    ...(group.preview === tab.id ? [{ label: '保留标签', action: () => layout.keep(tab.id) }] : []),
     {
       label: '向右拆分编辑器',
       action: () => {
@@ -1206,6 +1225,7 @@ function documentFrom(data) {
       name: data.path ? fileName(data.path) : '未命名 ' + untitled,
       text: data.text ?? '',
       eol: data.eol || 'LF',
+      encoding: data.encoding || 'UTF-8',
       detectedIndentation: detectIndentation(data.text ?? ''),
       indentationOverride: null,
       version: data.version,
@@ -1290,13 +1310,16 @@ function reviewChanged(turn, file) {
   const tab = editTabFor(file.absolute)
   if (tab && file.state === 'undone') safe(() => syncFile(tab))
 }
-async function openGitDiff({ directory, entry, staged, revision, shortId, base }, background = false) {
+async function openGitDiff({ directory, entry, staged, revision, shortId, base, preview = false }, background = false) {
   if (!background && !(await closeFragments())) return
   const repositoryRoot = gitRepositoryFor(directory)?.root
   if (!repositoryRoot) return
   const conflict = !revision && !!entry.conflict
   const key = JSON.stringify([directory, repositoryRoot, entry.path, staged, revision, base, conflict])
   let tab = tabs.find((document) => document.gitDiff?.key === key)
+  if (!background && !preview && tab && tab.id === activeId.value && !tab.gitDiff.error) {
+    return activate(tab)
+  }
   const comparison = { key, directory, repositoryRoot, entry, staged, revision, shortId, base, conflict, versions: tab?.gitDiff.versions }
   if (!tab) {
     tab = shallowReactive({
@@ -1312,7 +1335,7 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base }
     })
     tabs.push(tab)
   } else tab.gitDiff = comparison
-  if (!background) activate(tab)
+  if (!background) activate(tab, focusedGroup.value, preview)
   try {
     const versions = await requestGit(directory, conflict ? 'conflict' : 'diff', {
       path: entry.path,
@@ -1343,6 +1366,7 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base }
     }
     if (!tabs.includes(tab) || tab.gitDiff !== comparison) return
     tab.sourceDocument = sourceDocument
+    if (sourceDocument?.dirty) layout.keep(tab.id)
     tab.gitDiff = { ...comparison, versions, editError }
   } catch (error) {
     if (tabs.includes(tab) && tab.gitDiff === comparison) {
@@ -1446,7 +1470,7 @@ function canStageComparison(comparison) {
 async function runGit(action, options = {}, inline = false, folder = gitDirectory.value) {
   const completed = await executeGit(action, options, inline, folder)
   if (completed && ['stage', 'unstage', 'stageAll', 'stageTracked', 'unstageAll', 'discard',
-    'commit', 'commitSelected', 'switch', 'pull', 'stashTracked', 'stashAll', 'applyStash', 'resolveConflict'].includes(action)) {
+    'commit', 'commitSelected', 'switch', 'mergeBranch', 'pull', 'stashTracked', 'stashAll', 'applyStash', 'resolveConflict'].includes(action)) {
     const entries = gitEntries(folder)
     await Promise.all(tabs.filter((tab) => tab.gitDiff?.directory === folder && !tab.gitDiff.revision && !tab.gitDiff.conflict).map((tab) => {
       const comparison = tab.gitDiff
@@ -1458,6 +1482,37 @@ async function runGit(action, options = {}, inline = false, folder = gitDirector
   return completed
 }
 
+const projectMenu = ref(null)
+const recentProjects = computed(() => recent.value.filter(path =>
+  !roots.value.some(folder => pathKey(path) === pathKey(folder))))
+function projectAction(action) {
+  projectMenu.value?.hidePopover()
+  safe(action)
+}
+async function switchProject(path) {
+  if (rootRemovalPending.value || !(await closeFragments())) return
+  if (treeMutation.value) throw Error('请等待当前文件操作完成。')
+  rootRemovalPending.value = true
+  try {
+    const selections = editorGroups.flatMap(group => layout.visible(group)
+      .filter(tab => tab.gitDiff || owningRoot(tab.path, roots.value)).map(tab => [group, tab]))
+    if (selections.some(([, tab]) => documentFor(tab)?.saving)) throw Error('请等待文件保存完成。')
+    await closeTabs(selections, {
+      confirmDiscard: unsaved => workbenchDialog.value.show({
+        title: '切换工程并放弃未保存的修改？',
+        detail: unsaved.length + ' 个文件有未保存的修改。',
+        cancelLabel: '取消', confirmLabel: '放弃修改并切换',
+      }),
+      beforeDetach: async () => {
+        if (treeMutation.value) throw Error('请等待当前文件操作完成。')
+        applyingRootRemoval.value = true
+        applyRoot(await api.recent(path))
+      },
+    })
+  } finally {
+    rootRemovalPending.value = applyingRootRemoval.value = false
+  }
+}
 async function changeRoot(path) {
   if (!(await closeFragments())) return
   if (treeMutation.value) throw Error('请等待当前文件操作完成。')
@@ -1579,14 +1634,14 @@ async function closeTabs(selections, { confirmDiscard, beforeDetach } = {}) {
   if (!applyingRootRemoval.value) nextTick(() => pane.value?.focus())
   return true
 }
-async function save(asNew = false, tab = activeDocument.value) {
+async function save(asNew = false, tab = activeDocument.value, convertTo) {
   if (!tab || bitmap(tab) || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
   if (!asNew && (tab.missing || tab.conflict)) {
     throw Error('文件已被其他程序修改或移除。请保留当前编辑并另存为。')
   }
   tab.saving = true
   try {
-    if (!asNew && formatOnSave(tab) && canFormatDocument(tab, true) && !resolvingConflict.value) {
+    if (!asNew && !convertTo && formatOnSave(tab) && canFormatDocument(tab, true) && !resolvingConflict.value) {
       const before = tab.state?.doc ?? tab.text
       try {
         if (!(await formatDocument(tab, true))) return
@@ -1598,19 +1653,20 @@ async function save(asNew = false, tab = activeDocument.value) {
     const snapshot = tab.state?.doc,
       text = snapshot?.toString() ?? tab.text
     if (!tab.path || asNew) {
-      const created = await api.create(text, tab.name)
+      const created = await api.create(text, tab.name, convertTo || tab.encoding, tab.eol)
       if (!created) return
       const { path, version } = created
       treeRevision.value++
       if (asNew && tab.path) {
-        addFile({ path, text, version })
+        addFile({ path, text, version, encoding: convertTo || tab.encoding, eol: tab.eol === 'CRLF' ? 'CRLF' : 'LF' })
         return
       }
       tab.path = path
       tab.version = version
       tab.name = fileName(path)
       tab.language = languageOf(path)
-    } else tab.version = await api.save(tab.path, text, tab.version)
+    } else tab.version = await api.save(tab.path, text, tab.version, convertTo || tab.encoding)
+    if (convertTo) tab.encoding = convertTo
     tab.failedAutoSave = null
     if (snapshot) tab.baseline = markRaw(snapshot)
     tab.dirty = tab.state && snapshot ? !tab.state.doc.eq(snapshot) : false
@@ -1637,13 +1693,15 @@ function remapTabs(from, target) {
     }
   }
 }
-async function syncFile(tab) {
+async function syncFile(tab, reopen) {
   if (!tab.path || tab.saving || treeMutation.value || checking.has(tab)) return
   const path = tab.path
   const version = tab.version
   checking.add(tab)
   try {
-    const data = await api.refreshFile(path, tab.imageTypeChanged ? '' : version)
+    const data = reopen
+      ? await api.redecode(path, version, reopen === 'auto' ? undefined : reopen)
+      : await api.refreshFile(path, tab.imageTypeChanged ? '' : version)
     if (
       !tabs.includes(tab) ||
       tab.path !== path ||
@@ -1672,6 +1730,7 @@ async function syncFile(tab) {
     }
     tab.conflict = false
     tab.version = data.version
+    tab.encoding = data.encoding || 'UTF-8'
     tab.eol = data.eol
     tab.readOnly = !!data.readOnly
     if (tab.image !== data.image) tab.imageSource = false
@@ -1684,6 +1743,7 @@ async function syncFile(tab) {
     tab.state = null
     tab.fileRevision++
   } catch (error) {
+    if (reopen) throw error
     if (!tab.conflict && tab.path === path) fail(error)
     if (tab.path === path) tab.conflict = true
   } finally {
@@ -2323,8 +2383,8 @@ async function followMarkdown(group, path, fragment) {
     group.markdownLocation = fragment ? { anchor: fragment } : null
   }
 }
-async function jumpMatch(hit) {
-  const tab = await openPath(hit.path)
+async function jumpMatch(hit, preview = false) {
+  const tab = await openPath(hit.path, preview)
   if (tab) place(tab, hit.line, hit.column, hit)
 }
 function switchPane(value) {
@@ -2332,15 +2392,24 @@ function switchPane(value) {
   if (sidebar.value === 'search') openSearch('content')
   if (sidebar.value === 'git' && !gitResult.value) void refreshGit([gitDirectory.value])
 }
+function openSettings(trigger, section) {
+  safe(async () => {
+    if (!settingsDialog.value) {
+      settingsDialog.value = (await import('./SettingsDialog.vue')).default
+      await nextTick()
+    }
+    settings.value?.showModal(trigger, section)
+  })
+}
 function showSettings(event) {
-  settings.value?.showModal(event?.currentTarget || document.activeElement)
+  openSettings(event?.currentTarget || document.activeElement)
 }
 async function newFile() {
   if (await closeFragments()) addFile({ text: '' })
 }
-async function openFile() {
+async function openFile(encoding) {
   if (!(await closeFragments())) return
-  const selected = await api.chooseFile()
+  const selected = await api.chooseFile(typeof encoding === 'string' ? encoding : undefined)
   if (selected?.root) applyRoot(selected.root)
   else addFile(selected)
 }
@@ -2406,6 +2475,7 @@ const menuItems = computed(() => ({
     ['新建文件', 'Ctrl+N', newFile],
     ['新建窗口', 'Ctrl+Shift+N', () => api.newWindow()],
     ['打开文件…', 'Ctrl+O', openFile],
+    ['选择编码打开…', '', () => openPicker('openEncoded')],
     ['打开工程…', 'Ctrl+Shift+O', () => changeRoot()],
     ['将文件夹添加到工作区…', '', addRoot],
     ['保存', 'Ctrl+S', () => save(), !activeDocument.value || activeDocument.value.readOnly],
@@ -2469,7 +2539,7 @@ const menuItems = computed(() => ({
     [
       '工作台设置',
       'Ctrl+,',
-      () => settings.value?.showModal(document.querySelector('[data-menu="视图"]')),
+      () => openSettings(document.querySelector('[data-menu="视图"]')),
     ],
   ],
   转到: [
@@ -2483,7 +2553,48 @@ const menuItems = computed(() => ({
     ['查找引用…', 'Shift+F12', showReferences, !canNavigate(active.value, 'references')],
   ],
 }))
+const zoomCode = fontWheel(fontSize, 10, 26)
+const encodings = ['UTF-8', 'UTF-8 BOM', 'GB18030', 'GBK', 'UTF-16 LE', 'UTF-16 BE', 'Big5', 'Shift_JIS', 'Windows-1252']
+async function changeEncoding(tab, name, reopen) {
+  if (!tab || tab !== activeDocument.value || tab.saving || checking.has(tab)) return
+  if (reopen) {
+    if (tab.dirty) throw Error('请先保存修改，再选择编码重新打开。')
+    return syncFile(tab, name)
+  }
+  if (!tab.path) {
+    tab.encoding = name
+    return
+  }
+  if (tab.encoding === name || tab.readOnly) return
+  if (await workbenchDialog.value.show({
+    title: '以 ' + name + ' 保存文件？',
+    detail: '将当前内容写入「' + tab.name + '」，保留原换行方式。',
+    cancelLabel: '取消', confirmLabel: '转换并保存',
+  }) && tabs.includes(tab)) await save(false, tab, name)
+}
 const pickerEntries = computed(() => {
+  if (pickerMode.value === 'font') return Array.from({ length: 17 }, (_, index) => {
+    const size = index + 10
+    return { id: 'size' + size, label: size + ' px', category: size === fontSize.value ? '当前字号' : size === 14 ? '默认' : '',
+      run: () => { fontSize.value = size } }
+  })
+  if (pickerMode.value === 'openEncoded') return encodings.map(name => ({
+    id: name, label: name, detail: name === 'GB18030' ? '兼容 GBK' : '', run: () => openFile(name),
+  }))
+  if (pickerMode.value === 'encoding') {
+    const tab = activeDocument.value
+    if (!tab) return []
+    return [
+      ...(tab.path ? [{ id: 'auto', label: '自动检测并重新打开', run: () => changeEncoding(tab, 'auto', true) }] : []),
+      ...[true, false].flatMap(reopen => (reopen ? !tab.path : tab.readOnly) ? [] : encodings.map(name => ({
+        id: String(reopen) + name,
+        label: name,
+        detail: name === 'GB18030' ? '兼容 GBK' : '',
+        category: reopen ? '重新打开' : '以此编码保存',
+        run: () => changeEncoding(tab, name, reopen),
+      }))),
+    ]
+  }
   if (pickerMode.value === 'indentation') {
     const tab = indentTarget.value
     if (!tab) return []
@@ -2807,8 +2918,9 @@ watch(
   ],
   scheduleSession,
 )
-async function restoreSession(session, warnings) {
+async function restoreSession(session, warnings, files) {
   if (!session || !Array.isArray(session.documents)) return
+  const opened = new Map(files.map(file => [file.path, file]))
   const ids = new Map()
   for (const snapshot of session.documents) {
     if (!snapshot || typeof snapshot.id !== 'string') continue
@@ -2816,7 +2928,7 @@ async function restoreSession(session, warnings) {
     let missing = false
     if (snapshot.path) {
       try {
-        data = await api.restoreFile(snapshot.path)
+        data = opened.get(snapshot.path) ?? await api.restoreFile(snapshot.path)
       } catch (error) {
         warnings.push(
           '恢复 ' +
@@ -2897,15 +3009,17 @@ onMounted(async () => {
   window.addEventListener('pointerdown', outside)
   media.addEventListener('change', systemChange)
   try {
+    if (api.preloadEditor) loadEditor().catch(error => console.warn('编辑器预加载失败，将在打开时重试。', error))
     const initial = await api.initial()
     assistantEnabled.value = initial.assistantEnabled
     languageState.value = initial.languageState
     roots.value = initial.roots || (initial.root ? [initial.root] : [])
     const warnings = [...(initial.warnings || [])]
     recent.value = initial.recent
-    await restoreSession(initial.session, warnings)
+    const files = initial.files || (initial.file ? [initial.file] : [])
+    await restoreSession(initial.session, warnings, files)
     if (assistantEnabled.value) restoreDrafts(assistantCache,initial.session?.assistantDrafts,roots.value)
-    for (const file of initial.files || (initial.file ? [initial.file] : [])) addFile(file)
+    for (const file of files) addFile(file)
     if (warnings.length) notify({
       tone: 'warning', title: '部分会话内容需要检查', detail: warnings.map(errorText).join('\n'),
     })
@@ -2949,6 +3063,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="shell"
+    @wheel.capture="event => { if (event.target.closest('.cm-editor')) zoomCode(event) }"
     :inert="applyingRootRemoval"
     :class="{ 'without-status': !showStatusBar }"
     :data-file-icons="iconTheme"
@@ -2985,11 +3100,23 @@ onBeforeUnmount(() => {
         </div>
       </nav>
       <div class="drag" @dblclick="api.maximize()"></div>
-      <span v-if="root && showProjectTitle" class="project-chip" :title="roots.join('\n')"
-        ><Folder :size="14" /><span>{{
-          roots.length > 1 ? roots.length + ' 个文件夹' : fileName(root)
-        }}</span></span
-      >
+      <button v-if="root && showProjectTitle" class="project-chip" :title="roots.join('\n')"
+        popovertarget="project-menu" aria-label="管理工程">
+        <Folder :size="14" /><span>{{ roots.length > 1 ? roots.length + ' 个文件夹' : fileName(root) }}</span><ChevronDown :size="12"/>
+      </button>
+      <div id="project-menu" ref="projectMenu" popover="auto" aria-label="工程操作">
+        <small>当前工程</small>
+        <div class="project-row" v-for="path of roots" :key="path" :title="path">
+          <Folder :size="15" /><div><strong>{{ fileName(path) }}</strong><span>{{ path }}</span></div>
+          <button :aria-label="'移除工程 ' + fileName(path)" title="从工作区移除，不删除文件" @click="projectAction(() => removeRoot(path))">移除</button>
+        </div>
+        <button class="project-row" @click="projectAction(addRoot)"><FolderOpen :size="15"/>添加文件夹…</button>
+        <button class="project-row" @click="projectAction(() => changeRoot())"><Folder :size="15"/>打开工程…</button>
+        <small v-if="recentProjects.length">切换到最近工程</small>
+        <button v-for="path in recentProjects" :key="path" class="project-row" :title="path" @click="projectAction(() => switchProject(path))">
+          <Folder :size="15"/><div><strong>{{ fileName(path) }}</strong><span>{{ path }}</span></div>
+        </button>
+      </div>
       <button v-if="assistantEnabled" class="theme-trigger assistant-toggle"
         :data-status="assistantStatus || assistantUnread?.state || undefined"
         :title="['Chert Agent', assistantStatus || assistantUnread?.state, assistantCache.unread.size && assistantCache.unread.size + ' 个未读会话'].filter(Boolean).join(' · ')"
@@ -3104,7 +3231,7 @@ onBeforeUnmount(() => {
           @open="(path, preview) => safe(() => openPath(path, preview))"
           @error="fail"
         />
-        <GitPanel
+        <GitPanel ref="gitPanel"
           :assistant-enabled="assistantEnabled"
           @reference="request => safe(() => referenceGit(request))"
           v-else-if="sidebar === 'git'"
@@ -3145,8 +3272,8 @@ onBeforeUnmount(() => {
           :prepare-replacement="prepareReplacement"
           :apply-replacement="applyReplacement"
           @open-project="safe(() => changeRoot())"
-          @open-file="(path) => safe(() => openPath(path))"
-          @jump="(hit) => safe(() => jumpMatch(hit))"
+          @open-file="(path, preview) => safe(() => openPath(path, preview))"
+          @jump="(hit, preview) => safe(() => jumpMatch(hit, preview))"
           @snippets="(request) => safe(() => openFragments(request))"
           @error="fail"
         />
@@ -3474,6 +3601,7 @@ onBeforeUnmount(() => {
         }}</span
       >
       <GitStatus
+        @merge="safe(mergeBranch)"
         v-if="gitRepository"
         :directory="gitDirectory"
         :status="gitRepository.status"
@@ -3494,7 +3622,9 @@ onBeforeUnmount(() => {
           :title="indentationFor(activeDocument) ? '设置当前文件的缩进' : '自动缩进 · 格式化时读取工程样式'"
           @click="openIndentation">{{ indentationLabel(indentationFor(activeDocument) ?? defaultIndentation) }}</button
         ><span>{{ activeDocument.eol }}</span
-        ><span>UTF-8</span><span>{{ languages[activeDocument.language].label }}</span>
+        ><button class="indentation-status" type="button" title="选择文件编码" @click="openPicker('encoding')">{{ activeDocument.encoding }}</button
+        ><button class="indentation-status" type="button" title="代码字号 · Ctrl + 滚轮" @click="openPicker('font')">{{ fontSize }} px</button
+        ><span>{{ languages[activeDocument.language].label }}</span>
       </template>
       <button v-if="compileStatus" type="button" class="compilation-status"
         :class="{ 'compilation-warning': compileStatus.warning }" :title="compileStatus.title"
@@ -3590,16 +3720,18 @@ onBeforeUnmount(() => {
     <CppRenameDialog :request="cppRename" @close="cppRename = null" @return-focus="pane?.focus()" />
     <CommandPicker
       ref="picker"
-      :title="pickerMode === 'symbols' ? '工程符号搜索' : pickerMode === 'indentation' ? '文件缩进' : pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
+      :title="pickerMode === 'openEncoded' ? '选择编码打开' : pickerMode === 'encoding' ? '文件编码' : pickerMode === 'font' ? '代码字号' : pickerMode === 'symbols' ? '工程符号搜索' : pickerMode === 'indentation' ? '文件缩进' : pickerMode === 'snippets' ? '插入代码片段' : '命令面板'"
       :search-scope="pickerMode === 'symbols' ? toolchains[languageGroup(symbolLanguage)]?.label ?? languages[symbolLanguage].label : undefined"
       :load-entries="pickerMode === 'symbols' ? searchSymbols : undefined"
       :search-revision="pickerMode === 'symbols' ? symbolSearchRevision : undefined"
-      :search-label="pickerMode === 'symbols' ? '搜索工程符号' : pickerMode === 'indentation' ? '搜索缩进方式' : pickerMode === 'snippets' ? '搜索代码片段' : '搜索命令'"
+      :search-label="pickerMode === 'openEncoded' || pickerMode === 'encoding' ? '搜索编码' : pickerMode === 'font' ? '选择字号' : pickerMode === 'symbols' ? '搜索工程符号' : pickerMode === 'indentation' ? '搜索缩进方式' : pickerMode === 'snippets' ? '搜索代码片段' : '搜索命令'"
       :entries="pickerEntries"
       @choose="(entry) => safe(entry.run)"
       @return-focus="pane?.focus()"
     />
-    <SettingsDialog
+    <component
+      v-if="settingsDialog"
+      :is="settingsDialog"
       ref="settings"
       :active-language="activeDocument?.language"
       :diagnostics="allDiagnostics"

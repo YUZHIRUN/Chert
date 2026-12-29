@@ -210,6 +210,12 @@ export class AgentLink {
     })
   }
 
+  private validateSession(id: unknown, previous: string) {
+    if (typeof id !== 'string' || !id || id.length > 512) throw Error('助手未返回有效会话。')
+    if (previous && id !== previous) throw Error('助手恢复了其他会话，已终止连接。')
+    return id
+  }
+
   async connect(previous: string) {
     const clientInfo = { name: 'chert', version: '0.1.0' }
     const hello = await this.call('initialize', this.acp
@@ -237,10 +243,7 @@ export class AgentLink {
       }
       const method = previous ? (capabilities.sessionCapabilities?.resume ? 'session/resume' : 'session/load') : 'session/new'
       const result = await this.call(method, { cwd: this.root, mcpServers: [], sessionId: previous || undefined })
-      if (previous && result.sessionId != null && result.sessionId !== previous) throw Error('助手恢复了其他会话，已终止连接。')
-      const sessionId = previous || result.sessionId
-      if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 512)
-        throw Error('助手未返回有效会话。')
+      const sessionId = this.validateSession(result.sessionId ?? previous, previous)
       this.controls.initialize(result)
       const mode = this.agent === 'trae' ? traePermissions[this.access]
         : this.agent === 'kimi' ? ({ ask: 'default', auto: 'yolo', full: 'auto' } as const)[this.access]
@@ -277,13 +280,12 @@ export class AgentLink {
           result.approvalPolicy !== approvalPolicy || (automatic ? !['auto_review','guardian_subagent'].includes(reviewer) : !full && reviewer !== 'user') ||
           typeof result.cwd !== 'string' || relative(this.root, result.cwd) !== '')
         throw Error('Codex 返回的工程或权限与请求不符，已终止连接。')
+      const sessionId = this.validateSession(result.thread?.id, previous)
+      this.controls.initialize(result, account.account?.planType)
       this.version = 'App Server · ' + (result.model || 'Codex')
       this.canResume = true
-      this.session = result.thread?.id
-      this.controls.initialize(result, account.account?.planType)
+      this.session = sessionId
     }
-    if (typeof this.session !== 'string' || !this.session || this.session.length > 512 || (previous && this.session !== previous))
-      throw Error('助手未返回有效会话。')
     if (this.closed) throw Error('助手连接已关闭。')
     this.emit({ type: 'ready', version: this.version.slice(0, 100) })
   }

@@ -1,5 +1,10 @@
 import { computed, reactive, ref, shallowReactive } from 'vue'
 
+export function isPreviewClick(event) {
+  // Keyboard activation has detail 0. The second click keeps the tab without a separate dblclick handler.
+  return event.detail === 1
+}
+
 export function useEditorGroups(tabs) {
   let sequence = 0
   function makeGroup() {
@@ -50,7 +55,7 @@ export function useEditorGroups(tabs) {
     if (!group.ids.includes(tab.id)) {
       if (preview && group.preview) {
         const old = byId(group.preview)
-        if (old && !old.dirty && !group.pinned.includes(old.id)) {
+        if (old && !old.dirty && !old.saving && !old.sourceDocument?.saving && !group.pinned.includes(old.id)) {
           const index = group.ids.indexOf(old.id)
           replaced = old.id
           detach(group, old.id)
@@ -65,7 +70,11 @@ export function useEditorGroups(tabs) {
     return replaced
   }
   function keep(id) {
-    for (const group of groups) if (group.preview === id) group.preview = ''
+    for (const group of groups) {
+      if (group.preview && (group.preview === id || byId(group.preview)?.sourceDocument?.id === id)) {
+        group.preview = ''
+      }
+    }
   }
   function pin(group, id) {
     if (group.pinned.includes(id)) group.pinned = group.pinned.filter((other) => other !== id)

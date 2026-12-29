@@ -951,10 +951,8 @@ impl Client {
             } else {
                 None
             };
-            let contents = contents.or_else(|| {
-                disk.as_deref()
-                    .and_then(|bytes| decode(bytes).ok().map(|(text, _, _)| text))
-            });
+            let decoded = disk.as_deref().and_then(|bytes| decode(bytes, None).ok());
+            let contents = contents.or_else(|| decoded.as_ref().map(|data| data.text.as_ref()));
             let mut lines = contents.unwrap_or_default().lines();
             let mut next_line = 0;
             let mut current_line = Vec::new();

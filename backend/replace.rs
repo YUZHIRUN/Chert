@@ -289,7 +289,12 @@ impl Workspace {
         if permissions.readonly() {
             return Err("文件为只读，无法替换。".into());
         }
-        let (disk_text, crlf, mixed) = decode(&disk)?;
+        let crate::text_encoding::Decoded {
+            text: disk_text,
+            crlf,
+            mixed,
+            encoding,
+        } = decode(&disk, self.encodings.get(&path).map(String::as_str))?;
         if mixed {
             return Err("混合换行文件当前以只读方式打开。".into());
         }
@@ -300,7 +305,7 @@ impl Workspace {
                 return Err("编辑器内容含无效字符或超过 32 MiB 编辑上限。".into());
             }
             Some(buffer) => Cow::Borrowed(buffer),
-            None => normalized(disk_text),
+            None => normalized(&disk_text),
         };
         let mut edits = edits_for(&source, &request)?;
         let replaced_bytes: usize = edits.iter().map(|edit| edit.before.len()).sum();
@@ -333,13 +338,7 @@ impl Workspace {
                 cursor = edit.bytes.end;
             }
             changed.push_str(&source[cursor..]);
-            let mut bytes = Vec::with_capacity(length + bom_length + extra_returns);
-            bytes.extend_from_slice(&disk[..bom_length]);
-            if crlf {
-                bytes.extend_from_slice(changed.replace('\n', "\r\n").as_bytes())
-            } else {
-                bytes.extend_from_slice(changed.as_bytes())
-            }
+            let bytes = crate::text_encoding::encode(&changed, encoding, crlf, Some(&disk))?;
             persist_checked(&path, &disk, &bytes, permissions)?;
             saved_version = version(&bytes);
             if let Some(opened) = self.opened.get_mut(&path) {

@@ -21,6 +21,7 @@ const actionNames = {
   blame: '读取逐行追溯', worktrees: '读取 Git 工作树', conflict: '读取合并冲突', resolveConflict: '标记冲突已解决',
   stageAll: '批量暂存', stageTracked: '暂存已跟踪变更', unstageAll: '批量取消暂存',
   commit: '提交变更', commitSelected: '提交所选变更', discard: '放弃变更', switch: '切换分支', createBranch: '创建分支',
+  mergeBranch: '合并分支', renameBranch: '重命名分支', deleteBranch: '删除本地分支',
   stashes: '读取储藏记录', stashTracked: '储藏已跟踪变更', stashAll: '储藏全部变更',
   applyStash: '应用储藏', fetch: '获取远端更新', pull: '拉取远端更新', push: '推送分支',
 }
@@ -49,14 +50,14 @@ export function gitProblem(error, action) {
       detail,
     }
   }
-  if (action === 'createBranch' && /is not a valid (?:branch|ref) name/i.test(detail)) {
+  if (['createBranch', 'renameBranch'].includes(action) && /is not a valid (?:branch|ref) name/i.test(detail)) {
     return {
       title: '分支名称无效',
       description: '请输入有效的分支名，例如 feature/example。',
       detail,
     }
   }
-  if (action === 'createBranch' && /branch named .+ already exists/i.test(detail)) {
+  if (['createBranch', 'renameBranch'].includes(action) && /branch named .+ already exists/i.test(detail)) {
     return {
       title: '分支名称已存在',
       description: '请输入其他分支名称。',
@@ -70,6 +71,7 @@ const success = {
   stage: '已暂存。', unstage: '已取消暂存。', stageAll: '已全部暂存。',
   unstageAll: '已取消全部暂存。', stageTracked: '已暂存已跟踪变更。', commit: '提交已创建。',
   commitSelected: '所选变更已提交。', discard: '已放弃所选变更。', resolveConflict: '已标记为已解决。',
+  mergeBranch: '分支已合并。', renameBranch: '分支已重命名。', deleteBranch: '本地分支已删除。',
   createBranch: '已创建分支。', stashTracked: '已储藏已跟踪变更。', stashAll: '已储藏全部变更。',
   applyStash: '已应用储藏。',
   switch: '已切换分支。', fetch: '已获取远端更新。', pull: '已拉取。', push: '已推送。',
@@ -182,14 +184,14 @@ export function useGitWorkspace(roots, preferredRoot, request, onWorktreeChange,
     feedback.value = ''
     try {
       await request(folder, action, options)
-      if (['switch', 'pull', 'stashTracked', 'stashAll', 'applyStash', 'discard', 'resolveConflict'].includes(action) ||
+      if (['switch', 'mergeBranch', 'pull', 'stashTracked', 'stashAll', 'applyStash', 'discard', 'resolveConflict'].includes(action) ||
         (action === 'createBranch' && options.checkout)) onWorktreeChange()
       const root = repositoryFor(folder)?.root
       await refresh(root ? roots.value.filter(project => repositoryFor(project)?.root === root) : [folder])
       if (directory.value === folder) feedback.value = success[action]
       return true
     } catch (cause) {
-      if (['applyStash', 'discard', 'resolveConflict'].includes(action)) onWorktreeChange()
+      if (['mergeBranch', 'applyStash', 'discard', 'resolveConflict'].includes(action)) onWorktreeChange()
       const problem = gitProblem(cause, action)
       if (inline && directory.value === folder) error.value = problem
       else notify(problem)

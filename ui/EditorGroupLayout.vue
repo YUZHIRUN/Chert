@@ -68,9 +68,5 @@ onBeforeUnmount(() => observer?.disconnect())
 <style>
 .editor-divider::before {
   background: var(--line);
-  width: 1px;
-}
-.editor-divider:is(:hover, :focus-visible, .dragging)::before {
-  width: 2px;
 }
 </style>

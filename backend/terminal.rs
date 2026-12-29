@@ -31,19 +31,29 @@ fn dimensions(columns: u16, rows: u16) -> io::Result<PtySize> {
 
 #[cfg(windows)]
 const POWERSHELL_GIT_COMPLETION: &str = r#"
-& {
+function global:TabExpansion($line, $lastWord) {
+    if ($line -notmatch '(?:^|[;|])\s*(?:git(?:\.exe)?|gitk|tgit)\s') { return }
     $modulePath = $env:CHERT_POWERSHELL_GIT_MODULE
-    if (!$modulePath -or !(Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
-        return
+    if (!$modulePath -or !(Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) { return }
+    if ($line -match '^\s*git(?:\.exe)?\s+([\w-]+)$') {
+        $prefix = $Matches[1]
+        $commands = git.exe --list-cmds=list-mainporcelain,alias 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $matching = $commands.Where({ $_.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
+            if ($matching.Count) { return $matching }
+        }
     }
     $originalPrompt = (Get-Item Function:\prompt).ScriptBlock
     try {
         Import-Module -Name $modulePath -Global -Function TabExpansion -DisableNameChecking -ErrorAction Stop
+        $completion = (Get-Command TabExpansion -Module posh-git -CommandType Function -ErrorAction Stop).ScriptBlock
     } catch {
         Write-Warning ('无法加载 Git 补全。' + $_.Exception.Message)
+        return
     } finally {
         Set-Item Function:\global:prompt -Value $originalPrompt
     }
+    & $completion $line $lastWord
 }
 "#;
 

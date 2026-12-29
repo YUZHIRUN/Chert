@@ -209,8 +209,10 @@ watch(filter, query => {
           <p v-if="choice === 'shell'">shfmt · MIT OR Apache-2.0 · BSD-3-Clause</p>
           <p v-for="key in bundle.tools" :key="key">{{ supportCatalog[key].source }} · {{ supportCatalog[key].size }}</p>
           <p>离线安装请选择包含语法和工具原包的目录。</p>
-          <button v-if="installed(current)" class="compile-action" :disabled="!!busy" @click="change('install')">修复语言包</button>
-          <button v-if="installed(current)" class="compile-action" :disabled="!!busy" @click="change('offline')">离线修复…</button>
+          <div v-if="installed(current)" class="compile-actions" role="group" aria-label="修复语言包">
+            <button type="button" class="compile-action" :disabled="!!busy" @click="change('install')">修复语言包</button>
+            <button type="button" class="compile-action" :disabled="!!busy" @click="change('offline')"><FolderOpen :size="14" />离线修复…</button>
+          </div>
         </div>
       </div>
       <div v-else-if="current.optional" class="prefs-group package-box">
@@ -297,13 +299,13 @@ watch(filter, query => {
 .language-detail header { margin-bottom: 17px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .language-detail header h3 { margin: 0; font-size: 17px; color: var(--title); }
 .language-builtin { padding: 2px 7px; border-radius: 5px; background: var(--selected); font-size: 11px; color: var(--accent-text); }
-.language-toggle, .package-current { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; }
+.language-toggle, .package-current { display: inline-flex; flex-shrink: 0; align-items: center; gap: 8px; font-size: 12px; }
 .language-toggle { margin-left: auto; }
 .package-current { color: var(--accent-text); padding-right: 5px; }
 .language-ext { white-space: pre-wrap; color: var(--muted); font-size: 12px; }
 .support-features { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--accent-text); }
 .package-summary { margin: 7px 0 0; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
-.package-box h4 { display: flex; align-items: center; justify-content: space-between; margin: 0; color: var(--title); font-size: 14px; }
+.package-box h4 { display: flex; gap: 6px 12px; flex-wrap: wrap; overflow-wrap: anywhere; align-items: center; justify-content: space-between; margin: 0; color: var(--title); font-size: 14px; }
 .package-box h4 span { font-weight: 400; color: var(--muted); font-size: 12px; }
 .package-box .compile-actions { margin-top: 12px; }
 @media (max-width: 880px) {

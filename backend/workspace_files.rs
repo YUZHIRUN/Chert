@@ -235,6 +235,9 @@ impl Workspace {
                 } else {
                     target.join(relative)
                 };
+                if let Some(encoding) = self.encodings.remove(&old_path) {
+                    self.encodings.insert(new_path.clone(), encoding);
+                }
                 self.opened.insert(new_path, bytes);
             }
         }
@@ -289,7 +292,11 @@ impl Workspace {
                 if req.text == version(&bytes) {
                     return Ok(Value::Null);
                 }
-                let data = document(&req.path, &bytes)?;
+                let data = document(
+                    &req.path,
+                    &bytes,
+                    self.encodings.get(&req.path).map(String::as_str),
+                )?;
                 self.opened.insert(req.path, bytes);
                 Ok(data)
             }

@@ -171,9 +171,13 @@ async function checkChatSurface(locator) {
       context.fillStyle = color
       context.fillRect(0,0,1,1)
       const [red, green, blue] = context.getImageData(0,0,1,1).data
-      const exact = node.id === 'assistant-panel' || node.matches('.excerpt') ? '--panel' : node.matches('.composer') ? '--canvas' : ''
-      return {color, ok: dark ? (exact ? context.fillStyle === expected(exact) :
-        red < green && green < blue && blue - red <= 26 && blue < 74) : red === green && green === blue}
+      const exact = node.id === 'assistant-panel' ? (dark ? '--panel' : '--surface')
+        : node.matches('.excerpt') ? '--panel'
+        : node.matches('.composer') ? '--canvas'
+        : !dark && node.matches('.agent-reference, .attachment') ? '--panel' : ''
+      if (exact) return {color, ok: context.fillStyle === expected(exact)}
+      return {color, ok: dark ? red < green && green < blue && blue - red <= 26 && blue < 74
+        : red >= green && green > blue && red - blue <= 8 && blue >= 210 && red < 240}
     })
   })
   assert.ok(colors.length, String(locator))
@@ -1737,7 +1741,20 @@ async function exerciseCursorUsage() {
     await captureComposer(page,'antigravity-usage-unavailable')
     await page.keyboard.press('Escape')
     await button(panel,'助手设置').click()
-    const wizard = panel.locator('.wizard')
+    const wizard = panel.locator('.agent-preferences')
+    await wizard.waitFor()
+    assert.equal(await button(wizard,'下一步').count(), 0)
+    assert.match(await button(wizard,'恢复助手默认字号').innerText(), /^14\s*px$/)
+    await button(wizard,'增大助手字号').click()
+    assert.equal(await page.evaluate(() => localStorage.getItem('chert.chatFont')), '15')
+    await button(wizard,'恢复助手默认字号').click()
+    assert.equal(await page.evaluate(() => localStorage.getItem('chert.chatFont')), '14')
+    assert.equal(await wizard.locator('.font-adjust button').nth(1).evaluate(el => el.scrollHeight <= el.clientHeight + 1), true)
+    const fold = wizard.getByRole('checkbox', { name: '完成后折叠处理过程' })
+    assert.equal(await wizard.locator('.gui-check__box').count(), 1)
+    await fold.uncheck()
+    assert.equal(await page.evaluate(() => localStorage.getItem('chert.foldProcess')), 'false')
+    await fold.check()
     await wizard.locator('.choice').filter({hasText:'Cursor'}).click()
     assert.deepEqual(await wizard.locator('.choice small').allTextContents(), ['已安装','已安装','已安装','未安装','未安装'])
     await page.mouse.move(50,50)
@@ -2632,7 +2649,7 @@ async function exerciseHistory() {
   ]
   await writeFile(join(directory,digest+'-codex.jsonl'),records.map(item=>JSON.stringify(item)+'\n').join(''))
   await writeFile(join(directory,digest+'-antigravity.jsonl'),JSON.stringify({
-    key:'d',id:'another',first:true,input:'整理信号表和注释',text:'信号表已整理。',updated:now-3600000,
+    key:'d',id:'another',first:true,input:'整理信号表和注释',text:'信号表已整理。',model:'Gemini Neon',duration:6500,updated:now-3600000,
   })+'\n')
   const {app,page} = await launch('history')
   const errors = []
@@ -2696,6 +2713,24 @@ async function exerciseHistory() {
     await card.getByText('整理信号表和注释',{exact:true}).click()
     await panel.getByText('信号表已整理。').waitFor()
     assert.equal(await title.textContent(),'整理信号表和注释')
+    const headers = await panel.evaluate(panel => {
+      const row = panel.querySelector('.author')
+      const name = [...row.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim() === 'Antigravity')
+      const range = document.createRange()
+      range.selectNodeContents(name)
+      const original = panel.style.width
+      try {
+        return [260, 320, 360].map(width => {
+          panel.style.width = width + 'px'
+          const model = row.querySelector('small')
+          const elapsed = row.querySelector('.elapsed')
+          return { width: panel.offsetWidth, lines: range.getClientRects().length,
+            fits: row.scrollWidth <= row.clientWidth && [model, elapsed].every(item =>
+              item.clientWidth > 0 && item.scrollWidth <= item.clientWidth + 1) }
+        })
+      } finally { panel.style.width = original }
+    })
+    assert.deepEqual(headers, [260, 320, 360].map(width => ({ width, lines: 1, fits: true })))
     await button(page,'切换主题').click()
     await page.getByRole('menuitemradio',{name:'深色',exact:true}).click()
     await button(page,'历史会话').click()

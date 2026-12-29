@@ -155,9 +155,10 @@ async function checkRemoveProject(page) {
 
 async function checkTabStyle(button, preview, dirty = false) {
   const style = await button.evaluate((element) => {
-    const marker = getComputedStyle(element, '::after')
+    const name = element.querySelector('.document-name')
+    const marker = getComputedStyle(name, '::after')
     return {
-      font: getComputedStyle(element.querySelector('.document-name')).fontStyle,
+      font: getComputedStyle(name).fontStyle,
       hint: element.getAttribute('aria-description'),
       underline: marker.borderBottomStyle,
       thickness: marker.borderBottomWidth,
@@ -250,6 +251,7 @@ try {
   assert.equal(new Set((await fileResults.allTextContents()).map((text) => text.trim())).size, 2)
   await fileResults.and(page.getByTitle(duplicate[1], { exact: true })).click()
   await page.locator('.cm-line').filter({ hasText: '共享索引 B' }).waitFor()
+  await page.locator('.tab-current.tab-preview').getByTitle(duplicate[1], { exact: true }).waitFor()
   await page.getByRole('button', { name: '显示本栏标签' }).waitFor({ state: 'hidden' })
   const baseTabHeight = await page.locator('.tabs').evaluate((element) => element.clientHeight)
 
@@ -260,6 +262,8 @@ try {
   assert.notEqual(matchLabels[0], matchLabels[1], '同名文件匹配结果的路径应可区分')
   await page.locator('.match-list button').filter({ hasText: '共享索引 A' }).click()
   await page.locator('.shell > footer').filter({ hasText: '行 2' }).waitFor()
+  await page.locator('.tab-current.tab-preview').getByTitle(duplicate[0], { exact: true }).waitFor()
+  assert.equal(await page.locator('.tab').getByTitle(duplicate[1], { exact: true }).count(), 0)
   await page.getByRole('button', { name: '工程文件树', exact: true }).click()
   await treeRow(page, roots[0]).click()
   await treeRow(page, duplicate[0]).waitFor({ state: 'hidden' })
@@ -277,6 +281,7 @@ try {
   const first = groups.first()
   await treeRow(page, primaryFile).click()
   await first.locator('.tab-current.tab-preview').filter({ hasText: 'signal.rs' }).waitFor()
+  assert.equal(await tabFor(first, duplicate[0]).count(), 0, '文件树与搜索应共用预览位')
   await treeRow(page, pinnedFile).click()
   await first.locator('.tab-current.tab-preview').filter({ hasText: 'matrix.toml' }).waitFor()
   await checkTabStyle(tabFor(first, pinnedFile), true)

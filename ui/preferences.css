@@ -152,6 +152,8 @@
   overflow-wrap: anywhere;
 }
 .tool-details p { margin: 0; }
+.tool-details > .compile-actions { margin-top: 12px; }
+.tool-details .support-features { row-gap: 6px; margin-bottom: 10px; }
 .tool-details p + p { margin-top: 5px; }
 .tool-details strong { color: var(--text); font-weight: 500; margin-right: 8px; }
 #prefs-languages { padding: 0; overflow: hidden; }
@@ -248,11 +250,15 @@
   gap: 8px 14px;
 }
 .compile-actions {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
+.compile-actions > span { overflow-wrap: anywhere; }
+.compile-actions > button { flex: none; max-width: 100%; }
 .compile-action {
   display: inline-flex;
   align-items: center;
