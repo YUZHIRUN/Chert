@@ -1,13 +1,9 @@
 import { serviceEnabled as groupEnabled, enabled as syntaxEnabled } from './languagePackages.js'
-import { isLocalLanguage, usesWorker, isDataDocument, analysisLimit, limitMessage, servicePackage, languageOf, languageGroup, serviceFor } from '../desktop/languages.ts'
+import { isLocalLanguage, usesWorker, isDataDocument, analysisLimit, limitMessage, languageOf, languageGroup } from '../desktop/languages.ts'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { owningRoot, pathKey } from './workspacePaths.js'
 
-function providerFor(tab) {
-  if (tab?.path && !tab.missing && groupEnabled(servicePackage(languageGroup(tab.language)))) return serviceFor(tab.language)
-}
-
-export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilation, diagnosticRevision, request) {
+export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilation, diagnosticRevision, providerFor, request) {
   const results = shallowRef(new Map())
   const sources = computed((previous) => {
     const typedVue = groupEnabled('vueTypes') && groupEnabled('vue') && tabs.some(tab => tab.language === 'vue')
@@ -40,7 +36,6 @@ export function useLanguageAnalysis(enabled, roots, tabs, visibleTabs, compilati
   function schedule(delay) {
     clearTimeout(timer)
     if (closed || pending) return
-    // Debounce edits and allow IAR configuration to settle before starting clangd.
     const firstOpen = delay == null && visibleTabs().some(tab =>
       tab?.state?.doc && !tab.dirty && !results.value.has(tab.id) &&
       providerFor(tab) && providerFor(tab) !== 'clangd')

@@ -384,7 +384,7 @@ async function refreshIar(project, reload = false) {
     targets = await api.iarTargets(project)
     if (!current()) return
     if (!targets.length) {
-      if (previous) setIarState(project, null)
+      setIarState(project, null)
       if (previous?.database) await api.stopIndexing(project, previous.source)
       return
     }
@@ -501,15 +501,22 @@ function compilationOptions(path, provider = serviceFor(languageOf(path))) {
   if (!manual && iar?.database) return { database: iar.database, generation: iar.generation }
   return { database: manual || undefined, generation: compilationGeneration.value }
 }
-const { records: allDiagnostics, revision: diagnosticRevision, releaseDocument, invalidatePreviews } = useDocumentDiagnostics(api, tabs, (path) => {
-  const project = owningRoot(path, roots.value)
-  const iar = iarProjects.value.get(project)
-  const compilation = compilationOptions(path)
-  const language = languageOf(path)
+function waitingForIar(project) {
+  if (!project || compileDatabases.value[pathKey(project)]?.selected) return false
+  // An absent entry is still being probed. Only null confirms normal clangd discovery is safe.
+  const state = iarProjects.value.get(project)
+  return state !== null && !state?.database
+}
+function availableProvider(path, language) {
+  if (!path || !serviceEnabled(servicePackage(languageGroup(language)))) return
   const provider = serviceFor(language)
-  if (!provider || !serviceEnabled(servicePackage(languageGroup(language)))) return null
-  if (provider === 'clangd' && iar?.targets.length && !compilation.database) return null
-  return { ...compilation, project, provider }
+  if (provider === 'clangd' && waitingForIar(owningRoot(path, roots.value))) return
+  return provider
+}
+const { records: allDiagnostics, revision: diagnosticRevision, releaseDocument, invalidatePreviews } = useDocumentDiagnostics(api, tabs, (path) => {
+  const provider = availableProvider(path, languageOf(path))
+  if (!provider) return null
+  return { ...compilationOptions(path, provider), project: owningRoot(path, roots.value), provider }
 })
 const diagnostics = computed(() => {
   const visible = new Map()
@@ -567,7 +574,7 @@ const treeProblems = computed(() => {
 })
 const languageAnalysis = useLanguageAnalysis(
   cppHighlighting, roots, tabs, () => editorGroups.map((group) => documentFor(byId(group.activeId))),
-  compilationChange, diagnosticRevision,
+  compilationChange, diagnosticRevision, documentProvider,
   (path, documents, files, method, revisions, dirty) =>
     api[method](path, documents, files, dirty ? { ...compilationOptions(path), dirty } : compilationOptions(path), revisions),
 )
@@ -676,8 +683,12 @@ const compileStatus = computed(() => {
   if (serviceFor(activeDocument.value?.language) !== 'clangd') return null
   const project = owningRoot(activeDocument.value?.path, roots.value)
   const iar = iarProjects.value.get(project)
-  if (iar?.generating && canNavigate(activeDocument.value))
-    return { label: '正在生成 IAR 编译数据库', title: 'Chert 正在读取此构建配置的编译参数。' }
+  if (waitingForIar(project)) {
+    if (iar?.error) return { label: 'IAR 配置不可用', title: iar.error, warning: true }
+    return iar?.generating
+      ? { label: '正在生成 IAR 编译数据库', title: 'Chert 正在读取此构建配置的编译参数。' }
+      : { label: '正在检测工程配置', title: '正在检查 C/C++ 工程配置。' }
+  }
   const entry = activeSemantic.value
   if (!entry) return canNavigate(activeDocument.value)
     ? { label: '正在分析 C/C++', title: 'clangd 正在检查此文件的编译配置。' }
@@ -1866,17 +1877,13 @@ async function fileOperation(operation, ...args) {
   }
 }
 function documentProvider(tab) {
-  if (tab?.path && !tab.missing && serviceEnabled(servicePackage(languageGroup(tab.language)))) return serviceFor(tab.language)
+  if (tab && !tab.missing) return availableProvider(tab.path, tab.language)
 }
 function canNavigate(tab, method = 'definition') {
   return !!documentProvider(tab) && !!serviceFor(tab.language, method) && !!owningRoot(tab.path, roots.value)
 }
 function canUseLanguageService(tab) {
-  const provider = documentProvider(tab)
-  if (!provider || tab.readOnly) return false
-  if (provider !== 'clangd') return true
-  const iar = iarProjects.value.get(owningRoot(tab.path, roots.value))
-  return !iar?.targets.length || !!compilationOptions(tab.path).database
+  return !!documentProvider(tab) && !tab.readOnly
 }
 async function requestLanguageFeature(method, tab, position, options, headerCompletion) {
   const assistance = ['completion', 'signatureHelp', 'codeActions', 'formatDocument'].includes(method)
@@ -2191,7 +2198,7 @@ async function findDefinition(tab, position) {
 const hoverCppSymbol = (tab, position) => requestLanguageFeature('hover', tab, position)
 const completeCpp = (tab, position, trigger, header) => requestLanguageFeature('completion', tab, position, trigger, header)
 function hintCpp(tab, doc, start, end) {
-  if (!serviceFor(tab.language, 'inlayHints')) return null
+  if (!documentProvider(tab) || !serviceFor(tab.language, 'inlayHints')) return null
   const lastColumn = end === doc.lines ? doc.line(end).length : undefined
   return api.inlayHints(tab.path, { start, end, lastColumn, revision: diagnosticRevision(doc) }, compilationOptions(tab.path))
 }
@@ -2299,7 +2306,8 @@ function codeHistoryMouse(event) {
 async function definition(position = pos.value, prefetched, group = focusedGroup.value, tab = active.value) {
   if (!tab || !root.value || !position) return
   if (!canNavigate(tab)) {
-    notify({ tone: 'info', title: '定义跳转', description: '请打开支持定义跳转的工程文件。' })
+    const waiting = cppEnabled.value && serviceFor(tab.language) === 'clangd' && waitingForIar(owningRoot(tab.path, roots.value))
+    notify({ tone: 'info', title: '定义跳转', description: waiting ? compileStatus.value?.label : '请打开支持定义跳转的工程文件。' })
     return
   }
   focusGroup(group)
@@ -2467,7 +2475,7 @@ const symbolLanguage = computed(() => {
 const symbolSearchRevision = computed(() => {
   const project = symbolProject.value
   const options = compilationOptions(project, serviceFor(symbolLanguage.value))
-  return JSON.stringify([project, symbolLanguage.value, options, iarProjects.value.get(project)?.index?.status])
+  return JSON.stringify([project, symbolLanguage.value, options, waitingForIar(project), iarProjects.value.get(project)?.index?.status])
 })
 const symbolKinds = { 2: '模块', 3: '命名空间', 5: '类', 6: '方法', 7: '属性', 8: '字段',
   9: '构造函数', 10: '枚举', 11: '接口', 12: '函数', 13: '变量', 14: '常量', 22: '枚举成员',
@@ -2479,8 +2487,12 @@ async function searchSymbols(query) {
   if (!project) return { entries: [] }
   const provider = serviceFor(language)
   const options = compilationOptions(project, provider)
-  const iar = provider === 'clangd' && iarProjects.value.get(project)
-  if (iar?.targets?.length && !options.database) throw Error('请先选择 IAR 构建配置。')
+  if (provider === 'clangd' && waitingForIar(project)) {
+    const iar = iarProjects.value.get(project)
+    if (iar?.error) throw Error(iar.error)
+    if (iar?.targets.length && !iar.selected) throw Error('请先选择 IAR 构建配置。')
+    return { entries: [], indexing: true }
+  }
   const group = focusedGroup.value
   const origin = codePosition(group)
   const { rows, indexing } = await api.workspaceSymbols(project, query, options, language)

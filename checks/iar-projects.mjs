@@ -59,11 +59,47 @@ async function makeFixture() {
     '<state>$PROJ_DIR$\\' + name + '\\BrowseInfo</state></option></data></settings></configuration>'
   await writeFile(projectFile, '<project>' + configuration('Debug') + configuration('Release') + configuration('Missing') + '</project>')
   const source = join(fixture, 'app.c')
-  await writeFile(join(fixture, 'board.h'), 'typedef int BoardMode;\n')
+  const include = join(fixture, 'include')
+  await mkdir(include)
+  await writeFile(join(include, 'board.h'), 'typedef int BoardMode;\n')
   await writeFile(source, '#include "board.h"\nBoardMode mode;\n')
-  await writeFile(join(fixture, 'Debug', 'BrowseInfo', 'app.xcl'), '"' + source + '"\n-I\n' + fixture + '\n-DCHERT_DEBUG=1\n')
-  await writeFile(join(fixture, 'Release', 'BrowseInfo', 'app.xcl'), '"' + source + '"\n-I\n' + fixture + '\n-DCHERT_RELEASE=1\n')
+  await writeFile(join(fixture, 'Debug', 'BrowseInfo', 'app.xcl'), '"' + source + '"\n-I\n' + include + '\n-DCHERT_DEBUG=1\n')
+  await writeFile(join(fixture, 'Release', 'BrowseInfo', 'app.xcl'), '"' + source + '"\n-I\n' + include + '\n-DCHERT_RELEASE=1\n')
   await writeFile(join(fixture, 'Debug', 'BrowseInfo', 'stale.xcl'), '"' + join(fixture, 'deleted.c') + '"\n')
+}
+
+async function verifyDelayedConfiguration() {
+  const release = join(fixture, '.chert', 'compile', 'Release', 'compile_commands.json')
+  const { result } = JSON.parse(await readFile(join(dirname(release), 'chert-iar.json'), 'utf8'))
+  let stderr = ''
+  app.process().stderr.on('data', chunk => { stderr += chunk })
+  await app.evaluate(({ ipcMain }, generated) => {
+    ipcMain.removeHandler('chert:generateIarDatabase')
+    ipcMain.handle('chert:generateIarDatabase', () => new Promise(resolve => {
+      globalThis.completeIarGeneration = () => resolve(generated)
+    }))
+  }, result)
+  await target('Release').click()
+  await settings().getByText(/正在生成 IAR 编译数据库/).first().waitFor()
+  // Hold the switch beyond the editor debounce so a premature fallback would miss include/board.h.
+  await page.waitForTimeout(1350)
+  await app.evaluate(() => globalThis.completeIarGeneration())
+  await loaded(release)
+  await page.waitForFunction(expected =>
+    document.querySelector('.compilation-status')?.title.replaceAll('\\', '/').toLowerCase()
+      .split('\n').includes(expected), normalize(release))
+  assert.doesNotMatch(stderr, /IncludeCleaner:.*board\.h/)
+  assert.equal(await settings().getByText(/找不到 \d+ 个头文件/).count(), 0)
+  await settings().getByRole('button', { name: '完成', exact: true }).click()
+  await editor().focus()
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.insertText('#include "genuine_missing.h"\n')
+  const warning = page.getByRole('button', { name: '缺少头文件 · 1', exact: true })
+  await warning.waitFor()
+  assert.match(await warning.getAttribute('title'), /genuine_missing\.h/)
+  await page.keyboard.press('Control+z')
+  await warning.waitFor({ state: 'hidden' })
+  console.log('IAR · waited for compilation options and preserved genuine missing header diagnostics')
 }
 
 try {
@@ -130,6 +166,7 @@ try {
   assert.equal(await target('Debug').getAttribute('aria-pressed'), 'true')
   assert.equal((await stat(database)).mtimeMs, first.mtimeMs)
   assert.equal(await settings().getByText(/找不到 \d+ 个头文件/).count(), 0)
+  if (!real) await verifyDelayedConfiguration()
   assert.deepEqual(errors, [])
   console.log('IAR · ' + entries.length + ' translation units; selected Debug remembered; unchanged database reused; background index completed')
 } finally {
