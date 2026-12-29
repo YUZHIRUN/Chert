@@ -81,6 +81,8 @@ import { archiveDrafts, restoreDrafts } from './assistantDrafts.js'
 const loadEditor = () => import('./EditorPane.vue')
 const CodePane = defineAsyncComponent(loadEditor)
 const MarkdownPreview = defineAsyncComponent(() => import('./MarkdownPreview.vue'))
+const FirmwarePreview = defineAsyncComponent(() => import('./FirmwarePreview.vue'))
+const firmwareViews = new Map()
 const ImagePreview = defineAsyncComponent(() => import('./ImagePreview.vue'))
 const ProjectSnippets = defineAsyncComponent(() => import('./ProjectSnippets.vue'))
 const TerminalPanel = defineAsyncComponent(() => import('./TerminalPanel.vue'))
@@ -310,7 +312,8 @@ watch(() => active.value?.path, (path) => {
 const documentFor = (tab) => tab?.gitDiff ? tab.sourceDocument : tab
 const activeDocument = computed(() => documentFor(active.value))
 const showingImage = (tab) => !!tab?.image && !tab.imageSource
-const bitmap = (tab) => !!tab?.image && tab.image !== 'SVG'
+const nonText = (tab) => !!tab?.firmware || (!!tab?.image && tab.image !== 'SVG')
+const previewOnly = (tab) => !!tab?.firmware || showingImage(tab)
 const GitPanel = defineAsyncComponent(() => import('./GitPanel.vue'))
 const GitDiffView = defineAsyncComponent(() => import('./GitDiffView.vue'))
 const GitConflictView = defineAsyncComponent(() => import('./GitConflictView.vue'))
@@ -906,7 +909,7 @@ function activate(tab, group = focusedGroup.value, preview = false) {
       const editor = editors.get(group.id)
       if (editor) editor.focus()
       else document.getElementById('editor-group-' + group.id)?.querySelector('.git-diff')?.focus()
-    } else if (showingImage(tab)) {
+    } else if (previewOnly(tab)) {
       document.getElementById('editor-group-' + group.id)?.querySelector('.tab-current button')?.focus()
     } else if (markdownMode(group) === 'preview') {
       document
@@ -1157,7 +1160,7 @@ function switchKeyUp(event) {
     pickSwitch()
 }
 function place(tab, line, column, match, viewport) {
-  if (activeId.value !== tab.id || bitmap(tab)) return
+  if (activeId.value !== tab.id || nonText(tab)) return
   if (tab.image === 'SVG') tab.imageSource = true
   if (markdownMode(focusedGroup.value) === 'preview') setMarkdownMode(focusedGroup.value, 'split')
   pendingJump = { id: tab.id, line, column, match, viewport }
@@ -1177,6 +1180,7 @@ watch([activeId, focusedId], async () => {
 })
 watch(pane, flushJump, { flush: 'post' })
 function showLineBar() {
+  if (active.value?.firmware) return firmwareViews.get(focusedId.value)?.jump()
   if (!active.value || showingImage(active.value)) return
   lineInput.value = String(pos.value.line)
   lineError.value = ''
@@ -1229,6 +1233,7 @@ function documentFrom(data) {
       detectedIndentation: detectIndentation(data.text ?? ''),
       indentationOverride: null,
       version: data.version,
+      firmware: data.firmware,
       image: data.image,
       imageSource: false,
       fileRevision: 0,
@@ -1641,7 +1646,7 @@ async function closeTabs(selections, { confirmDiscard, beforeDetach } = {}) {
   return true
 }
 async function save(asNew = false, tab = activeDocument.value, convertTo) {
-  if (!tab || bitmap(tab) || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
+  if (!tab || nonText(tab) || tab.saving || treeMutation.value || (tab.readOnly && !asNew)) return
   if (!asNew && (tab.missing || tab.conflict)) {
     throw Error('文件已被其他程序修改或移除。请保留当前编辑并另存为。')
   }
@@ -1689,9 +1694,9 @@ function remapTabs(from, target) {
     const previousName = tab.name
     tab.path = target + tab.path.slice(from.length)
     tab.name = fileName(tab.path)
-    if ((fileBadge(previousName).kind === 'image' || fileBadge(tab.name).kind === 'image') &&
+    if ([previousName, tab.name].some(name => ['image', 'firmware'].includes(fileBadge(name).kind)) &&
         previousName.split('.').at(-1)?.toLowerCase() !== tab.name.split('.').at(-1)?.toLowerCase())
-      tab.imageTypeChanged = true
+      tab.previewTypeChanged = true
     const language = languageOf(tab.path)
     if (language !== tab.language) {
       tab.highlighted = false
@@ -1707,7 +1712,7 @@ async function syncFile(tab, reopen) {
   try {
     const data = reopen
       ? await api.redecode(path, version, reopen === 'auto' ? undefined : reopen)
-      : await api.refreshFile(path, tab.imageTypeChanged ? '' : version)
+      : await api.refreshFile(path, tab.previewTypeChanged ? '' : version)
     if (
       !tabs.includes(tab) ||
       tab.path !== path ||
@@ -1719,7 +1724,7 @@ async function syncFile(tab, reopen) {
     if (data?.missing) {
       if (!tab.missing) notify({
         tone: 'warning', title: '磁盘文件已移除或移动',
-        description: tab.name + (bitmap(tab) ? ' 已从磁盘移除。' : ' 的当前内容可另存为。'),
+        description: tab.name + (nonText(tab) ? ' 已从磁盘移除。' : ' 的当前内容可另存为。'),
       })
       tab.missing = true
       return
@@ -1741,7 +1746,8 @@ async function syncFile(tab, reopen) {
     tab.readOnly = !!data.readOnly
     if (tab.image !== data.image) tab.imageSource = false
     tab.image = data.image
-    tab.imageTypeChanged = false
+    tab.firmware = data.firmware
+    tab.previewTypeChanged = false
     tab.text = data.text ?? ''
     tab.detectedIndentation = detectIndentation(tab.text)
     tab.pendingHistory = null
@@ -2128,7 +2134,7 @@ function setIndentation(tab, setting) {
 }
 
 function openIndentation() {
-  if (!activeDocument.value || showingImage(activeDocument.value)) return
+  if (!activeDocument.value || previewOnly(activeDocument.value)) return
   indentTarget.value = activeDocument.value
   pickerMode.value = 'indentation'
   return picker.value?.open()
@@ -2194,7 +2200,7 @@ function showReferences(position = pos.value, group = focusedGroup.value, tab = 
 }
 function codePosition(group) {
   const tab = byId(group.activeId)
-  if (!tab?.path || tab.missing || tab.gitDiff || showingImage(tab)) return null
+  if (!tab?.path || tab.missing || tab.gitDiff || previewOnly(tab)) return null
   const position = editors.get(group.id)?.navigationPosition(tab)
   return position && { ...position, group: group.id, path: tab.path }
 }
@@ -2362,6 +2368,7 @@ function setMarkdownMode(group, mode) {
   scheduleSession()
 }
 async function searchCurrentFile(replace = false) {
+  if (active.value?.firmware) return firmwareViews.get(focusedId.value)?.find()
   if (showingImage(active.value)) return
   const group = focusedGroup.value
   if (markdownMode(group) === 'preview') {
@@ -2462,7 +2469,7 @@ const openSymbols = () => openPicker('symbols')
 const openCommands = () => openPicker('commands')
 const openSnippets = () => openPicker('snippets')
 const openOutline = () => {
-  if (!showingImage(active.value)) navigation.get(focusedId.value)?.showOutline()
+  if (!previewOnly(active.value)) navigation.get(focusedId.value)?.showOutline()
 }
 function editorMenuRows(edits) {
   return editorCommands
@@ -2485,7 +2492,7 @@ const menuItems = computed(() => ({
     ['打开工程…', 'Ctrl+Shift+O', () => changeRoot()],
     ['将文件夹添加到工作区…', '', addRoot],
     ['保存', 'Ctrl+S', () => save(), !activeDocument.value || activeDocument.value.readOnly],
-    ['另存为新文件…', 'Ctrl+Shift+S', () => save(true), !activeDocument.value || bitmap(activeDocument.value)],
+    ['另存为新文件…', 'Ctrl+Shift+S', () => save(true), !activeDocument.value || nonText(activeDocument.value)],
     ['关闭标签', 'Ctrl+W', () => closeTab(active.value), !active.value],
   ],
   编辑: [
@@ -2497,7 +2504,7 @@ const menuItems = computed(() => ({
     ['文件内替换', 'Ctrl+H', () => searchCurrentFile(true), !active.value || active.value.readOnly || showingImage(active.value)],
     ['重命名符号…', 'F2', renameCpp, !canRename(active.value)],
     ['格式化文档', 'Ctrl+Alt+L', () => formatDocument(), !canFormatDocument(active.value)],
-    ['设置文件缩进…', '', openIndentation, !activeDocument.value || showingImage(activeDocument.value)],
+    ['设置文件缩进…', '', openIndentation, !activeDocument.value || previewOnly(activeDocument.value)],
     ...editorMenuRows(true),
     [
       '插入代码片段…',
@@ -2552,9 +2559,9 @@ const menuItems = computed(() => ({
     ['返回上一个代码位置', 'Alt+←', () => queueCodeHistory(-1), !codeBack.value.length],
     ['前进到下一个代码位置', 'Alt+→', () => queueCodeHistory(1), !codeForward.value.length],
     ['工程符号搜索…', 'Ctrl+T', openSymbols, !root.value],
-    ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value || showingImage(active.value)],
-    ['跳转到行…', 'Ctrl+G', showLineBar, !active.value || showingImage(active.value)],
-    ['跳转到定义', 'F12', definition, !active.value || !root.value || showingImage(active.value)],
+    ['当前文件大纲…', 'Ctrl+F12', openOutline, !active.value || previewOnly(active.value)],
+    [active.value?.firmware ? '跳转到地址…' : '跳转到行…', 'Ctrl+G', showLineBar, !active.value || showingImage(active.value)],
+    ['跳转到定义', 'F12', definition, !active.value || !root.value || previewOnly(active.value)],
     ['跳转到实现', 'Alt+F12', implementation, !canNavigate(active.value, 'implementation')],
     ['查找引用…', 'Shift+F12', showReferences, !canNavigate(active.value, 'references')],
   ],
@@ -2893,7 +2900,7 @@ async function flushSession() {
       dirty: tab.dirty,
       missing: tab.missing,
       conflict: tab.conflict,
-      ...(!bitmap(tab) && (tab.dirty || !tab.path || tab.missing) ? { text: textOf(tab) } : {}),
+      ...(!nonText(tab) && (tab.dirty || !tab.path || tab.missing) ? { text: textOf(tab) } : {}),
     })),
     groups: layout.exportGroups(),
   })
@@ -3409,7 +3416,7 @@ onBeforeUnmount(() => {
                 @location="(location, origin) => safe(() => jumpSymbolLocation(group, location, origin))"
               >
                 <template #actions>
-                  <GitBlame v-if="!showingImage(byId(group.activeId)) && markdownMode(group) !== 'preview' && blameRepository(byId(group.activeId))" :key="group.activeId"
+                  <GitBlame v-if="!previewOnly(byId(group.activeId)) && markdownMode(group) !== 'preview' && blameRepository(byId(group.activeId))" :key="group.activeId"
                     :line="group.position?.line || 1"
                     :column="group.position?.column || 1"
                     :pointer="group.blamePoint"
@@ -3470,8 +3477,14 @@ onBeforeUnmount(() => {
                   <X :size="15" />
                 </button>
               </form>
+              <FirmwarePreview
+                v-if="byId(group.activeId).firmware"
+                :key="group.activeId"
+                :ref="(view) => view ? firmwareViews.set(group.id, view) : firmwareViews.delete(group.id)"
+                :tab="byId(group.activeId)"
+              />
               <ImagePreview
-                v-if="showingImage(byId(group.activeId))"
+                v-else-if="showingImage(byId(group.activeId))"
                 :key="group.activeId"
                 :path="byId(group.activeId).path"
                 :name="byId(group.activeId).name"
@@ -3622,11 +3635,11 @@ onBeforeUnmount(() => {
         @notification="notify"
       />
       <div class="spacer"></div>
-      <span v-if="activeDocument && !showingImage(activeDocument) && vimMode && focusedGroup.vimStatus"
+      <span v-if="activeDocument && !previewOnly(activeDocument) && vimMode && focusedGroup.vimStatus"
         >Vim · {{ focusedGroup.vimStatus }}</span
       >
       <span v-if="showingImage(activeDocument)">{{ activeDocument.image }} · 图片</span>
-      <template v-else-if="activeDocument"
+      <template v-else-if="activeDocument && !activeDocument.firmware"
         ><span>行 {{ pos.line }}，列 {{ pos.column }}</span
         ><button type="button" class="indentation-status" aria-label="设置文件缩进"
           :title="indentationFor(activeDocument) ? '设置当前文件的缩进' : '自动缩进 · 格式化时读取工程样式'"

@@ -30,6 +30,7 @@ const methods = [
   'markdownLink',
   'markdownImage',
   'imagePreview',
+  'firmware',
   'list',
   'findFile',
   'findContent',

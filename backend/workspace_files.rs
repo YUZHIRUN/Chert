@@ -288,6 +288,14 @@ impl Workspace {
                     Err(error) => return Err(error.to_string()),
                     Ok(_) => {}
                 }
+                if let Some(format) = crate::firmware_format(&req.path) {
+                    let data = crate::firmware_document(&req.path, format)?;
+                    if data.get("version").and_then(Value::as_str) == Some(req.text.as_str()) {
+                        return Ok(Value::Null);
+                    }
+                    self.opened.insert(req.path, Vec::new());
+                    return Ok(data);
+                }
                 let bytes = read_bytes(&req.path)?;
                 if req.text == version(&bytes) {
                     return Ok(Value::Null);

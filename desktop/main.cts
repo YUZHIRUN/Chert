@@ -11,6 +11,7 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 import { readFileSync, statSync } from 'node:fs'
+import { Worker } from 'node:worker_threads'
 import { writeFile, rename, rm, mkdir, realpath, stat, open as openHandle } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -34,6 +35,7 @@ const resource = join(__dirname, '../dist/index.html')
 
 class WindowState {
   workspace: WindowWorkspace
+  readonly firmwareViews = new Map<string, FirmwareView>()
   terminals: WindowTerminals
   session: WindowSession
   dirty: boolean
@@ -603,6 +605,92 @@ handle('imagePreview', async (state, path: string) => {
   return readImage(path, 32)
 })
 
+const firmwareExtensions = ['bin', 'hex', 'ihex', 's19', 's28', 's37', 'srec', 'mot', 's1', 's2', 's3']
+const isFirmware = (path: string) => firmwareExtensions.includes(extname(path).slice(1).toLowerCase())
+
+class FirmwareView {
+  private worker: Worker
+  private serial = 0
+  private pending = new Map<number, {resolve(value: unknown): void; reject(error: Error): void}>()
+  private closed = false
+
+  constructor(readonly path: string) {
+    this.worker = new Worker(join(__dirname, 'firmware.cjs'), { workerData: { firmware: path } })
+    this.worker.on('message', ({ id, error, result }) => {
+      const pending = this.pending.get(id)
+      this.pending.delete(id)
+      if (error) pending?.reject(Error(error))
+      else pending?.resolve(result)
+    })
+    this.worker.on('error', error => this.finish(error))
+    this.worker.on('exit', () => this.finish(Error('固件预览已关闭。')))
+  }
+
+  private finish(error: Error) {
+    this.closed = true
+    for (const job of this.pending.values()) job.reject(error)
+    this.pending.clear()
+  }
+
+  request(request: unknown, comparison?: string) {
+    if (this.closed) throw Error('固件预览已结束，请重新加载。')
+    const id = ++this.serial
+    return new Promise((resolve, reject) => {
+      this.worker.postMessage({ id, request, comparison })
+      this.pending.set(id, { resolve, reject })
+    })
+  }
+
+  close() {
+    if (this.closed) return
+    this.finish(Error('固件预览已关闭。'))
+    this.worker.terminate().catch(error => console.warn('释放固件预览失败', error))
+  }
+}
+
+function releaseFirmware(state: WindowState, path?: string) {
+  for (const [id, view] of state.firmwareViews) {
+    if (path && path !== view.path) continue
+    state.firmwareViews.delete(id)
+    view.close()
+  }
+}
+
+handle('firmware', async (state, id: string, path: string, request: { action: string }) => {
+  const views = state.firmwareViews
+  const view = views.get(id)
+  if (request.action === 'close') {
+    views.delete(id)
+    view?.close()
+    return
+  }
+  if (!state.workspace.opened.has(path) || !isFirmware(path))
+    throw Error('请先打开固件文件。')
+  if (request.action === 'open') {
+    if (view || typeof id !== 'string' || views.size >= 8) throw Error('请先关闭其他固件预览。')
+    const current = new FirmwareView(path)
+    views.set(id, current)
+    try { return await current.request(request) }
+    catch (error) {
+      if (views.get(id) === current) views.delete(id)
+      current.close()
+      throw error
+    }
+  }
+  if (!view || view.path !== path) throw Error('请重新打开固件预览。')
+  if (request.action === 'compare') {
+    const choice = await dialog.showOpenDialog(state.win, {
+      title: '选择要对比的固件', defaultPath: dirname(path), properties: ['openFile'],
+      filters: [{ name: '固件', extensions: firmwareExtensions }],
+    })
+    if (choice.canceled || !choice.filePaths.length || views.get(id) !== view) return null
+    const comparison = await realpath(choice.filePaths[0])
+    if (fileKey(comparison) === fileKey(path)) throw Error('请选择另一份固件。')
+    return view.request(request, comparison)
+  }
+  return view.request(request)
+})
+
 handle('restoreFile', async (state, path: string) => {
   if (state.workspace.roots.some((root) => within(root, path))) return state.workspace.open(path)
   if (
@@ -685,6 +773,7 @@ function checkWorkerUsage() {
 }
 
 handle('closeFile', (state, path: string) => {
+  releaseFirmware(state, path)
   const result = state.workspace.closeFile(path)
   checkWorkerUsage()
   return result
@@ -1163,7 +1252,8 @@ async function closeWindow(state: WindowState) {
   }
 }
 function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) {
-  const opensText = (path: string) => !imageTypes.has(extname(path).toLowerCase()) && !isIarProject(path)
+  const opensText = (path: string) => !imageTypes.has(extname(path).toLowerCase()) &&
+    !isFirmware(path) && !isIarProject(path)
   const preloadEditor = record.permittedFiles.some(opensText) || files.some(opensText)
   const win = new BrowserWindow({
     width: 1240,
@@ -1219,7 +1309,10 @@ function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) 
       if (!quitting) void closeWindow(state)
     }
   })
+  win.webContents.on('render-process-gone', () => releaseFirmware(state))
+  win.webContents.on('did-start-loading', () => releaseFirmware(state))
   win.on('closed', () => {
+    releaseFirmware(state)
     finishConfirmation(state, false)
     state.flush?.reject(Error('窗口已关闭。'))
     cancelAgentSetup(windowId)

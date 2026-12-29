@@ -173,6 +173,29 @@ fn persist_checked(
     Ok(())
 }
 
+fn firmware_format(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "bin" => Some("BIN"),
+        "hex" | "ihex" => Some("HEX"),
+        "s19" | "s28" | "s37" | "srec" | "mot" | "s1" | "s2" | "s3" => Some("SREC"),
+        _ => None,
+    }
+}
+
+fn firmware_document(path: &Path, format: &str) -> Result<Value> {
+    let info = fs::metadata(path).map_err(|error| error.to_string())?;
+    if !info.is_file() {
+        return Err("请选择普通固件文件。".into());
+    }
+    let modified = info.modified().map_err(|error| error.to_string())?;
+    let mut stamp = std::hash::DefaultHasher::new();
+    (modified, info.len()).hash(&mut stamp);
+    Ok(json!({
+        "path": path, "firmware": format, "readOnly": true,
+        "version": format!("{format}-{:x}", stamp.finish())
+    }))
+}
+
 fn image_format(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => Some("PNG"),
@@ -285,6 +308,9 @@ impl Workspace {
             }
             "redecode" => {
                 let path = absolute(&req.path)?;
+                if firmware_format(&path).is_some() {
+                    return Err("固件预览不支持文本编码。".into());
+                }
                 let bytes = self.opened.get(&path).ok_or("请先打开文件。")?;
                 if version(bytes) != req.version || *bytes != read_bytes(&path)? {
                     return Err("文件已变化，请重新加载。".into());
@@ -302,6 +328,12 @@ impl Workspace {
                 if req.method == "open" && !self.in_root(&path) && !self.opened.contains_key(&path)
                 {
                     return Err("请通过“打开文件”选择工程外的文件。".into());
+                }
+                if let Some(format) = firmware_format(&path) {
+                    let data = firmware_document(&path, format)?;
+                    // Keep the open-file authorization without buffering the firmware in the text backend.
+                    self.opened.insert(path, Vec::new());
+                    return Ok(data);
                 }
                 if let Some(existing) = self.opened.get(&path) {
                     return document(
@@ -364,6 +396,9 @@ impl Workspace {
             "save" => {
                 let path = absolute(&req.path)?;
                 let previous = self.opened.get(&path).ok_or("请先打开文件。")?;
+                if firmware_format(&path).is_some() {
+                    return Err("固件文件以只读方式打开。".into());
+                }
                 if image_format(&path).is_some_and(|format| format != "SVG") {
                     return Err("图片文件以只读方式打开。".into());
                 }
