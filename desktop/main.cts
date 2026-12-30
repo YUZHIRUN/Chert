@@ -16,7 +16,7 @@ import { writeFile, rename, rm, mkdir, realpath, stat, open as openHandle } from
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gitRequest } from './git.cjs'
-import { retireUnusedWorkers } from './webTools.cjs'
+import { retireUnusedWorkers, stopLanguageWorkers } from './webTools.cjs'
 import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from './iar.cjs'
 import { ProjectTrust } from './projectTrust.cjs'
 import { WindowTerminals } from './terminal.cjs'
@@ -1567,6 +1567,7 @@ else {
       console.error(error)
       app.exit(1)
     })
+  app.once('will-quit', stopLanguageWorkers)
   app.on('before-quit', (event) => {
     if (quitReady || !windows.size) return
     event.preventDefault()

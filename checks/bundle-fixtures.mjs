@@ -27,7 +27,7 @@ export async function installLanguage(app, page, online = process.argv.includes(
   const panel = page.locator('#language-detail')
   const box = panel.locator('.package-box')
   await box.getByRole('button', { name: online ? /安装语言包|补齐语言包/ : '离线安装…' }).click()
-  await panel.getByRole('status').waitFor({ state: 'hidden', timeout: 120000 })
+  await box.getByRole('status').waitFor({ state: 'hidden', timeout: 120000 })
   assert.equal(await panel.getByRole('alert').count(), 0, await panel.innerText())
   await box.getByText('已安装', { exact: true }).waitFor()
 }
@@ -37,5 +37,5 @@ export async function uninstallLanguage(page) {
   await box.getByRole('button', { name: '卸载', exact: true }).click()
   await box.getByRole('button', { name: '确认卸载', exact: true }).click()
   await box.getByRole('button', { name: '安装语言包' }).waitFor()
-  await page.locator('#language-detail').getByRole('status').waitFor({ state: 'hidden' })
+  await box.getByRole('status').waitFor({ state: 'hidden' })
 }

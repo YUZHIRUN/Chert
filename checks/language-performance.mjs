@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir, cpus, totalmem, release } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -13,12 +13,13 @@ import { sourceDirectory } from './bundle-fixtures.mjs'
 
 const [label, studio, uds, rounds = '3', selection = 'edit,iar,python,vue,mixed'] = process.argv.slice(2)
 assert.ok(process.platform === 'win32' && /^[\w-]+$/.test(label ?? '') && studio && uds && /^[1-9]$/.test(rounds),
-  'node checks/language-performance.mjs <label> <MicaStudio> <1_UDS_TOOL> [rounds] [edit,iar,python,vue,mixed | search | updates | windows] [--verify-release]')
-const output = resolve('artifacts/r126', label)
+  'node checks/language-performance.mjs <label> <MicaStudio> <1_UDS_TOOL> [rounds] [edit,iar,python,vue,mixed | search | updates | windows | large] [--verify-release] [--acceptance]')
+const acceptance = process.argv.includes('--acceptance')
+const output = resolve(acceptance ? 'artifacts/r14' : 'artifacts/r126', label)
 const entry = resolve(process.env.CHERT_PERF_APP ?? '.')
 const root = resolve(studio)
 const iar = join(root, 'SampleProject_S32K324/IAR')
-const database = join(iar, '.chert/compile/Debug/compile_commands.json')
+const originalDatabase = join(iar, '.chert/compile/Debug/compile_commands.json')
 const sources = {
   edit: join(root, 'bsw/LICENSE.txt'),
   iar: join(iar, 'ASW/CDD/CDD_DRV8705.c'),
@@ -29,6 +30,8 @@ const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 const elapsed = start => Math.round(performance.now() - start)
 const profile = await mkdtemp(join(tmpdir(), 'chert-r126-'))
+const database = acceptance ? join(profile, 'compile_commands.json') : originalDatabase
+const generation = acceptance ? 0 : 1
 const launch = async paths => electron.launch({ executablePath, env, args: [entry, '--user-data-dir=' + profile, ...paths] })
 const choose = (app, path) => app.evaluate(({ dialog }, path) => {
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
@@ -43,11 +46,13 @@ async function prepare() {
     for (const id of ['python', 'vue']) await page.evaluate(id => window.chert.changeLanguage(id, 'offline'), id)
     const projects = (await readdir(iar)).filter(name => /\.ewp$/i.test(name))
     assert.equal(projects.length, 1)
-    await page.evaluate(({ iar, project }) => {
+    // Keep clangd's index and compilation database in the temporary profile, away from the real IAR project.
+    if (acceptance) await copyFile(originalDatabase, database)
+    await page.evaluate(({ iar, project, selected }) => {
       localStorage.setItem('chert.cppCompileDatabases', JSON.stringify({
-        [iar.replaceAll('\\', '/').toLowerCase()]: { selected: null, known: [], iarTarget: JSON.stringify([project, 'Debug']) },
+        [iar.replaceAll('\\', '/').toLowerCase()]: { selected, known: selected ? [selected] : [], iarTarget: JSON.stringify([project, 'Debug']) },
       }))
-    }, { iar, project: projects[0] })
+    }, { iar, project: projects[0], selected: acceptance ? database : null })
     const system = { os: release(), cpu: cpus()[0].model, logical: cpus().length, bytes: totalmem(),
       electron: await app.evaluate(() => process.versions.electron), entry }
     await writeFile(join(output, 'environment.json'), JSON.stringify(system, null, 2))
@@ -91,7 +96,7 @@ async function complete(page, id, original) {
   }[id]
   assert.ok(original.includes(fragment))
   const source = original.replace(fragment, insert)
-  const compilation = id === 'iar' ? { database, generation: 1 } : {}
+  const compilation = id === 'iar' ? { database, generation } : {}
   const start = performance.now()
   const labels = await page.evaluate(async ({ file, source, compilation }) => {
     const lines = source.split('§')[0].split('\n')
@@ -105,40 +110,45 @@ async function complete(page, id, original) {
   return time
 }
 
+async function searchSample(page, query, target) {
+  const result = await page.evaluate(async ({ query, target }) => {
+    const start = performance.now()
+    let first, found
+    const observe = paths => {
+      if (paths?.length) first ??= Math.round(performance.now() - start)
+      if (paths?.some(path => path.replaceAll('\\', '/').toLowerCase().endsWith(target)))
+        found ??= Math.round(performance.now() - start)
+    }
+    const dispose = window.chert.onSearchBatch(batch => {
+      if (batch.token === 126) observe(batch.paths)
+    })
+    try {
+      const { paths, truncated } = await window.chert.findFile(query, true, {}, 126)
+      observe(paths)
+      const total = Math.round(performance.now() - start)
+      const repeated = await window.chert.findFile(query, true)
+      return { first, found, total, repeated: Math.round(performance.now() - start - total),
+        stable: truncated === repeated.truncated && JSON.stringify(paths) === JSON.stringify(repeated.paths),
+        count: paths.length, truncated, paths }
+    } finally {
+      dispose()
+    }
+  }, { query, target: target.toLowerCase() })
+  const { paths, ...metrics } = result
+  const ranking = createHash('sha256').update(JSON.stringify(paths)).digest('hex')
+  const report = { ...metrics, ranking }
+  assert.ok(result.found != null && result.stable, JSON.stringify(report))
+  assert.ok(paths.some(path => path.replaceAll('\\', '/').toLowerCase().endsWith(target.toLowerCase())))
+  return report
+}
+
 async function searchCheck() {
   const app = await launch([root, sources.edit])
   try {
     const page = await app.firstWindow()
     await page.getByLabel('代码编辑区', { exact: true }).waitFor()
-    const result = await page.evaluate(async () => {
-      const start = performance.now()
-      let first, found
-      const observe = paths => {
-        if (paths?.length) first ??= Math.round(performance.now() - start)
-        if (paths?.some(path => /[\\/]docs[\\/]requirements[\\/]M13\.md$/i.test(path)))
-          found ??= Math.round(performance.now() - start)
-      }
-      const dispose = window.chert.onSearchBatch(batch => {
-        if (batch.token === 126) observe(batch.paths)
-      })
-      try {
-        const { paths, truncated } = await window.chert.findFile('m13', true, {}, 126)
-        observe(paths)
-        const total = Math.round(performance.now() - start)
-        const repeated = await window.chert.findFile('m13', true)
-        return { first, found, total, repeated: Math.round(performance.now() - start - total),
-          stable: truncated === repeated.truncated && JSON.stringify(paths) === JSON.stringify(repeated.paths),
-          count: paths.length, truncated, paths }
-      } finally {
-        dispose()
-      }
-    })
-    const { paths, ...metrics } = result
-    const ranking = createHash('sha256').update(JSON.stringify(paths)).digest('hex')
-    const report = { ...metrics, ranking }
+    const report = await searchSample(page, 'm13', '/docs/requirements/M13.md')
     console.log(report)
-    assert.ok(result.found != null && result.stable)
-    assert.ok(paths.some(path => /[\\/]docs[\\/]requirements[\\/]M13\.md$/i.test(path)))
     await writeFile(join(output, 'search.json'), JSON.stringify(report, null, 2))
   } finally {
     await app.close()
@@ -348,6 +358,66 @@ async function sharedVueCheck() {
   }
 }
 
+async function largeDocument() {
+  const folder = join(profile, 'sample')
+  await mkdir(folder)
+  const file = join(folder, 'trace.txt')
+  const rows = 200000
+  const record = '  CAN1  RX  0x725  8  01 02 03 04 05 06 07 08    status=ready    channel=3    value=0123456789\n'
+  const line = number => String(number).padStart(6, '0') + record
+  const input = Buffer.from(Array.from({ length:rows }, (_, index) => line(index + 1)).join(''))
+  await writeFile(file, input)
+  const start = performance.now()
+  const app = await launch([folder, file])
+  const errors = []
+  try {
+    const page = await app.firstWindow()
+    page.on('pageerror', error => errors.push(error.message))
+    const editor = page.getByLabel('代码编辑区', { exact:true })
+    await editor.getByText(line(1).trim(), { exact:true }).waitFor()
+    const ready = elapsed(start)
+    const initial = await sample(app)
+    const measurement = await editor.evaluate(async (node, rows) => {
+      const scroller = node.closest('.cm-scroller')
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+      const times = []
+      let maxLines = 0
+      for (let index = 0; index < 60; index++) {
+        const start = performance.now()
+        const ratio = (index % 2 ? 0.75 : 0.25) + (index % 10) / 100
+        scroller.scrollTop = (scroller.scrollHeight - scroller.clientHeight) * ratio
+        const expected = ratio * rows
+        for (;;) {
+          await frame()
+          const lines = node.querySelectorAll('.cm-line')
+          maxLines = Math.max(maxLines, lines.length)
+          const middle = Number(lines[Math.floor(lines.length / 2)]?.textContent.slice(0, 6))
+          if (Math.abs(middle - expected) <= 150) break
+          if (performance.now() - start > 4000) throw Error('滚动后目标行未出现 ' + [index, expected, middle])
+        }
+        times.push(Math.round(performance.now() - start))
+      }
+      scroller.scrollTop = scroller.scrollHeight
+      return { times, maxLines }
+    }, rows)
+    await editor.getByText(line(rows).trim(), { exact:true }).waitFor()
+    const active = await sample(app)
+    await page.keyboard.press('Control+w')
+    await editor.waitFor({state:'hidden'})
+    await wait(10000)
+    const closed = await sample(app)
+    const sorted = measurement.times.toSorted((a, b) => a - b)
+    const result = { bytes:input.length, rows, ready, p50:sorted[29], p95:sorted[56], max:sorted.at(-1),
+      rendered:measurement.maxLines, initial:initial.mib, active:active.mib, closed:closed.mib }
+    console.log(JSON.stringify(result))
+    await writeFile(join(output, 'large.json'), JSON.stringify({ result, measurement, initial, active, closed }, null, 2))
+    assert.deepEqual(errors, [])
+  } finally {
+    await app.close()
+    assert.ok((await readFile(file)).equals(input))
+  }
+}
+
 async function measure(id, round) {
   const first = id === 'mixed' ? 'python' : id
   const ids = id === 'mixed' ? ['python', 'vue'] : [first]
@@ -365,17 +435,36 @@ async function measure(id, round) {
     page.setDefaultTimeout(20000)
     page.on('pageerror', error => errors.push(error.message))
     const editor = page.getByLabel('代码编辑区', { exact: true })
-    await editor.waitFor()
-    result.editor = elapsed(start)
+    if (acceptance) {
+      const frame = await page.waitForFunction(() => {
+        const editor = document.querySelector('[aria-label="代码编辑区"]')
+        if (!editor?.isContentEditable || !editor.getClientRects().length || !editor.querySelector('.cm-line')) return false
+        return performance.timeOrigin + performance.now()
+      })
+      result.editor = Math.round(await frame.jsonValue() - (performance.timeOrigin + start))
+      assert.ok(result.editor > 0)
+      const tabs = page.locator('.tab-track .tab')
+      assert.equal(await tabs.count(), 1)
+      const title = await tabs.locator('button[aria-current="page"]').getAttribute('title')
+      assert.equal(resolve(paths[0], title).toLowerCase(), sources[first].toLowerCase())
+    } else {
+      await editor.waitFor()
+      result.editor = elapsed(start)
+    }
     await ready(page, first)
     result.ready = elapsed(start)
     if (first !== 'edit') result.completion = await complete(page, first, read(first))
     if (id === 'iar') {
       for (;;) {
-        const status = await page.evaluate(({ iar, file, database }) =>
-          window.chert.indexProgress(iar, file, { database, generation: 1 }), { iar, file: sources.iar, database })
+        const status = await page.evaluate(({ iar, file, database, generation }) =>
+          window.chert.indexProgress(iar, file, { database, generation }), { iar, file: sources.iar, database, generation })
         if (status.status === 'complete') break
-        assert.ok(elapsed(start) < 90000, JSON.stringify(status))
+        // A fresh acceptance profile has no clangd shards. Keep the regular warm-index timeout visible.
+        if (acceptance && !result.slowIndex && elapsed(start) >= 90000) {
+          result.slowIndex = true
+          console.warn('IAR index still running after 90 s', status.percentage)
+        }
+        assert.ok(elapsed(start) < (acceptance ? 240000 : 90000), JSON.stringify(status))
         await wait(250)
       }
       result.index = elapsed(start)
@@ -399,6 +488,15 @@ async function measure(id, round) {
     }
     result.cpu = +(cores * 100).toFixed(2)
     result.active = active.mib
+    if (acceptance) {
+      assert.ok(!active.processes.some(item => /^(agy|codex|cursor-agent|cursor|kimi|dsh|traex|traecli)$/i.test(item.name)))
+      const search = {
+        edit:['m13','/docs/requirements/M13.md'],
+        iar:['w25q128jv','/Driver/w25q128jv.c'],
+        python:['CommonFuncs','/CommonClass/CommonFuncs.py'],
+      }[id]
+      if (round === 1 && search) result.search = await searchSample(page, ...search)
+    }
     if (id === 'mixed') {
       const back = performance.now()
       await page.keyboard.press('Control+w')
@@ -410,7 +508,7 @@ async function measure(id, round) {
     await page.keyboard.press('Control+w')
     await editor.waitFor({ state: 'hidden' })
     result.close = elapsed(close)
-    if (id !== 'edit') await wait(10000)
+    if (acceptance || id !== 'edit') await wait(10000)
     const closed = await sample(app)
     result.closed = closed.mib
     owned = closed.processes.filter(item => item.name === 'chert-core' || item.name === 'clangd' || item.name === 'node')
@@ -446,8 +544,9 @@ async function measure(id, round) {
 
 try {
   await mkdir(output, { recursive: true })
-  if (selection !== 'updates') await Promise.all([prepare(), counters(process.pid)])
-  if (selection === 'updates') await updateCheck()
+  if (selection !== 'updates' && selection !== 'large') await Promise.all([prepare(), counters(process.pid)])
+  if (selection === 'large') await largeDocument()
+  else if (selection === 'updates') await updateCheck()
   else if (selection === 'search') await searchCheck()
   else if (selection === 'windows') await sharedVueCheck()
   else {

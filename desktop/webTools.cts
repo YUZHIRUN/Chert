@@ -1,4 +1,4 @@
-import { app, dialog, utilityProcess, type BrowserWindow } from 'electron'
+import { dialog, utilityProcess, type BrowserWindow } from 'electron'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
@@ -188,14 +188,7 @@ function channel(script = 'webWorker.cjs') {
 
 export const localChannel = channel('localWorker.cjs')
 export const dataChannels = { yaml: channel('dataWorker.cjs'), xml: channel('dataWorker.cjs'), json: channel('dataWorker.cjs') }
-app.once('will-quit', () => {
-  localChannel.stop()
-  dataChannels.yaml.stop()
-  dataChannels.xml.stop()
-  dataChannels.json.stop()
-})
 export const tailwindChannel = channel('tailwindWorker.cjs')
-app.once('will-quit', () => tailwindChannel.stop())
 
 const markup = channel()
 const vue = channel()
@@ -225,4 +218,9 @@ export function stopMarkup() {
   vue.stop()
 }
 
-app.once('will-quit', stopMarkup)
+export function stopLanguageWorkers() {
+  localChannel.stop()
+  for (const worker of Object.values(dataChannels)) worker.stop()
+  tailwindChannel.stop()
+  stopMarkup()
+}

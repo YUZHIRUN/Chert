@@ -93,6 +93,7 @@ try {
       connected = true
       access = 'auto'
       conversation = 'fixture'
+      replyImages = []
       activity = {record:()=>({steps:[],changes:[],summary:''})}
       async connect() {}
       async prompt(prompt,images,start) {

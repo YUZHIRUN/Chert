@@ -41,8 +41,10 @@ fn zed_queries_match_bsw() -> std::result::Result<(), Box<dyn std::error::Error>
         let directory = zed.join(folder);
         let upstream_highlights = fs::read_to_string(directory.join("highlights.scm"))?;
         let upstream_injections = fs::read_to_string(directory.join("injections.scm"))?;
-        assert_eq!(upstream_highlights, highlights);
-        assert_eq!(upstream_injections, injections);
+        // The reference checkout and Chert can use different Git line-ending policies.
+        let normalize = |source: &str| source.replace("\r\n", "\n");
+        assert_eq!(normalize(&upstream_highlights), normalize(highlights));
+        assert_eq!(normalize(&upstream_injections), normalize(injections));
         configurations.push(HighlightConfiguration::new(
             language,
             name,

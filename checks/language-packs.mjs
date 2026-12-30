@@ -119,6 +119,7 @@ async function launch(checkOffer = false) {
   await button('Python').click()
 }
 const panel = () => page.locator('#prefs-languages')
+const installStatus = () => panel().locator('.package-box').getByRole('status')
 const button = name => panel().getByRole('button', { name, exact: true })
 const shot = async name => {
   if (artifacts) await page.locator('dialog.preferences').screenshot({ path: join(artifacts, name + '.png') })
@@ -131,7 +132,7 @@ const picker = async path => {
 const install = async path => {
   await picker(path)
   await panel().locator('.package-box').getByRole('button', { name: '离线安装…' }).click()
-  await panel().getByRole('status').waitFor({ state: 'hidden', timeout: 60000 })
+  await installStatus().waitFor({ state: 'hidden', timeout: 60000 })
 }
 const highlighted = async (on = true) => {
   await page.waitForFunction(on => {
@@ -319,13 +320,13 @@ try {
   await panel().locator('.package-box').getByText('卸载', { exact: true }).click()
   await button('确认卸载').click()
   await button('安装语言包').waitFor()
-  await panel().getByRole('status').waitFor({ state: 'hidden' })
+  await installStatus().waitFor({ state: 'hidden' })
   assert.deepEqual(await installed(), {})
   await highlighted(false)
   assert.deepEqual(await readdir(join(profile, 'language-packs')), ['installed.json'])
   if (process.argv.includes('--online')) {
     await button('安装语言包').click()
-    await panel().getByRole('status').waitFor({ state: 'hidden', timeout: 120000 })
+    await installStatus().waitFor({ state: 'hidden', timeout: 120000 })
     assert.equal(await panel().getByRole('alert').count(), 0, await panel().innerText())
   } else await install(bundles)
   await highlighted()
