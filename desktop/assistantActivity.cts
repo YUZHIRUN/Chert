@@ -2,7 +2,7 @@ import { diff } from 'node:util'
 import { localPath, type TurnReview } from './assistantReview.cjs'
 
 type Packet = Record<string, any>
-type Change = { path: string; added?: number; removed?: number; preview?: string; observed?: boolean }
+type Change = { path: string; added?: number; removed?: number; preview?: string }
 type Step = {
   label: string; status: string; kind: string; at: number; detail?: string
   recovered?: boolean; launchFailed?: boolean; fileCount?: number
@@ -238,18 +238,33 @@ export class TurnActivity {
     this.timer ??= setTimeout(() => this.flush(), 100)
   }
 
+  private changes(review = this.review) {
+    const changes = [...this.files.values()]
+    if (!review) return changes
+    // A turn-wide diff can include the user's edits. Only count lines from an isolated tool edit.
+    return changes.flatMap<Change>(file => {
+      const edits = review.concurrentEdits(file.path)
+      if (!edits) return [file]
+      if (!edits.length) return []
+      const edit = edits.length === 1 ? edits[0] : undefined
+      if (edit && !this.aggregate) return [file]
+      if (edit && 'patch' in edit && edit.patch.length <= 128 * 1024) return [hunk(file.path, edit.patch)]
+      return [{ path: file.path }]
+    })
+  }
+
   flush() {
     if (!this.timer) return
     clearTimeout(this.timer)
     this.timer = undefined
-    this.send({ steps: [...this.steps.values()], changes: [...this.files.values()], summary: this.summary, context: this.context, incomplete: this.incomplete })
+    this.send({ steps: [...this.steps.values()], changes: this.changes(), summary: this.summary, context: this.context, incomplete: this.incomplete })
   }
 
-  record(duration: number) {
+  record(duration: number, review = this.review) {
     return {
       duration, context: this.context, summary: this.summary, incomplete: this.incomplete,
       steps: [...this.steps.values()].map(({ detail, ...step }) => step),
-      changes: [...this.files.values()].map(({ preview, ...file }) => file),
+      changes: this.changes(review).map(({ preview, ...file }) => file),
     }
   }
 }

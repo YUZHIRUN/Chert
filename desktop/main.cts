@@ -924,7 +924,10 @@ function fileKey(path: string) {
 async function withFileWrite(path: string, run: () => Promise<unknown>) {
   const key = fileKey(path)
   const previous = saves.get(key) ?? Promise.resolve()
-  const save = previous.catch(() => {}).then(run)
+  const save = previous.catch(() => {}).then(() => {
+    for (const state of windows.values()) state.workspace.observeEdit?.(path, 'editor')
+    return run()
+  })
   saves.set(key, save)
   try {
     return await save

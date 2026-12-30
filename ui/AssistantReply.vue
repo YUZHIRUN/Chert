@@ -269,10 +269,10 @@ const WorkTimer = defineComponent({
     <div v-if="live" class="waiting" role="timer" aria-label="正在回复">
       <span class="typing" aria-hidden="true"><i/><i/><i/></span><WorkTimer :start="turn.startedAt"/>
     </div>
-    <small v-if="!live && !turn.stopped && !turn.text && !turn.replyImages?.length && !files.length">任务结束，未返回文字。</small>
+    <small v-if="!live && !turn.stopped && !turn.text && !turn.replyImages?.length && !files.length && !turn.otherChanges?.length">任务结束，未返回文字。</small>
     <div v-if="turn.interrupted" class="interrupted" role="status">
       <div><CircleAlert/><strong>任务中断</strong>
-        <span>{{ files.length ? '重试前请核对改动' : '本轮未完成' }}</span>
+        <span>{{ files.length || turn.otherChanges?.length ? '重试前请核对改动' : '本轮未完成' }}</span>
         <button v-if="turn.failure" :aria-expanded="showFailure" @click="showFailure=!showFailure">详情<ChevronRight class="disclose"/></button>
       </div>
       <p v-if="showFailure">{{ turn.failure }}</p>
@@ -291,7 +291,6 @@ const WorkTimer = defineComponent({
           </button>
           <small class="decision" v-if="file.review === 'kept' || file.review === 'undone'">{{ file.review === 'kept' ? '已保留' : '已撤销' }}</small>
           <span v-else-if="file.added != null || file.removed != null" class="stats"><span class="plus" v-if="file.added">+{{ file.added }}</span><span class="minus" v-if="file.removed">−{{ file.removed }}</span></span>
-          <small v-else-if="file.observed" class="decision" title="任务期间发生变化，无法确定修改来源">来源未确认</small>
           <small v-else>行数未知</small>
         </div>
         <button v-if="file.review" class="review" :title="'审阅变更 ' + file.path" :aria-label="'审阅变更 ' + file.path" @click="emit('review', file)"><ChevronRight /></button>
@@ -303,6 +302,14 @@ const WorkTimer = defineComponent({
       <button v-if="files.length > fileLimit" class="show-files" :aria-expanded="showAll" @click="showAll=!showAll">
         {{ showAll ? '收起列表' : '显示其余 ' + (files.length - fileLimit) + ' 个文件' }}<ChevronRight class="disclose"/>
       </button>
+    </details>
+    <details v-if="turn.otherChanges?.length" class="other-changes">
+      <summary title="任务期间内容发生变化，无法确认修改者"><ChevronRight class="disclose"/>同期文件变化 · {{ turn.otherChanges.length }}<small>仅查看</small></summary>
+      <div v-for="file in turn.otherChanges" :key="file.path" class="file-row">
+        <button :title="'查看同期变化 ' + file.path" :aria-label="'查看同期变化 ' + file.path" @click="emit('review', file)">
+          <FileCode/><span>{{ file.path.split('/').at(-1) }}</span><small v-if="directory(file.path)">{{ directory(file.path) }}</small>
+        </button>
+      </div>
     </details>
     <small v-if="turn.incomplete"><FileText/> 仅展示可确认的部分差异</small>
   </article>
@@ -427,6 +434,9 @@ summary:hover { color:var(--accent-text); }
 .files > summary { font-size:12px; color:var(--muted); padding:3px 6px; border-radius:5px; }
 .files[open] > summary { margin-bottom:3px; }
 .files > summary .disclose { margin-left:auto; }
+.other-changes { margin-top:8px; font-size:12px; color:var(--muted); max-height:230px; overflow:auto; }
+.other-changes summary { padding:3px 0; }
+.other-changes .file-row { padding:0 6px; }
 .file { position:relative; }
 .file-row { padding:0 26px 0 6px; gap:6px; height:25px; border-radius:5px; }
 .file-row:hover,.file-row:has(+ .patch summary:hover) { background:var(--hover); }

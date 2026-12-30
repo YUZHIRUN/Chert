@@ -7,13 +7,13 @@ type Snapshot = { text: string; version: string }
 type Evidence = { patch: string } | { before: string | null; after: string | null }
 type Scope = { owner: number; root: string; agent: string; session: string; turn: string }
 type Review = {
-  path: string; before: string | null; after: string | null; version?: string
+  path: string; before: string | null; after: string | null; version?: string; observed?: boolean
   state: 'ready' | 'readonly' | 'kept' | 'undone'
 }
 type Packet = Record<string, any>
 export type ReviewClient = {
   opened?: Set<string>
-  observe?: (listener: (path: string) => void) => () => void
+  observe?: (listener: (path: string, source?: 'editor') => void) => () => void
   dirty?: (path: string) => boolean
   restore?: (path: string, expected: string, replacement: string) => Promise<unknown>
 }
@@ -93,6 +93,7 @@ function reversePatch(after: string, patch: string): string | undefined {
 export class TurnReview {
   private initial = new Map<string, string>()
   private seen = new Map<string, string>()
+  private editorWrites = new Set<string>()
   private proposed = new Map<string, string>()
   private attempted = new Set<string>()
   private captures: Promise<void>[] = []
@@ -132,11 +133,24 @@ export class TurnReview {
   }
 
   observe() {
-    return this.client.observe?.(name => {
-      if (this.seen.size >= 80) return
+    return this.client.observe?.((name, source) => {
+      if (this.seen.size >= 80 && source !== 'editor') return
       const path = localPath(this.root, name)
-      if (path && !/(^|\/)(?:\.|node_modules\/|target\/)/i.test(path)) this.seen.set(key(path), path)
+      if (!path) return
+      const id = key(path)
+      if (source === 'editor' && this.editorWrites.size < 80) this.editorWrites.add(id)
+      if (this.seen.size < 80 && !/(^|\/)(?:\.|node_modules\/|target\/)/i.test(path)) this.seen.set(id, path)
     })
+  }
+
+  private editorTouched(id: string) {
+    // After a bulk replacement we cannot rule out an editor write beyond the tracking limit.
+    return this.editorWrites.size >= 80 || this.editorWrites.has(id)
+  }
+
+  concurrentEdits(path: string): readonly Evidence[] | undefined {
+    const id = key(path)
+    if (this.editorTouched(id)) return this.edits.get(id) ?? []
   }
 
   private remember(path: string, edit: Evidence) {
@@ -202,7 +216,7 @@ export class TurnReview {
     if (status === 'failed' || status === 'completed') this.pending.delete(id)
   }
 
-  async finish(changes: { path: string; observed?: boolean }[], includeObserved = true, interrupted = false) {
+  async finish(changes: readonly { path: string }[], includeObserved = true, interrupted = false) {
     await this.captures.at(-1)
     // A CLI can exit before either the completed tool event or the file watcher arrives.
     if (interrupted) {
@@ -213,18 +227,18 @@ export class TurnReview {
     const candidates: { path: string; observed?: boolean }[] = changes.slice(0, 40)
     const reported = new Set(candidates.map(change => key(change.path)))
     for (const [id, path] of this.seen) {
-      if (includeObserved && !reported.has(id)) candidates.push({ path, observed: true })
+      if (!includeObserved || candidates.length >= 40) break
+      // File watchers can report metadata changes and reads. Without a baseline there is nothing to compare.
+      if (this.initial.has(id) && !reported.has(id) && !this.editorTouched(id)) candidates.push({ path, observed: true })
     }
     for (const { path, observed } of candidates) {
-      if (observed && changes.length >= 40) break
       if (!path || localPath(this.root, path) !== path) continue
-      const initial = this.initial.get(key(path))
+      const id = key(path)
+      const initial = this.initial.get(id)
       const current = await snapshot(this.root, path)
-      if (observed) {
-        if (!current || current.text === initial) continue
-        changes.push({ path, observed: true })
-      }
-      const edits = this.edits.get(key(path)) ?? []
+      const dirty = this.client.dirty?.(resolve(this.root, path))
+      if (observed && (dirty || !current || current.text === initial)) continue
+      const edits = observed ? [] : this.edits.get(id) ?? []
       const last = edits.at(-1)
       const after = last && 'after' in last ? last.after : current?.text
       if (after === undefined) continue
@@ -237,16 +251,17 @@ export class TurnReview {
       const verified = !observed && !this.incomplete && edits.length > 0 && edits.every(edit =>
         'patch' in edit || (edit.before !== null && edit.after !== null)) &&
         initial !== undefined && initial === before && current?.text === after &&
-        !this.client.dirty?.(resolve(this.root, path))
+        !dirty && !this.editorTouched(id)
       if (!edits.length || before === undefined) {
-        const patch = this.patches.get(key(path))
+        if (this.editorTouched(id)) continue
+        const patch = this.patches.get(id)
         before = initial ?? (patch && after != null ? reversePatch(after, patch) : undefined)
       }
       if (before === undefined || before === after) continue
       const cost = 2 * ((before?.length ?? 0) + (after?.length ?? 0))
       if (cost > budget || Math.max(before?.length ?? 0, after?.length ?? 0) > fileLimit) continue
       budget -= cost
-      reviews.push({ path, before, after, version: current?.version, state: verified ? 'ready' : 'readonly' })
+      reviews.push({ path, before, after, observed, version: current?.version, state: verified ? 'ready' : 'readonly' })
     }
     return reviews
   }
@@ -276,23 +291,33 @@ export class ReviewBook {
     }
   }
 
-  private find(scope: Scope, path: string) {
+  private files(scope: Scope) {
     const entry = this.entries.get(scope.turn)
     if (!entry || entry.scope.root !== scope.root || entry.scope.session !== scope.session ||
         entry.scope.agent !== scope.agent || entry.scope.owner !== scope.owner) return
-    return entry.files.find(file => file.path === path)
+    return entry.files
   }
 
-  describe(scope: Scope, changes?: { path: string }[]) {
-    return changes?.map(change => {
-      const file = this.find(scope, change.path)
-      return file ? { ...change, review: file.state } : change
-    })
+  private find(scope: Scope, path: string) {
+    return this.files(scope)?.find(file => file.path === path)
+  }
+
+  describe(scope: Scope, changes?: { path: string; observed?: boolean }[]) {
+    const files = this.files(scope)
+    return {
+      // Older transcripts mixed unverified watch notifications into the agent's edits.
+      changes: changes?.filter(change => !change.observed).map(change => {
+        const file = files?.find(file => file.path === change.path)
+        return file ? { ...change, review: file.state } : change
+      }),
+      otherChanges: files?.filter(file => file.observed).map(({ path, state }) => ({ path, review: state, observed: true })),
+    }
   }
 
   async request(scope: Scope, path: string, action: 'reviewFile' | 'keepFile' | 'undoFile', client: ReviewClient) {
     const file = this.find(scope, path)
     if (!file) throw Error('此审阅版本已过期，请查看当前文件。')
+    if (file.observed && action !== 'reviewFile') throw Error('同期文件变化仅可查看。')
     const absolute = resolve(scope.root, path)
     const current = await snapshot(scope.root, path)
     if (this.find(scope, path) !== file) throw Error('此审阅已关闭。')
@@ -305,7 +330,7 @@ export class ReviewBook {
       await client.restore(absolute, file.after, file.before)
       file.state = 'undone'
     } else if (action === 'keepFile' && file.state !== 'undone') file.state = 'kept'
-    return { path, absolute, state: file.state, before: file.before, after: file.after,
+    return { path, absolute, observed: file.observed, state: file.state, before: file.before, after: file.after,
       reason: file.state === 'undone' || file.state === 'kept' ? '' : reason,
       current: action === 'reviewFile' && current && current.text !== file.after ? current.text : undefined }
   }

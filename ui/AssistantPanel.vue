@@ -957,7 +957,8 @@ async function run(action, item, refresh = false) {
       }
       const turn = { ...pending.value, ...summary, steps:pending.value.steps ?? result.steps,
         duration:result.duration ?? performance.now() - pending.value.startedAt,
-        changes:result.changes?.map(file => ({ ...pending.value.changes?.find(item => item.path === file.path), ...file })) ?? pending.value.changes }
+        changes:result.changes?.map(file => file.added == null && file.removed == null ? file :
+          { ...pending.value.changes?.find(item => item.path === file.path), ...file }) ?? pending.value.changes }
       pending.value = null
       turns.value = [...turns.value, turn]
       if (!props.visible && outcome === '已完成' && (turn.text?.trim() || turn.changes?.length || turn.replyImages?.length)) emit('finished',root)
@@ -1053,8 +1054,9 @@ function markReviewed(key, file) {
     changes: turn.changes?.map(change => change.path === file.path ? { ...change, review:file.state } : change) })
 }
 function review(turn, file) {
+  const changes = file.observed ? turn.otherChanges : turn.changes
   emit('review', { root:project.value, agent:preview.value?.agent || logAgent.value, session:turn.session || preview.value?.key || session.value, turn:turn.key, path:file.path,
-    files:turn.changes.filter(change => change.review).map(({ path, added, removed }) => ({ path, added, removed })) })
+    files:changes.filter(change => change.review).map(({ path, added, removed }) => ({ path, added, removed })) })
 }
 function parkForTrust() {
   if (!returnToTask() || !parkDraft()) return false

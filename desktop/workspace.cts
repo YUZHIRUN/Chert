@@ -14,7 +14,7 @@ type FileListUpdate = { fileIndexCache?: string; fileListGeneration?: number; fi
 export class WindowWorkspace {
   roots: string[] = []
   readonly opened = new Set<string>()
-  observeEdit?: (path: string) => void
+  observeEdit?: (path: string, source?: 'editor') => void
   readonly gitParents = new Map<string, { root: string; files: Set<string> }>()
   private readonly folderWatches = new Map<string, FSWatcher>()
   private readonly fileWatches = new Map<string, FSWatcher>()

@@ -112,7 +112,8 @@ function select(offset) {
 <template>
   <section class="agent-review" aria-label="Chert Agent 变更审阅">
     <div class="review-bar">
-      <div class="review-title"><AgentIcon :size="16" />变更审阅</div>
+      <div v-if="file?.observed" class="review-title"><LockKeyhole :size="14" />同期文件变化</div>
+      <div v-else class="review-title"><AgentIcon :size="16" />变更审阅</div>
       <div class="review-nav" v-if="review.files.length > 1">
         <button title="上一个文件" aria-label="上一个文件" :disabled="busy || index < 1" @click="select(-1)"><ChevronLeft /></button>
         <span>{{ index + 1 }} / {{ review.files.length }}</span>
@@ -122,7 +123,7 @@ function select(offset) {
       <div v-if="file" class="actions">
         <button v-if="file.after !== null" aria-label="打开当前文件" title="打开当前文件" @click="emit('open',file.absolute)"><FileSymlink /></button>
         <span v-if="decided" class="result"><Check />{{ decided }}</span>
-        <template v-else>
+        <template v-else-if="!file.observed">
           <button v-if="file.state === 'ready'" :disabled="busy || !!reason" :title="reason || '仅撤销本轮对该文件的修改'" @click="decide('undoFile')"><Undo2 />撤销修改</button>
           <button class="accept" :disabled="busy" title="标记已审阅，文件内容不变" @click="decide('keepFile')"><Check />保留</button>
         </template>

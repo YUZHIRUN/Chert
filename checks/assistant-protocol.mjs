@@ -1328,7 +1328,10 @@ async function checkRestore() {
         client.dirty = () => false
         assert.equal((await host.request(client,undo)).state,'undone')
       } else {
-        assert.equal(saved.turns[0].changes[0].review,'readonly')
+        for (const turn of [interrupted,saved.turns[0]]) {
+          assert.deepEqual(turn.changes,[])
+          assert.deepEqual(turn.otherChanges,[{path:'timing.h',review:'readonly',observed:true}])
+        }
         await assert.rejects(host.request(client,undo))
       }
     }

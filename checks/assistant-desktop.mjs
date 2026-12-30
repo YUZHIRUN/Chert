@@ -1445,6 +1445,10 @@ async function exerciseReferences() {
 }
 
 async function exerciseReview(interrupted = false) {
+  const notes = join(root, 'notes.txt')
+  const manual = join(root, 'manual.txt')
+  await writeFile(notes, 'before the task')
+  await writeFile(manual, 'original')
   const code = join(root, 'sensor.c')
   const header = join(root, 'sensor.h')
   const original = [
@@ -1463,7 +1467,7 @@ async function exerciseReview(interrupted = false) {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   try {
-    await app.evaluate(({ BrowserWindow }, { root, helper, code, updated, header, file, source, interrupted }) => {
+    await app.evaluate(({ BrowserWindow }, { root, helper, code, updated, header, file, source, interrupted, notes }) => {
       BrowserWindow.getAllWindows()[0].setSize(1390, 828)
       const paths = process.getBuiltinModule('node:path')
       process.env.PATH = paths.dirname(helper) + paths.delimiter + process.env.PATH
@@ -1491,6 +1495,10 @@ async function exerciseReview(interrupted = false) {
           if (method === 'account/rateLimits/read') reply({rateLimits:{}})
           if (method === 'turn/start') {
             reply({turn:{id:'calibrate'}})
+            if (!interrupted) {
+              disk.writeFileSync(notes,'external update')
+              disk.writeFileSync(paths.join(root,'untracked.txt'),'no baseline')
+            }
             disk.writeFileSync(code,updated)
             disk.writeFileSync(header,'#pragma once\n#define SENSOR_GAIN 4\n')
             disk.writeFileSync(file,source.replace('channel_id','channel'))
@@ -1501,23 +1509,23 @@ async function exerciseReview(interrupted = false) {
             ]}})
             event('item/completed',{item:{type:'agentMessage',id:'response',text:'已将负采样值限制为 **0**，并把倍率移到头文件。\n\n保留了你在传感器文件里设置的校准偏移量。'}})
             if (interrupted) globalThis.interruptReview = () => event('error',{willRetry:false,error:{message:'模拟中断'}})
-            else event('turn/completed',{turn:{id:'calibrate',status:'completed'}})
+            else globalThis.completeReview = () => event('turn/completed',{turn:{id:'calibrate',status:'completed'}})
           }
         })
         return child
       }
-    }, { root, helper, code, updated, header, file, source, interrupted })
+    }, { root, helper, code, updated, header, file, source, interrupted, notes })
     await page.evaluate(async paths => {
       for (const path of paths) await window.chert.open(path)
       localStorage.setItem('chert.assistant.setup','1')
       localStorage.setItem('chert.assistant','codex')
-    }, [code, header])
+    }, [code, header, notes, manual])
     await open(page,'codex')
     const input = page.getByLabel('给助手发送消息')
     await input.fill('处理负采样值，把倍率改成可配置的参数。保留我调好的偏移量。')
     await input.press('Enter')
+    await page.locator('#assistant-panel .reply').getByText(/保留了你/).first().waitFor()
     if (interrupted) {
-      await page.locator('#assistant-panel .reply').getByText(/保留了你/).first().waitFor()
       await input.fill('再检查一下边界值。')
       await input.press('Enter')
       await button(page,'暂停队列').waitFor()
@@ -1525,6 +1533,16 @@ async function exerciseReview(interrupted = false) {
       await button(page,'继续发送').waitFor()
       await page.locator('#assistant-panel .interrupted').waitFor()
       assert.equal(await page.locator('#assistant-panel article').count(),1)
+    } else {
+      await page.evaluate(async path => {
+        const { version } = await window.chert.open(path)
+        await window.chert.save(path,'user edit',version)
+      }, manual)
+      await app.evaluate(() => globalThis.completeReview())
+      await page.locator('#assistant-panel .other-changes summary').waitFor()
+      const changes = page.locator('#assistant-panel .files')
+      assert.equal(await changes.locator('.file-row').count(),3)
+      assert.doesNotMatch(await changes.innerText(),/notes|manual|untracked/)
     }
     await button(page,'审阅变更 sensor.c').click()
     const review = page.locator('.agent-review')
@@ -1593,6 +1611,21 @@ async function exerciseReview(interrupted = false) {
     assert.match(await editor.textContent(), /user draft/)
     await editor.press('Control+z')
     await wait(180)
+    if (!interrupted) {
+      const concurrent = page.locator('#assistant-panel .other-changes')
+      assert.equal(await concurrent.getAttribute('open'),null)
+      await concurrent.locator('summary').click()
+      assert.equal(await concurrent.locator('.file-row').count(),1)
+      await button(concurrent,'查看同期变化 notes.txt').click()
+      await review.locator('.cm-merge-b').getByText('external update').waitFor()
+      assert.equal(await undo.count(),0)
+      assert.equal(await button(review,'保留').count(),0)
+      assert.equal(await next.count(),0)
+      assert.equal(await readFile(manual,'utf8'),'user edit')
+      assert.equal(await readFile(notes,'utf8'),'external update')
+      await page.screenshot({path:join(output,'review-concurrent.png')})
+      console.log('归属通过 · 3 个助手文件、1 个同期只读变化，排除 Chert 保存和无基线通知。')
+    }
     assert.deepEqual(errors,[])
     console.log('审阅通过 · 多文件、取消、逐字节撤销、确认期间同一行外部改动、未保存草稿与保留。')
   } catch (error) {

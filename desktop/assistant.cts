@@ -288,7 +288,7 @@ export class Assistant {
         return { unchanged: true, title: page.title }
       return { session: page.session, title: page.title, before: page.before,
         turns: page.turns.map(({ id, ...turn }: Turn & { changes?: { path: string }[] }) => ({
-          ...turn, resumable: !!id, changes: this.reviews.describe({
+          ...turn, resumable: !!id, ...this.reviews.describe({
             owner: client.id, root, agent, session: page.session, turn: turn.key,
           }, turn.changes),
         })) }
@@ -516,7 +516,7 @@ export class Assistant {
     slot.needsHandoff = false
     const selection = controls.snapshot()
     const model = selection.models.find(item => item.id === selection.model)?.label || selection.model
-    const activity = { agent, steers, ...link.activity.record(0), model, session: slot.session, updated: Date.now(),
+    const activity = { agent, steers, ...link.activity.record(0, review), model, session: slot.session, updated: Date.now(),
       finalOffset: link.finalOffset, replyImages: link.replyImages.length ? link.replyImages : undefined,
       attachments: query.attachments?.map(attachment => attachment.name),
       offsets: query.attachments?.map(attachment => attachment.offset ?? null) }
@@ -542,7 +542,7 @@ export class Assistant {
       await link.close()
       slot.link = undefined
     }
-    return { ...activity, changes: this.reviews.describe(scope, activity.changes), text: turn.text, title: turn.first ? conversationTitle(turn) : undefined,
+    return { ...activity, ...this.reviews.describe(scope, activity.changes), text: turn.text, title: turn.first ? conversationTitle(turn) : undefined,
       catalog: selection.models.length ? selection : undefined, key: turn.key, first: turn.first,
       stopped: turn.stopped, interrupted: turn.interrupted, failure: interrupted ? failure?.message : undefined,
       resumable: !!turn.id, connected: link.connected }
