@@ -19,6 +19,7 @@ import { gitRequest } from './git.cjs'
 import { retireUnusedWorkers } from './webTools.cjs'
 import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from './iar.cjs'
 import { WindowTerminals } from './terminal.cjs'
+import { Backend } from './backend.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
 import { changePackage, cppEnabled, languageState, loadPackages } from './languagePacks.cjs'
 import { loadSupport, tailwindCompletion, changeSupport, inspectSupport, supportState, invalidateSupport, formatWithTool } from './languageSupport.cjs'
@@ -56,8 +57,9 @@ class WindowState {
     readonly win: BrowserWindow,
     record: SavedWindow,
     readonly paths: string[],
+    backend?: Backend,
   ) {
-    this.workspace = new WindowWorkspace(win, join(app.getPath('userData'), 'file-index-v1'))
+    this.workspace = new WindowWorkspace(win, join(app.getPath('userData'), 'file-index-v1'), backend)
     this.terminals = new WindowTerminals(win)
     this.session = new WindowSession(record)
     this.dirty = record.dirty
@@ -1314,7 +1316,7 @@ async function closeWindow(state: WindowState) {
     reportFailure(error, state)
   }
 }
-function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) {
+function makeWindow(record: SavedWindow, paths: string[], files: string[] = [], backend?: Backend) {
   const opensText = (path: string) => !imageTypes.has(extname(path).toLowerCase()) &&
     !isFirmware(path) && !/\.(pdf|csv|tsv)$/i.test(path) && !isIarProject(path)
   const preloadEditor = record.permittedFiles.some(opensText) || files.some(opensText)
@@ -1336,7 +1338,7 @@ function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) 
     },
   })
 
-  const state = new WindowState(win, record, paths)
+  const state = new WindowState(win, record, paths, backend)
   if (paths.length || record.roots.length || record.permittedFiles.length) state.workspace.backend.start()
   windows.set(win.webContents.id, state)
   const id = win.webContents.id
@@ -1405,7 +1407,7 @@ function makeWindow(record: SavedWindow, paths: string[], files: string[] = []) 
   })
 }
 
-async function openWindows(paths: string[]) {
+async function openWindows(paths: string[], backend?: Backend) {
   const saved = await readWindows()
   if (!paths.length) {
     const active = new Set([...windows.values()].map((state) => state.session.record.id))
@@ -1436,11 +1438,14 @@ async function openWindows(paths: string[]) {
       files.every((path) => record.permittedFiles.some((file) => relative(file, path) === ''))
     )
   })
-  makeWindow(prior || blankWindow(), paths, files)
+  makeWindow(prior || blankWindow(), paths, files, backend)
 }
 
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
+  // Overlap the first file service's process startup with Electron initialization.
+  let initialBackend = launchPaths.length ? new Backend() : undefined
+  initialBackend?.start()
   app.on('second-instance', (_event, args, cwd) => {
     const paths = argumentPaths(args, cwd)
     if (!app.isReady()) launchPaths.push(...paths)
@@ -1470,12 +1475,14 @@ else {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
           console.error('读取最近工程失败', error)
       }
-      await openWindows(launchPaths)
+      await openWindows(launchPaths, initialBackend)
+      initialBackend = undefined
       app.on('activate', () => {
         if (!windows.size) void openWindows([]).catch(reportFailure)
       })
     })
     .catch((error) => {
+      initialBackend?.shutdown()
       console.error(error)
       app.exit(1)
     })

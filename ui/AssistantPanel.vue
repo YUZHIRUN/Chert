@@ -34,6 +34,7 @@ const project = ref(props.initialProject)
 const folders = computed(() => workspaceRootLabels(props.roots))
 const panel = ref(null)
 const feed = ref(null)
+const parkedPage = shallowRef(null)
 const input = ref(null)
 const draft = ref('')
 const busy = ref(false)
@@ -222,6 +223,7 @@ const ready = computed(() => canCompose.value && !busy.value && !input.value?.lo
 const locked = computed(() => busy.value || !!queue.value.length || !!decision.value || delivering.value)
 const disabled = computed(() => !!(locked.value || loading.value || savingTitle.value || input.value?.loading))
 const displayed = computed(() => pending.value ? [...turns.value,pending.value] : turns.value)
+const reuseFeed = computed(() => parkedPage.value === turns.value && !locked.value && !preview.value)
 watch([() => props.visible, session, preview, browsing, following, loading, historyOpen, wizard, locating], () => {
   if (!props.visible || locating.value || browsing.value || !following.value || loading.value || historyOpen.value || wizard.value) return
   if (preview.value) {
@@ -1022,6 +1024,7 @@ async function stop() {
 }
 
 async function releaseConnection() {
+  if (!connected.value) return
   loading.value = true
   try { await disconnect() }
   catch (error) { alert.value = errorText(error); announce('任务失败') }
@@ -1041,6 +1044,11 @@ async function hide() {
   if (!returnToTask()) return
   if (!busy.value) await releaseConnection()
   if (connected.value && !taskState.value) return
+  // Reuse only a small, idle page during the panel's existing release delay.
+  // Media observers and active turns must still unmount as soon as the panel is hidden.
+  if (!locked.value && !browsing.value && !pending.value && turns.value.length && feed.value &&
+      !feed.value.querySelector('.reply-image, img:not([data-provider])') &&
+      feed.value.textContent.length <= 64 * 1024) parkedPage.value = turns.value
   emit('hide')
 }
 function markReviewed(key, file) {
@@ -1118,6 +1126,7 @@ async function show() {
       catch (error) { alert.value = errorText(error) }
     }
   }
+  parkedPage.value = null
   if (previous?.alert && !alert.value) alert.value = previous.alert
   bottom(true)
   if (props.visible) input.value?.focus()
@@ -1126,6 +1135,7 @@ async function show() {
 watch(() => props.roots, roots => {
   for (const [key, entry] of drafts) if (!roots.includes(entry.root)) drafts.delete(key)
   if (project.value && roots.includes(project.value)) return
+  parkedPage.value = null
   snapshots.clear()
   generated.clear()
   picture.value = null
@@ -1222,7 +1232,8 @@ onBeforeUnmount(() => {
     </div>
     <button v-if="preview ? preview.earlier : browsing" class="return-latest" :disabled="preview ? opening : disabled"
       @click="preview ? navigate(preview,0) : change('latest')"><ArrowDown/>返回最近对话</button>
-    <div v-if="visible" ref="feed" class="thread" role="log" aria-label="助手对话"
+    <div v-if="visible || reuseFeed" ref="feed" class="thread" role="log" aria-label="助手对话"
+      :inert="reuseFeed && loading"
       @scroll="trackScroll">
       <template v-if="preview">
         <button v-if="preview.before" class="earlier" :disabled="opening" @click="navigate(preview,preview.before)">查看更早的消息</button>
@@ -1239,7 +1250,7 @@ onBeforeUnmount(() => {
       </div>
       <AssistantReply :fold-process="foldProcess" v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
         :pictures="turn === pending ? sendingFiles : snapshots.get(turn.key)?.attachments" :generated="generated" @picture="viewPicture" @resize="bottom()"
-        :editable="!disabled" @fork="fork(turn,index)" @retry="mode => editMessage(turn,mode)"
+        :editable="reuseFeed || !disabled" @fork="fork(turn,index)" @retry="mode => editMessage(turn,mode)"
         :project="project" :live="turn === pending" @open-file="reveal" @review="file => review(turn, file)" @error="alert=$event"/>
       </template>
     </div>
@@ -1406,6 +1417,7 @@ html[data-theme="dark"] #assistant-panel img[data-provider="kimi"] { content:url
 }
 #assistant-panel.parked {
   position: fixed;
+  content-visibility: hidden;
   visibility: hidden;
   pointer-events: none;
   height: calc(100% - 64px);
@@ -1512,6 +1524,12 @@ button :deep(svg) { width: 15px; height: 15px; }
   scrollbar-gutter: stable;
 }
 .thread > * { flex: none; }
+/* Keep the tail measurable for follow mode. Let the browser anchor older messages as they enter view. */
+.thread:has(> article:nth-of-type(9)) { overflow-anchor: auto; }
+.thread > article:nth-last-of-type(n + 9) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 12em;
+}
 .return-latest { align-self:center; margin:6px 0 0; padding:5px 11px; font-size:12px; background:var(--agent-chip); border-radius:14px; }
 .earlier { align-self: center; margin-bottom: 14px; color: var(--muted); font-size: 12px; }
 .empty { margin: auto 0; padding-bottom: 20px; display: grid; justify-items: center; gap: 8px; color: var(--muted); font-size: 12px; }

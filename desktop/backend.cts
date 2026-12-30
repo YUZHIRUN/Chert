@@ -69,10 +69,10 @@ export class Backend {
   private serial = 0
   private closed = false
 
-  constructor(private readonly onLanguageEvent: (packet: LanguageEvent) => void) {}
+  constructor(public onLanguageEvent?: (packet: LanguageEvent) => void) {}
 
   start() {
-    if (!this.closed) this.current ??= launch(this.onLanguageEvent)
+    if (!this.closed) this.current ??= launch(packet => this.onLanguageEvent?.(packet))
     return this.current
   }
 
@@ -117,7 +117,7 @@ export class Backend {
           revision: (data.diagnosticRevisions as Record<string, number>)?.[data.path],
           items: (result as { items: unknown[] }).items,
         }
-        this.onLanguageEvent(packet)
+        this.onLanguageEvent?.(packet)
       }
       return result
     }

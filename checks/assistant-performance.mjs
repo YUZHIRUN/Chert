@@ -11,7 +11,7 @@ import { _electron as electron } from 'playwright-core'
 
 const [baseline, folder, rounds = '7'] = process.argv.slice(2)
 assert.ok(process.platform === 'win32' && baseline && folder && /^[1-9]\d?$/.test(rounds),
-  'node checks/assistant-performance.mjs <baseline app> <project> [rounds] [--file=...] [--label=...] [--startup|--panel|--long-history]')
+  'node checks/assistant-performance.mjs <baseline app> <project> [rounds] [--file=...] [--label=...] [--previous=...] [--database=...] [--startup|--panel|--long-history]')
 const startupOnly = process.argv.includes('--startup')
 const panelOnly = process.argv.includes('--panel')
 const longHistory = process.argv.includes('--long-history')
@@ -24,10 +24,20 @@ const file = await realpath(resolve(project, option('--file') ?? 'bsw/LICENSE.tx
 const localPath = relative(project, file)
 assert.ok(localPath && !isAbsolute(localPath) && !/^\.\.([\\/]|$)/.test(localPath))
 const original = await readFile(file)
+const previous = option('--previous')
+const databasePath = option('--database')
+const database = databasePath && await realpath(resolve(project, databasePath))
+const databaseKey = project.replaceAll('\\', '/').toLowerCase()
+const databaseDigest = async () => createHash('sha256').update(await readFile(database)).digest('hex')
+const originalDigest = database && await databaseDigest()
+assert.ok(!database || startupOnly, '固定编译数据库仅用于启动测试')
 const output = resolve('artifacts/r13', label)
 await mkdir(output, { recursive: true })
 const temp = await mkdtemp(join(tmpdir(), 'chert-r13-benchmark-'))
-const cases = panelOnly ? ['available'] : ['baseline', 'disabled', 'available']
+const cases = panelOnly ? (previous ? ['before', 'available'] : ['available'])
+  : ['baseline', previous ? 'before' : 'disabled', 'available']
+const hasAssistant = mode => mode === 'before' || mode === 'available'
+const entryFor = mode => resolve(mode === 'baseline' ? baseline : mode === 'before' ? previous : '.')
 const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 const observer = spawn('powershell.exe', [
@@ -38,7 +48,8 @@ const total = items => +(items.reduce((sum, item) => sum + item.privateWorkingSe
 async function sample(app) {
   observer.stdin.write(app.process().pid + '\n')
   const items = JSON.parse((await readings.next()).value)
-  assert.ok(items.some(item => item.name === 'chert-core') && items.every(item => item.privateWorkingSetBytes >= 0))
+  assert.ok(items.some(item => item.name === 'chert-core') && items.every(item => item.privateWorkingSetBytes >= 0),
+    '进程采样不完整 ' + JSON.stringify(items))
   assert.ok(!items.some(item => /^(agy|codex|cursor-agent|cursor|kimi|dsh|traex|traecli|node)$/i.test(item.name)), '只读场景不应有助手进程')
   return { memory: total(items), items }
 }
@@ -51,7 +62,7 @@ const button = (page, name) => page.locator('button[aria-label="' + name + '"]')
 
 async function run(mode, round) {
   const profile = join(temp, mode)
-  const entry = mode === 'baseline' ? resolve(baseline) : resolve('.')
+  const entry = entryFor(mode)
   const started = performance.now()
   const app = await electron.launch({ executablePath, env, args: [entry, '--user-data-dir=' + profile, project, file] })
   try {
@@ -72,17 +83,35 @@ async function run(mode, round) {
     await wait(1600)
     const { memory, items } = await sample(app)
     await checkTarget(page)
-    if (!startupOnly && mode === 'available') await dismissTargetPrompt(page)
-    assert.equal(await button(page, 'Chert Agent').count(), mode === 'available' ? 1 : 0)
+    if (!startupOnly && hasAssistant(mode)) await dismissTargetPrompt(page)
+    if (database) {
+      const selected = await page.evaluate(key =>
+        JSON.parse(localStorage.getItem('chert.cppCompileDatabases') || '{}')[key]?.selected, databaseKey)
+      assert.equal(selected, database)
+    }
+    assert.equal(await button(page, 'Chert Agent').count(), hasAssistant(mode) ? 1 : 0)
     // Chromium may omit file:// scripts from Resource Timing. Check the active stylesheets too.
     const panelLoaded = await page.evaluate(() =>
       performance.getEntriesByType('resource').some(resource => resource.name.includes('AssistantPanel')) ||
       Array.from(document.styleSheets).some(sheet => sheet.href?.includes('AssistantPanel-')))
     assert.equal(panelLoaded, false)
     const row = { mode, round, ms, launch, renderer, memory, items }
+    if (startupOnly) {
+      // Git and the indexer may be active at the normal sampling point.
+      await wait(4000)
+      const later = await sample(app)
+      row.laterMemory = later.memory
+      row.laterItems = later.items
+      if (database) {
+        const servers = later.items.filter(item => item.name === 'clangd')
+        assert.equal(servers.length, 1)
+        row.clangd = total(servers)
+        row.excludingClangd = later.memory - row.clangd
+      }
+    }
     if (round) records.push(row)
     console.log(mode, round, ms, memory)
-    if (!startupOnly && mode === 'available' && round) {
+    if (!startupOnly && hasAssistant(mode) && round) {
       // The IAR configuration prompt can close between the startup and panel measurements.
       row.panelBase = (await sample(app)).memory
       await page.evaluate(() => localStorage.setItem('chert.assistant.setup', '1'))
@@ -197,6 +226,9 @@ async function checkLongHistory() {
     result.openMs = Math.round(performance.now() - start)
     await wait(700)
     await measure('open')
+    const atBottom = () => panel.locator('.thread').evaluate(feed =>
+      feed.scrollHeight - feed.clientHeight - feed.scrollTop < 2)
+    assert.ok(await atBottom(), '首次显示应停在最新回复')
     result.scroll = await panel.locator('.thread').evaluate(async feed => {
       const limit = feed.scrollHeight - feed.clientHeight
       if (limit <= 0) throw Error('缺少可滚动的历史消息')
@@ -238,6 +270,7 @@ async function checkLongHistory() {
     await last.waitFor()
     await wait(1600)
     await measure('returned')
+    assert.ok(await atBottom(), '返回最新页后应停在最新回复')
     await button(page, '关闭助手').click()
     await panel.waitFor({ state:'detached', timeout:60000 })
     await wait(2200)
@@ -265,21 +298,41 @@ async function dismissTargetPrompt(page) {
 
 async function compare() {
   for (const mode of cases) await mkdir(join(temp, mode))
-  if (!panelOnly) await writeFile(join(temp, 'disabled', 'assistant-disabled'), '')
+  if (cases.includes('disabled')) await writeFile(join(temp, 'disabled', 'assistant-disabled'), '')
   const history = join(temp, 'available', 'assistant-v1')
   await mkdir(history)
   const name = createHash('sha256').update(project.toLowerCase()).digest('hex') + '-antigravity.jsonl'
   await writeFile(join(history, name), Array.from({ length: 50 }, (_, i) => JSON.stringify({
     id: '', key: String(i), first: !i, input: '第 ' + i + ' 条消息，如何定位这个问题？', text: '先检查调用位置和返回值，确认当前分支已生效。'.repeat(5),
   }) + '\n').join(''))
+  if (cases.includes('before')) {
+    const before = join(temp, 'before', 'assistant-v1')
+    await mkdir(before)
+    await writeFile(join(before, name), await readFile(join(history, name)))
+  }
+  if (database) {
+    for (const mode of cases) {
+      const app = await electron.launch({ executablePath, env, args: [entryFor(mode), '--user-data-dir=' + join(temp, mode)] })
+      try {
+        const page = await app.firstWindow()
+        await page.waitForLoadState('domcontentloaded')
+        await page.evaluate(({ key, database }) => {
+          localStorage.setItem('chert.cppCompileDatabases', JSON.stringify({ [key]: { selected:database, known:[database] } }))
+        }, { key:databaseKey, database })
+      } finally {
+        await app.close()
+      }
+    }
+  }
   for (let round = 0; round <= Number(rounds); round++) {
     const order = round % 2 ? [...cases].reverse() : cases
-    for (let offset = 0; offset < order.length; offset++) await run(order[(round + offset) % order.length], round)
+    const first = order.length > 2 ? round % order.length : 0
+    for (let offset = 0; offset < order.length; offset++) await run(order[(first + offset) % order.length], round)
   }
   for (const mode of cases) {
     const results = records.filter(row => row.mode === mode)
     console.log(mode, 'P50', median(results.map(row => row.ms)), median(results.map(row => row.memory)),
-      mode === 'available' && !startupOnly ? 'history delta ' + median(results.map(row => row.panel - row.panelBase)) : '')
+      hasAssistant(mode) && !startupOnly ? 'history delta ' + median(results.map(row => row.panel - row.panelBase)) : '')
   }
 }
 
@@ -289,4 +342,5 @@ try {
 } finally {
   observer.stdin.end('quit\n')
   await rm(temp, { recursive: true, force: true, maxRetries: 6 })
+  if (database) assert.equal(await databaseDigest(), originalDigest, '编译数据库内容发生变化')
 }

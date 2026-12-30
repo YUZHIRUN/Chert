@@ -12,7 +12,6 @@ export function within(folder: string, path: string) {
 type FileListUpdate = { fileIndexCache?: string; fileListGeneration?: number; fileListBase?: number; fileChanges?: string[] }
 
 export class WindowWorkspace {
-  readonly backend: Backend
   roots: string[] = []
   readonly opened = new Set<string>()
   observeEdit?: (path: string) => void
@@ -33,10 +32,10 @@ export class WindowWorkspace {
   private searchSerial = 0
   private readonly gitChanged = new Set<string>()
 
-  constructor(private win: BrowserWindow, private cacheDirectory?: string) {
-    this.backend = new Backend((packet) => {
+  constructor(private win: BrowserWindow, private cacheDirectory?: string, readonly backend = new Backend()) {
+    backend.onLanguageEvent = (packet) => {
       if (!win.isDestroyed()) win.webContents.send('chert:' + packet.event, packet)
-    })
+    }
   }
 
   async root(path: string, append = false) {

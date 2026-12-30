@@ -30,24 +30,29 @@ let frame = 0
 let dragging = false
 let paintedCpp
 let paintedDark
+let paintedScale
+const scaleFactor = () => Math.min(devicePixelRatio || 1, 2)
 
 function draw() {
   const surface = canvas.value
   if (!surface) return
   const rectangle = surface.getBoundingClientRect()
   height.value = rectangle.height
-  const width = rectangle.width
-  if (!width || !height.value) return
-  const scale = Math.min(devicePixelRatio || 1, 2)
-  const pixelWidth = Math.round(width * scale)
+  if (!rectangle.width || !height.value) return
+  // The 108 code columns never reflow. Let CSS scale the same bitmap when a sidebar moves.
+  const inkWidth = 72
+  const scale = scaleFactor()
+  const pixelWidth = Math.round(inkWidth * scale)
   const pixelHeight = Math.round(height.value * scale)
   if (paintedCpp && props.cppSyntax === paintedCpp && props.syntax?.doc !== paintedCpp.doc &&
     paintedDark === props.dark && surface.width === pixelWidth && surface.height === pixelHeight) return
-  surface.width = pixelWidth
-  surface.height = pixelHeight
+  if (surface.width !== pixelWidth) surface.width = pixelWidth
+  if (surface.height !== pixelHeight) surface.height = pixelHeight
   const context = surface.getContext('2d')
   if (!context) return
-  context.scale(scale, scale)
+  paintedScale = scale
+  context.setTransform(scale, 0, 0, scale, 0, 0)
+  context.clearRect(0, 0, pixelWidth / scale, pixelHeight / scale)
   if (!props.syntax) return
 
   const { doc, tree, tabSize, target, cpp } = props.syntax
@@ -57,7 +62,7 @@ function draw() {
   const semantic = props.semantic?.doc === doc ? props.semantic.ranges : null
   const step = Math.max(1, Math.ceil(2 / lineHeight.value))
   const columns = 108
-  const unit = (width - 12) / columns
+  const unit = inkWidth / columns
   const normal = getComputedStyle(surface).color
   const colors = new Map()
   const sampled = []
@@ -130,7 +135,7 @@ function draw() {
       }
       context.fillStyle = colors.get(classes) ?? normal
       context.fillRect(
-        6 + column * unit,
+        column * unit,
         top,
         length * unit,
         Math.min(lineHeight.value * step, 1.5),
@@ -170,7 +175,9 @@ function navigate(event) {
 }
 watch(() => [props.syntax, props.cppSyntax, props.semantic, props.highlighter, props.dark], schedule)
 onMounted(() => {
-  observer = new ResizeObserver(schedule)
+  observer = new ResizeObserver(([entry]) => {
+    if (entry.contentRect.height !== height.value || paintedScale !== scaleFactor()) schedule()
+  })
   observer.observe(canvas.value)
   schedule()
 })
@@ -217,7 +224,8 @@ onBeforeUnmount(() => {
 }
 .editor-minimap canvas {
   display: block;
-  width: 100%;
+  width: calc(100% - 12px);
+  margin-inline: 6px;
   height: 100%;
   opacity: 0.87;
   pointer-events: none;

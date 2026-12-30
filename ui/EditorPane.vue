@@ -625,7 +625,10 @@ function show(tab) {
   }
   const memo = props.group.views[viewId(tab)] || {}
   restoringScroll = true
-  if (!props.mountMerge) view.setState(slot.state)
+  if (!view) {
+    view = new EditorView({ parent: host.value, state: slot.state, dispatchTransactions })
+    view.scrollDOM.addEventListener('scroll', rememberScroll, { passive: true })
+  } else if (!props.mountMerge) view.setState(slot.state)
   updateCppAssist()
   applySemanticMarks()
   applyDiagnosticMarks()
@@ -785,13 +788,7 @@ watch(
     if (view && current === props.tab && slot?.revision !== current.fileRevision) show(props.tab)
   },
 )
-onMounted(() => {
-  if (!props.mountMerge) {
-    view = new EditorView({ parent: host.value, dispatchTransactions })
-    view.scrollDOM.addEventListener('scroll', rememberScroll, { passive: true })
-  }
-  show(props.tab)
-})
+onMounted(() => show(props.tab))
 watch(
   () => props.tab,
   (tab) => show(tab),
