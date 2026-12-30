@@ -38,6 +38,9 @@ const has = (result, line, text, scope) => {
 }
 
 try {
+  if (process.platform === 'win32') {
+    assert.ok(backend.start()?.child.stderr, 'Windows 文件服务需要独立的错误输出管道，继承句柄会拖慢首次请求')
+  }
   for (const [editor, language] of ['c', 'cpp'].entries()) {
     const query = { editor, language, revision: 1, from: 1, to: lines.length }
     assert.equal((await request(query)).needsSource, true)

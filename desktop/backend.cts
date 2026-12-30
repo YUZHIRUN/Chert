@@ -14,10 +14,14 @@ type SearchBatch = { matches: unknown[] } | { paths: string[]; truncated: boolea
 type LanguageEvent = { event: 'diagnostics' | 'languageRefresh' | 'inactiveRegions' }
 
 function launch(onLanguageEvent: (packet: LanguageEvent) => void) {
-  const child = spawn(coreExecutable, [], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    windowsHide: true,
-  })
+  // Inheriting stderr on Windows can delay the first file service response by over a second.
+  const child = process.platform === 'win32'
+    ? spawn(coreExecutable, [], { windowsHide: true, stdio: 'pipe' })
+    : spawn(coreExecutable, [], { stdio: ['pipe', 'pipe', 'inherit'] })
+  if (child.stderr) {
+    child.stderr.on('error', error => console.error('无法读取文件服务日志', error))
+    child.stderr.pipe(process.stderr, { end: false })
+  }
   const pending = new Map<
     number,
     {
