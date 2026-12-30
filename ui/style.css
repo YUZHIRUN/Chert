@@ -406,6 +406,26 @@ kbd,
 .project-row svg { color: var(--muted); flex: none; }
 .project-row button { padding: 4px 7px; border-radius: 5px; color: var(--muted); font-size: 12px; }
 #project-menu button:hover { background: var(--hover); color: var(--title); }
+#project-menu .trust-control { display: grid; place-items: center; padding: 6px; }
+.trust-control:hover svg { color: var(--accent-text); }
+.restricted-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 4px;
+  color: var(--diagnostic-warning);
+  padding: 2px 5px;
+}
+.restricted-mode:hover { background: var(--hover); }
+.restricted-git {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 32px 12px;
+  color: var(--muted);
+}
+.restricted-git button { padding: 6px 12px; border-radius: 6px; }
 .project-chip svg { flex: none; color: var(--muted); }
 .project-chip span {
   overflow: hidden;

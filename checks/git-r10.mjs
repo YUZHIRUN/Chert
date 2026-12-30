@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import executablePath from 'electron'
 import {
   binary, blameDoc, cAdmission, cDense, cRoutes, cWide, configuration, createConflict, gitAt, guide, header,
@@ -494,6 +494,7 @@ async function checkWorktrees() {
   }, source)
   await page.locator('nav.menus').getByRole('button', { name: '文件', exact: true }).click()
   await page.getByRole('menuitem', { name: /打开工程/ }).click()
+  await electron.trust(page)
   await button('源代码管理').click()
   await button('更多 Git 操作').click()
   await button('Git 工作树…', page.getByRole('dialog', { name: '更多 Git 操作', exact: true })).click()
@@ -503,6 +504,7 @@ async function checkWorktrees() {
   await open.waitFor()
   await snapshot('git_worktrees')
   await open.click()
+  await electron.trust(page)
   await picker.waitFor({ state: 'hidden' })
   const gitStatus = button('Git 分支与同步')
   await gitStatus.getByText(other.branch, { exact: true }).waitFor()

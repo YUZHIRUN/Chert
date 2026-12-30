@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import executablePath from 'electron'
 
 const fixture = await mkdtemp(join(tmpdir(), 'chert-images-'))

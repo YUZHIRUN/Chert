@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import executablePath from 'electron'
 import { clangdDecorations, withInactiveRegions } from '../ui/clangdTokens.js'
 

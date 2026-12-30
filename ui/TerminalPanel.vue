@@ -7,7 +7,7 @@ import '@xterm/xterm/css/xterm.css'
 import PaneDivider from './PaneDivider.vue'
 import AgentIcon from './AgentIcon.vue'
 
-const props = defineProps({ visible: Boolean, directory: String, dark: Boolean, assistantEnabled: Boolean })
+const props = defineProps({ visible: Boolean, directory: String, allowTools: Function, dark: Boolean, assistantEnabled: Boolean })
 const emit = defineEmits(['hide', 'open-project', 'reference'])
 const api = window.chert
 const dock = ref(null)
@@ -122,6 +122,17 @@ async function createSession() {
   if (!props.directory || opening || sessions.length >= 12 || disposed) return
   error.value = ''
   opening = true
+  const directory = props.directory
+  try {
+    if (!await props.allowTools(directory) || disposed || props.directory !== directory) {
+      opening = false
+      return
+    }
+  } catch (cause) {
+    opening = false
+    report(cause)
+    return
+  }
   const terminal = new Terminal({
     fontFamily: '"JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace',
     fontSize: 13,
@@ -184,6 +195,7 @@ function receive(event) {
     if (session) session.terminal.write(event.text, acknowledge)
     else void acknowledge()
   }
+  if (event.type === 'revoked' && session) void closeSession(session, true)
   if (event.type === 'exit' && session) {
     session.connected = false
     session.exit = event.code == null ? '已断开' : '已退出 · ' + event.code
@@ -192,13 +204,13 @@ function receive(event) {
   }
 }
 
-async function closeSession(session) {
+async function closeSession(session, revoked = false) {
   if (!session || session.closing) return
   const connected = session.connected
   session.closing = true
   try {
     session.connected = false
-    await api.closeTerminal(session.id)
+    if (!revoked) await api.closeTerminal(session.id)
     if (!sessions.includes(session)) return
     const wasActive = selected.value === session.id
     const removedIndex = sessions.indexOf(session)

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { execFileSync } from 'node:child_process'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import executablePath from 'electron'
 
 for (const file of await readdir('ui', { recursive: true })) {
@@ -290,6 +290,7 @@ try {
     assert.deepEqual(layout, { columns, overflow: false, scrollable: columns === 1 })
   }
   await entries.last().click()
+  await electron.trust(page)
   await page.waitForFunction(path => document.querySelector('.project-chip')?.title === path, recentRoots.at(-1))
 } finally {
   await recentWindow.app.close()

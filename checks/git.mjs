@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import executablePath from 'electron'
 
 const fixture = await mkdtemp(join(tmpdir(), 'chert-r09-'))

@@ -14,6 +14,7 @@ const methods = [
   'writeClipboardText',
   'readClipboardText',
   'initial',
+  'projectTrust',
   'chooseRoot',
   'addRoot',
   'removeRoot',
@@ -90,6 +91,11 @@ const bridge = Object.fromEntries(
 contextBridge.exposeInMainWorld('chert', {
   ...bridge,
   preloadEditor: process.argv.includes('--chert-preload-editor'),
+  onProjectTrustChanged(listener: (trust: Record<string, boolean | null>) => void) {
+    const receive = (_event: Electron.IpcRendererEvent, trust: Record<string, boolean | null>) => listener(trust)
+    ipcRenderer.on('chert:projectTrustChanged', receive)
+    return () => ipcRenderer.removeListener('chert:projectTrustChanged', receive)
+  },
   onAssistantEnabled(listener: (enabled: boolean) => void) {
     const receive = (_event: Electron.IpcRendererEvent, enabled: boolean) => listener(enabled)
     ipcRenderer.on('chert:assistantEnabled', receive)

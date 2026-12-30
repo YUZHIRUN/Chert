@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import executablePath from 'electron'
 
 const directory = await mkdtemp(join(tmpdir(), 'chert-iar-'))
@@ -112,6 +112,7 @@ try {
     await page.getByRole('button', { name: '文件', exact: true }).click()
     assert.equal(await page.getByRole('menuitem', { name: '打开 IAR 工程…', exact: true }).count(), 0)
     await page.getByRole('menuitem', { name: /^打开文件…/ }).click()
+    await electron.trust(page)
   } else {
     await launch([fixture])
   }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import executablePath from 'electron'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 
 const runDir = await mkdtemp(join(tmpdir(), 'chert-r02-'))
 const roots = ['动力', '车身'].map((area) => join(runDir, area, '控制器'))
@@ -240,6 +240,7 @@ try {
   const page = await launch(roots[0])
   await treeRow(page, primaryFile).waitFor()
   await pickDirectory(page, /添加.*工作区/, roots[1])
+  await electron.trust(page)
   await waitCount(page.locator('.tree-root'), 2)
   const rootLabels = await page.locator('.tree-root').allTextContents()
   assert.notEqual(rootLabels[0].trim(), rootLabels[1].trim(), '同名工程根的树行应可区分')
@@ -449,6 +450,7 @@ try {
   await other.getByRole('heading', { name: '欢迎使用 Chert' }).waitFor()
   assert.equal(await other.locator('.tree-root').count(), 0)
   await pickDirectory(other, /打开工程/, isolatedRoot)
+  await electron.trust(other)
   await treeRow(other, join(isolatedRoot, 'cluster.txt')).waitFor()
   assert.equal(await treeRow(other, roots[0]).count(), 0)
   assert.equal(await treeRow(page, isolatedRoot).count(), 0)

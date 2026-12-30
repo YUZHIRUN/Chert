@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import executablePath from 'electron'
 
 const fixture = await mkdtemp(join(tmpdir(), 'chert-git-parent-'))
@@ -65,6 +65,7 @@ async function switchProject(path) {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
   }, path)
   await page.keyboard.press('Control+Shift+o')
+  if (path !== folder) await electron.trust(page)
   await page.locator('.project-chip').filter({ hasText: basename(path) }).waitFor()
   await openPanel()
 }

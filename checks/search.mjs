@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, rename, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import executablePath from 'electron'
 
 const temporary = await mkdtemp(join(tmpdir(), 'chert-project-search-'))
@@ -67,6 +67,7 @@ async function checkPathControls(page, field, complete) {
   }, nested)
   await page.locator('nav.menus').getByRole('button', { name: '文件', exact: true }).click()
   await page.getByRole('menuitem', { name: /添加.*工作区/ }).click()
+  await electron.trust(page)
   await page.getByTitle(nested, { exact: true }).and(page.locator('.tree-root')).waitFor()
   await page.keyboard.press('Control+Shift+f')
   await field.fill(term)

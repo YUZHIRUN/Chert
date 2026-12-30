@@ -1,7 +1,7 @@
 <script setup>
 import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { errorText } from './noticeMessage.js'
-import { ChevronRight, CircleAlert, Trash2, TriangleAlert, X } from '@lucide/vue'
+import { ChevronRight, CircleAlert, Folder, ShieldCheck, ShieldAlert, Trash2, TriangleAlert, X } from '@lucide/vue'
 
 const dialog = ref(null)
 const safeAction = ref(null)
@@ -49,6 +49,7 @@ defineExpose({ show })
     <dialog
       ref="dialog"
       class="workbench-dialog"
+      :class="{ 'trust-dialog': active?.request.icon === 'trust' }"
       role="alertdialog"
       aria-labelledby="workbench-dialog-title"
       aria-describedby="workbench-dialog-detail"
@@ -56,13 +57,22 @@ defineExpose({ show })
     >
       <template v-if="active">
         <div class="dialog-body">
-          <span class="dialog-symbol" aria-hidden="true">
+          <span v-if="active.request.icon === 'trust'" class="dialog-symbol" aria-hidden="true">
+            <ShieldCheck v-if="active.request.primary" :size="21"/>
+            <ShieldAlert v-else :size="21"/>
+          </span>
+          <span v-else class="dialog-symbol" aria-hidden="true">
             <Trash2 v-if="active.request.icon === 'trash'" :size="20" />
             <TriangleAlert v-else-if="active.request.confirmLabel" :size="20" />
             <CircleAlert v-else :size="20" />
           </span>
           <div class="dialog-text">
             <h2 id="workbench-dialog-title">{{ active.request.title }}</h2>
+            <div v-if="active.request.project" class="trust-folder">
+              <Folder :size="17" aria-hidden="true"/>
+              <div><strong>{{ active.request.project.split(/[\\/]/).pop() || active.request.project }}</strong>
+                <bdi>{{ active.request.project }}</bdi></div>
+            </div>
             <p id="workbench-dialog-detail">{{ active.request.detail }}</p>
             <details v-if="active.request.technicalDetail" class="technical-detail">
               <summary class="mica-disclosure">
@@ -123,6 +133,47 @@ defineExpose({ show })
   --danger-surface: #ab3e4426;
   --danger-hover: #ab3e4442;
   --danger-rim: #ff8e8e52;
+}
+.trust-dialog {
+  width: min(432px, calc(100vw - 32px));
+  background: color-mix(in srgb, var(--popup-bg) 95%, transparent);
+  backdrop-filter: blur(24px);
+}
+.trust-dialog::backdrop { backdrop-filter: blur(3px); }
+.trust-dialog .dialog-body {
+  align-items: center;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 14px 11px;
+  padding: 20px 22px 18px;
+}
+.trust-dialog .dialog-symbol {
+  width: 34px;
+  height: 34px;
+  color: var(--accent-text);
+  background: var(--selected);
+}
+.trust-dialog .dialog-text { display: contents; }
+.trust-dialog .dialog-text h2 { padding-right: 24px; font-size: 17px; }
+.trust-dialog .dialog-text p { grid-column: 1 / -1; margin: 0; line-height: 1.7; }
+.trust-folder {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  background: var(--canvas);
+  border: 1px solid var(--fine);
+  border-radius: 9px;
+  color: var(--muted);
+}
+.trust-folder > div { min-width: 0; overflow-wrap: anywhere; }
+.trust-folder strong { display: block; font-weight: 600; color: var(--title); }
+.trust-folder bdi { display: block; margin-top: 3px; font-size: 12px; overflow-wrap: anywhere; }
+.trust-dialog .dialog-actions { padding: 13px 22px; gap: 10px; background: var(--bar); }
+.trust-dialog .dialog-actions button { min-width: 90px; }
+@media (max-width: 340px) {
+  .trust-dialog .dialog-actions button { flex: 1; min-width: 0; padding-inline: 6px; }
 }
 .workbench-dialog::backdrop {
   background: rgb(6 18 31 / 30%);

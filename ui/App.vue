@@ -22,6 +22,8 @@ import {
   FilePlus2,
   FileText,
   Folder,
+  ShieldCheck,
+  ShieldAlert,
   ChevronDown,
   ChevronRight,
   X,
@@ -106,7 +108,7 @@ const assistantCache = {
 const assistantStatus = ref('')
 const assistantResult = ref(null)
 function assistantFinished(root) {
-  if (!assistantOpen.value && assistantEnabled.value && roots.value.includes(root)) assistantResult.value = root
+  if (!assistantOpen.value && assistantEnabled.value && trustedRoots.value.includes(root)) assistantResult.value = root
 }
 const assistantUnread = computed(() => [...assistantCache.unread.values()].at(-1))
 let releasePanel
@@ -123,7 +125,7 @@ watch([assistantOpen, assistantStatus], ([visible, status]) => {
 })
 
 function assistantNotice({ root, key, agent, title, state, requestId }) {
-  if (!assistantEnabled.value || !roots.value.includes(root)) return
+  if (!assistantEnabled.value || !trustedRoots.value.includes(root)) return
   if (key && state !== '待审批' && state !== '队列已暂停') {
     const unread = assistantCache.unread
     const identity = assistantCache.identity(root,agent,key)
@@ -137,7 +139,7 @@ function assistantNotice({ root, key, agent, title, state, requestId }) {
     actions:[{label:'查看任务', run:async () => {
       removeNotification(id)
       notificationsOpen.value = false
-      if (!assistantEnabled.value || !roots.value.includes(root)) return
+      if (!assistantEnabled.value || !trustedRoots.value.includes(root)) return
       assistantOpen.value = true
       await nextTick()
       await assistantPanel.value?.visit({root, key, agent, requestId})
@@ -148,6 +150,9 @@ let stopAssistantSettings
 
 function toggleAssistant() {
   if (assistantOpen.value) assistantPanel.value?.hide()
+  else if (restricted.value) safe(async () => {
+    if (await allowTools(currentProject.value)) assistantOpen.value = true
+  })
   else assistantOpen.value = true
 }
 
@@ -167,6 +172,10 @@ function toggleProblems() {
 }
 
 function toggleTerminal() {
+  if (!terminalVisible.value && restricted.value) {
+    safe(async () => { if (await allowTools(currentProject.value) && !terminalVisible.value) toggleTerminal() })
+    return
+  }
   if (terminalVisible.value) {
     terminalVisible.value = false
     nextTick(() => pane.value ? pane.value.focus() : terminalTrigger.value?.focus())
@@ -309,6 +318,65 @@ const dark = computed(() =>
 )
 provide(fileGlyphAppearance, iconTheme)
 const active = computed(() => tabs.find((tab) => tab.id === activeId.value))
+const decisions = shallowRef({})
+const trustedRoots = computed(() => roots.value.filter(folder => decisions.value[folder] === true))
+const currentProject = computed(() => owningRoot(active.value?.path, roots.value) || root.value)
+const restricted = computed(() => !!currentProject.value && !trustedRoots.value.includes(currentProject.value))
+const checkingTrust = ref(false)
+let stopTrust
+
+function updateTrust(next) {
+  const previous = decisions.value
+  decisions.value = next
+  for (const project of roots.value) {
+    if (!previous[project] || next[project] !== false) continue
+    if (assistantPanel.value?.currentProject() === project) {
+      if (assistantPanel.value.parkForTrust()) {
+        assistantOpen.value = keepAssistant.value = false
+        assistantStatus.value = ''
+        assistantReference.value = null
+      }
+    }
+    if (assistantResult.value === project) assistantResult.value = null
+    for (const [id, entry] of assistantCache.unread) if (entry.root === project) assistantCache.unread.delete(id)
+    if (currentProject.value === project) {
+      terminalVisible.value = false
+      if (sidebar.value === 'git') sidebar.value = 'files'
+    }
+  }
+}
+
+async function firstTrust() {
+  if (checkingTrust.value || !roots.value.some(path => decisions.value[path] == null)) return
+  checkingTrust.value = true
+  try {
+    const checked = new Set()
+    while (true) {
+      const folder = roots.value.find(path => decisions.value[path] == null && !checked.has(path))
+      if (!folder) break
+      checked.add(folder)
+      await api.projectTrust(folder, 'first')
+    }
+  } finally {
+    checkingTrust.value = false
+  }
+}
+
+async function manageTrust(folder) {
+  if (!folder || !roots.value.includes(folder)) return false
+  return api.projectTrust(folder, trustedRoots.value.includes(folder) ? 'revoke' : 'enable')
+}
+
+async function allowTools(folder) {
+  if (!folder || trustedRoots.value.includes(folder)) return true
+  if (!roots.value.includes(folder)) return false
+  return await api.projectTrust(folder, 'enable') && roots.value.includes(folder)
+}
+
+function servicesAllowed(path) {
+  const project = path && owningRoot(path, roots.value)
+  return !project || trustedRoots.value.includes(project)
+}
 const recentSearchFiles = shallowRef([])
 watch(() => active.value?.path, (path) => {
   if (!path) return
@@ -341,7 +409,7 @@ const {
   marks: gitMarks, ignored: gitIgnored, entriesFor: gitEntries, refresh: refreshGit, schedule: scheduleGit, run: executeGit,
   busy: gitBusy, error: gitFailure, feedback: gitFeedback,
   candidates: gitParents, chooseParent: chooseGitParent,
-} = useGitWorkspace(roots, computed(() => active.value?.gitDiff?.directory || owningRoot(active.value?.path, roots.value)), requestGit, () => {
+} = useGitWorkspace(trustedRoots, computed(() => active.value?.gitDiff?.directory || owningRoot(active.value?.path, roots.value)), requestGit, () => {
   treeRevision.value++
   for (const tab of tabs) syncFile(tab)
 }, notify)
@@ -373,10 +441,10 @@ function setIarState(project, value) {
 }
 
 async function refreshIar(project, reload = false) {
-  if (!cppEnabled.value && !assistantOpen.value) return
+  if (!trustedRoots.value.includes(project) || (!cppEnabled.value && !assistantOpen.value)) return
   const request = Symbol()
   iarRequests.set(project, request)
-  const current = () => iarRequests.get(project) === request && roots.value.includes(project)
+  const current = () => iarRequests.get(project) === request && trustedRoots.value.includes(project)
   const previous = iarProjects.value.get(project)
   let targets = previous?.targets || []
   let selected = previous?.selected
@@ -410,7 +478,7 @@ async function refreshIar(project, reload = false) {
     const compilation = { database: generated.database, generation }
     const result = { targets, selected, generation, ...generated }
     setIarState(project, { ...result, index: { status: 'waiting' } })
-    const indexing = () => cppEnabled.value && roots.value.includes(project) && iarProjects.value.get(project)?.generation === generation
+    const indexing = () => cppEnabled.value && trustedRoots.value.includes(project) && iarProjects.value.get(project)?.generation === generation
     let index = await api.indexCompilation(project, generated.source, compilation)
     while (indexing()) {
       setIarState(project, { ...result, index })
@@ -436,6 +504,12 @@ watch(roots, (projects, previous = []) => {
     if (assistantCache.resume?.root === project) assistantCache.resume = null
     if (assistantResult.value === project) assistantResult.value = null
     for (const [id, entry] of assistantCache.unread) if (entry.root === project) assistantCache.unread.delete(id)
+  }
+  if (sessionReady) safe(firstTrust)
+})
+watch(trustedRoots, (projects, previous) => {
+  for (const project of previous) {
+    if (projects.includes(project)) continue
     iarRequests.delete(project)
     clearTimeout(iarRefreshTimers.get(project))
     iarRefreshTimers.delete(project)
@@ -479,7 +553,7 @@ watch([roots, () => languageState.value.support?.rust?.enabled], ([projects, act
   }
 })
 const compilationChange = computed(() => [
-  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value,
+  compileDatabases.value, compilationGeneration.value, iarCompilationOptions.value, cppEnabled.value, trustedRoots.value,
   ...rustChecks, ...roots.value.map(useTomlSchema),
   ...['toml', 'web', 'python', 'rust', 'html', 'css', 'vue', 'xml', 'jsonService', 'yaml'].map(group => languageState.value.support?.[group]?.generation),
 ])
@@ -508,7 +582,7 @@ function waitingForIar(project) {
   return state !== null && !state?.database
 }
 function availableProvider(path, language) {
-  if (!path || !serviceEnabled(servicePackage(languageGroup(language)))) return
+  if (!path || !servicesAllowed(path) || !serviceEnabled(servicePackage(languageGroup(language)))) return
   const provider = serviceFor(language)
   if (provider === 'clangd' && waitingForIar(owningRoot(path, roots.value))) return
   return provider
@@ -585,7 +659,7 @@ function editorOptions(group, tab, comparing = false) {
   return {
     group, tab, dark: dark.value, focused: focusedId.value === group.id,
     definitionEnabled: !comparing && canNavigate(tab),
-    tailwindEnabled: !comparing && serviceEnabled('tailwind') && /\.(?:html?|vue|css|[jt]sx)$/i.test(tab?.path ?? '') &&
+    tailwindEnabled: !comparing && servicesAllowed(tab?.path) && serviceEnabled('tailwind') && /\.(?:html?|vue|css|[jt]sx)$/i.test(tab?.path ?? '') &&
       hasGrammar(languageGroup(tab.language)) && enabled(languageGroup(tab.language)),
     cppAssistEnabled: !comparing && canUseLanguageService(tab) && !!serviceFor(tab.language, 'completion'),
     lineNumbers: showLineNumbers.value, wrap: wrapLines.value, showWhitespace: showWhitespace.value,
@@ -612,7 +686,7 @@ function visibleMissingHeaders(analysis) {
   const items = diagnostics.value.get(pathKey(analysis.path))?.items
   return headers.filter(header => items?.some(item => item.line === header.line && item.message === header.message))
 }
-const compileProjects = computed(() => roots.value.map((project) => {
+const compileProjects = computed(() => trustedRoots.value.map((project) => {
   const saved = compileDatabases.value[pathKey(project)]
   const iar = iarProjects.value.get(project)
   const belongs = (entry) => entry?.provider === 'clangd' && owningRoot(entry.path, roots.value) === project
@@ -640,7 +714,7 @@ const pendingIarProjects = computed(() => compileProjects.value.filter(project =
   cppEnabled.value &&
   !project.selected && !project.iar?.selected && project.iar?.targets.length > 1,
 ))
-const iarPrompt = computed(() =>
+const iarPrompt = computed(() => checkingTrust.value ? undefined :
   pendingIarProjects.value.find(project => project.root === requestedIarPrompt.value) ??
   pendingIarProjects.value.find(project => !dismissedIarPrompts.value.has(project.root)),
 )
@@ -660,6 +734,7 @@ function openCompilationStatus(event) {
   requestedIarPrompt.value = iarStatusProject.value.root
 }
 const compileStatus = computed(() => {
+  if (restricted.value) return null
   const group = languageGroup(activeDocument.value?.language)
   const pack = isLocalLanguage(group) ? { name: 'Tree-sitter' } : supportCatalog[servicePackage(group)]
   if (pack && documentProvider(activeDocument.value)) {
@@ -1091,7 +1166,7 @@ const codeMenuRows = computed(() => {
   if (assistantEnabled.value && !empty) {
     const tab = blameTab || documentFor(byId(group.activeId)) || byId(group.activeId)
     const project = tab?.path && owningRoot(tab.path, roots.value)
-    if (project) items.push({
+    if (project && trustedRoots.value.includes(project)) items.push({
       label: '添加到 Chert Agent', divider: true, action: async () => {
         const { selection, doc } = view.state
         const selected = selection.ranges.filter(range => !range.empty)
@@ -1100,7 +1175,7 @@ const codeMenuRows = computed(() => {
           throw Error('请最多选择 8 个片段，每段不超过 24000 个字符。')
         const path = tab.path
         const { projectSelection } = await import('./assistantAttachments.js')
-        if (!assistantEnabled.value || !roots.value.includes(project)) return
+        if (!assistantEnabled.value || !trustedRoots.value.includes(project)) return
         assistantReference.value = { project, items:selected.map(({ from,to }) => projectSelection(project,path,doc,from,to)) }
         assistantOpen.value = true
       },
@@ -1296,7 +1371,7 @@ async function openPath(path, preview = false, gitFolder) {
   if (turn === navGeneration) return addFile(result, preview)
 }
 function addContext(project, name, text) {
-  if (!assistantEnabled.value || !roots.value.includes(project)) throw Error('请先打开对应工程并启用 Chert Agent。')
+  if (!assistantEnabled.value || !trustedRoots.value.includes(project)) throw Error('请先信任对应工程并启用 Chert Agent。')
   if (!text || text.length > 24000) throw Error('请选择 1 至 24000 个字符。')
   assistantReference.value = { project, items: [{ name, text, inline: true }] }
   assistantOpen.value = true
@@ -1320,7 +1395,7 @@ async function referenceGit({ directory, entry, staged }) {
   addContext(directory, (staged ? '已暂存 · ' : '工作区 · ') + fileName(entry.path), text)
 }
 async function openAgentReview(review) {
-  if (!await closeFragments() || !assistantEnabled.value || !roots.value.includes(review.root)) return
+  if (!await closeFragments() || !assistantEnabled.value || !trustedRoots.value.includes(review.root)) return
   const key = JSON.stringify(['agent', review.root, review.agent, review.turn])
   let tab = tabs.find(tab => tab.gitDiff?.key === key)
   const name = fileName(review.path) + '（审阅）'
@@ -1407,10 +1482,10 @@ async function openGitDiff({ directory, entry, staged, revision, shortId, base, 
 watch(() => tabs.filter(tab => {
   const comparison = tab.gitDiff
   if (!comparison || applyingRootRemoval.value || tab.sourceDocument?.saving) return false
-  if (comparison.review) return !assistantEnabled.value || !roots.value.includes(comparison.directory)
+  if (comparison.review) return !assistantEnabled.value || !trustedRoots.value.includes(comparison.directory)
   const { directory, repositoryRoot } = comparison
   const current = gitRepositoryFor(directory)
-  return !roots.value.includes(directory) || current === null || gitParents.value.has(directory) ||
+  return !trustedRoots.value.includes(directory) || current === null || gitParents.value.has(directory) ||
     (current && current.root !== repositoryRoot)
 }), stale => {
   if (!stale.length) return
@@ -1940,7 +2015,7 @@ function canChangeDocument(tab, saving = false) {
 }
 
 function canFormatDocument(tab, saving = false) {
-  if (!canChangeDocument(tab, saving)) return false
+  if (!canChangeDocument(tab, saving) || !servicesAllowed(tab.path)) return false
   const formatter = serviceFor(tab.language, 'formatDocument')
   return !!formatter && serviceEnabled(formatter === 'ruff' ? 'pythonFormat' : languageGroup(tab.language))
 }
@@ -2485,6 +2560,7 @@ async function searchSymbols(query) {
   if (!serviceEnabled(languageGroup(language))) throw Error('语言服务已停用。')
   const project = symbolProject.value
   if (!project) return { entries: [] }
+  if (!trustedRoots.value.includes(project)) throw Error('信任此工程后可搜索符号。')
   const provider = serviceFor(language)
   const options = compilationOptions(project, provider)
   if (provider === 'clangd' && waitingForIar(project)) {
@@ -2532,6 +2608,7 @@ const menuItems = computed(() => ({
     ['选择编码打开…', '', () => openPicker('openEncoded')],
     ['打开工程…', 'Ctrl+Shift+O', () => changeRoot()],
     ['将文件夹添加到工作区…', '', addRoot],
+    ['工程信任…', '', () => manageTrust(currentProject.value), !root.value],
     ['保存', 'Ctrl+S', () => save(), !activeDocument.value || activeDocument.value.readOnly],
     ['另存为新文件…', 'Ctrl+Shift+S', () => save(true), !activeDocument.value || nonText(activeDocument.value)],
     ['关闭标签', 'Ctrl+W', () => closeTab(active.value), !active.value],
@@ -3053,6 +3130,7 @@ onMounted(async () => {
     compilationGeneration.value += 1
     for (const project of roots.value) if (iarProjects.value.has(project)) refreshIar(project, true)
   })
+  stopTrust = api.onProjectTrustChanged(updateTrust)
   stopWorkbenchDialog = api.onWorkbenchDialog((request) => workbenchDialog.value.show(request))
   stopWatching = api.onFileChanges(filesChanged)
   stopCodeHistory = api.onCodeHistory((direction) => queueCodeHistory(direction, 'system'))
@@ -3068,6 +3146,7 @@ onMounted(async () => {
     const initial = await api.initial()
     assistantEnabled.value = initial.assistantEnabled
     languageState.value = initial.languageState
+    decisions.value = initial.trust
     roots.value = initial.roots || (initial.root ? [initial.root] : [])
     const warnings = [...(initial.warnings || [])]
     recent.value = initial.recent
@@ -3080,6 +3159,7 @@ onMounted(async () => {
     })
     await nextTick()
     sessionReady = true
+    safe(firstTrust)
     stopSessionFlush = api.onSessionFlush(async () => {
       if (fragmentView.value?.hasPending())
         throw Error('多文件片段中有待应用的编辑。请先应用编辑或关闭片段视图。')
@@ -3096,6 +3176,7 @@ onBeforeUnmount(() => {
   stopLanguages?.()
   stopTools?.()
   stopWorkbenchDialog?.()
+  stopTrust?.()
   clearTimeout(draftTimer)
   stopSessionFlush?.()
   clearTimeout(sessionTimer)
@@ -3163,6 +3244,11 @@ onBeforeUnmount(() => {
         <small>当前工程</small>
         <div class="project-row" v-for="path of roots" :key="path" :title="path">
           <Folder :size="15" /><div><strong>{{ fileName(path) }}</strong><span>{{ path }}</span></div>
+          <button class="trust-control" :title="decisions[path] ? '撤销信任' : '信任工程'"
+            :aria-label="(decisions[path] ? '撤销信任 ' : '信任工程 ') + fileName(path)"
+            @click="projectAction(() => manageTrust(path))">
+            <ShieldCheck v-if="decisions[path]" :size="15"/><ShieldAlert v-else :size="15"/>
+          </button>
           <button :aria-label="'移除工程 ' + fileName(path)" title="从工作区移除，不删除文件" @click="projectAction(() => removeRoot(path))">移除</button>
         </div>
         <button class="project-row" @click="projectAction(addRoot)"><FolderOpen :size="15"/>添加文件夹…</button>
@@ -3242,7 +3328,7 @@ onBeforeUnmount(() => {
           @click="switchPane('git')"
         >
           <GitBranch />
-          <span v-if="gitRepository?.status.entries.length" class="git-change-count"
+          <span v-if="!restricted && gitRepository?.status.entries.length" class="git-change-count"
             data-testid="git-change-count"
             :title="gitRepository.status.entries.length + ' 个变更文件'"
             :aria-label="gitRepository.status.entries.length + ' 个变更文件'">
@@ -3286,11 +3372,16 @@ onBeforeUnmount(() => {
           @open="(path, preview) => safe(() => openPath(path, preview))"
           @error="fail"
         />
+        <div v-else-if="sidebar === 'git' && restricted" class="restricted-git">
+          <ShieldAlert :size="21" aria-hidden="true"/>
+          <strong>Git 已暂停</strong>
+          <button type="button" class="outline" @click="safe(() => manageTrust(currentProject))">信任工程…</button>
+        </div>
         <GitPanel ref="gitPanel"
           :assistant-enabled="assistantEnabled"
           @reference="request => safe(() => referenceGit(request))"
           v-else-if="sidebar === 'git'"
-          :roots="roots"
+          :roots="trustedRoots"
           :directory="gitDirectory"
           :result="gitResult"
           :refresh="refreshGit"
@@ -3655,21 +3746,22 @@ onBeforeUnmount(() => {
           :assistant-enabled="assistantEnabled"
           @reference="(...args) => safe(() => addContext(...args))"
           :visible="terminalVisible"
-          :directory="owningRoot(active?.path, roots) || root"
+          :directory="currentProject"
+          :allow-tools="allowTools"
           :dark="dark"
           @open-project="safe(() => changeRoot())"
           @hide="toggleTerminal"
         />
       </main>
-      <AssistantPanel v-if="assistantEnabled && keepAssistant" ref="assistantPanel" :roots="roots" :cache="assistantCache"
+      <AssistantPanel v-if="assistantEnabled && keepAssistant" ref="assistantPanel" :roots="trustedRoots" :cache="assistantCache"
         :iar-projects="iarProjects" @select-iar="selectIarCompilation"
         @draft-change="scheduleDraftSave" @status="assistantStatus=$event" @notice="assistantNotice" @finished="assistantFinished"
         @forget="session => safe(() => closeTabs(editorGroups.flatMap(group =>
           layout.visible(group).filter(tab => tab.gitDiff?.review?.session === session).map(tab => [group, tab]))))"
         @review="request => safe(() => openAgentReview(request))"
-        :initial-project="owningRoot(active?.path, roots) || root" :visible="assistantOpen"
+        :initial-project="restricted ? trustedRoots[0] : currentProject" :visible="assistantOpen"
         :reference="assistantReference" :open-document="editTabFor" @referenced="assistantReference = null"
-        :document="active?.sourceDocument || active" :editor-state="tab => pane?.stateFor(tab)"
+        :document="restricted ? null : active?.sourceDocument || active" :editor-state="tab => pane?.stateFor(tab)"
         @open-file="(path,line,column) => safe(() => line ? jumpSymbolLocation(focusedGroup, { path, line:line-1, column:column-1 }) : openPath(path))"
         @open-project="safe(() => changeRoot())"
         @hide="assistantReference = null; assistantOpen = false" />
@@ -3689,9 +3781,11 @@ onBeforeUnmount(() => {
                   : '就绪'
         }}</span
       >
+      <button v-if="restricted" class="restricted-mode" type="button" :title="'管理工程信任 · ' + currentProject"
+        @click="safe(() => manageTrust(currentProject))"><ShieldAlert :size="14"/>受限模式</button>
       <GitStatus
         @merge="safe(mergeBranch)"
-        v-if="gitRepository"
+        v-if="gitRepository && !restricted"
         :directory="gitDirectory"
         :status="gitRepository.status"
         :request="requestGit"

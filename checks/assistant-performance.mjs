@@ -7,7 +7,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import executablePath from 'electron'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 
 const [baseline, folder, rounds = '7'] = process.argv.slice(2)
 assert.ok(process.platform === 'win32' && baseline && folder && /^[1-9]\d?$/.test(rounds),

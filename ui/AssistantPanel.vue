@@ -1033,10 +1033,7 @@ async function releaseConnection() {
 
 function prepareRelease() {
   if (props.visible || !canNavigate.value || locked.value || preview.value || connected.value) return false
-  if (!parkDraft()) return false
-  props.cache.resume = { root:project.value, key:draftKey(), session:session.value, agent:agent.value,
-    logAgent:logAgent.value, fresh:fresh.value, title:sessionTitle.value, alert:alert.value }
-  return true
+  return parkForTrust()
 }
 
 async function hide() {
@@ -1059,7 +1056,13 @@ function review(turn, file) {
   emit('review', { root:project.value, agent:preview.value?.agent || logAgent.value, session:turn.session || preview.value?.key || session.value, turn:turn.key, path:file.path,
     files:turn.changes.filter(change => change.review).map(({ path, added, removed }) => ({ path, added, removed })) })
 }
-defineExpose({ hide, markReviewed, prepareRelease, visit, activeDrafts })
+function parkForTrust() {
+  if (!returnToTask() || !parkDraft()) return false
+  props.cache.resume = { root:project.value, key:draftKey(), session:session.value, agent:agent.value,
+    logAgent:logAgent.value, fresh:fresh.value, title:sessionTitle.value, alert:alert.value }
+  return true
+}
+defineExpose({ hide, markReviewed, prepareRelease, visit, activeDrafts, currentProject: () => project.value, parkForTrust })
 
 watch([() => props.reference, () => props.visible, restoring, wizard, input, loading, savingTitle, () => input.value?.loading], async () => {
   const reference = props.reference
@@ -1133,7 +1136,6 @@ async function show() {
 }
 
 watch(() => props.roots, roots => {
-  for (const [key, entry] of drafts) if (!roots.includes(entry.root)) drafts.delete(key)
   if (project.value && roots.includes(project.value)) return
   parkedPage.value = null
   snapshots.clear()

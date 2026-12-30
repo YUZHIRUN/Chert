@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, readFile, stat, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import executablePath from 'electron'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import { DelimitedTable } from '../ui/delimitedTable.mjs'
 
 const text = '编号,样本,数值,备注\r\n0007,"外部, 温度",10,"第一行\r\n第二行"\r\n0002,负载,2,\r\n0011,温度,-1,"他说""好"""\r\n'

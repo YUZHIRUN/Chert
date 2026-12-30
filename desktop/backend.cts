@@ -68,6 +68,7 @@ export class Backend {
   private current?: ReturnType<typeof launch>
   private serial = 0
   private closed = false
+  checkLanguage!: (path: string) => void
 
   constructor(public onLanguageEvent?: (packet: LanguageEvent) => void) {}
 
@@ -86,6 +87,7 @@ export class Backend {
   }
 
   async requestLanguage(method: string, data: Record<string, unknown> & { path: string }) {
+    this.checkLanguage(data.path)
     const language = method === 'workspaceSymbols' ? String(data.language ?? 'cpp') : languageOf(data.path)
     const group = languageGroup(language)
     const provider = serviceForGroup(group)?.provider
@@ -109,6 +111,7 @@ export class Backend {
         dirty: (data.compilation as { dirty?: boolean })?.dirty,
         path: data.path, root: data.root, documents: binding.vue ? data.documents : undefined,
         column: data.column, options: data.language_edit })
+      this.checkLanguage(data.path)
       if (binding.generation !== bindingFor().generation) throw Error('语言工具已切换。')
       if (method === 'syncDocument') {
         const packet = {
@@ -146,6 +149,7 @@ export class Backend {
         },
       })
     }
+    this.checkLanguage(data.path)
     return this.request(method, {
       ...data, server,
       compilation: provider === 'clangd'

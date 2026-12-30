@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import executablePath from 'electron'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import { AgentLink, agents, executable } from '../dist-shell/agentProtocol.cjs'
 
 const live = process.argv.includes('--live')
@@ -340,6 +340,7 @@ async function exercise() {
     },other)
     await page.locator('nav.menus').getByRole('button',{name:'文件',exact:true}).click()
     await page.getByRole('menuitem',{name:/将文件夹添加到工作区/}).click()
+    await electron.trust(page)
     await page.locator('.tree-row').getByText('SecondProject',{exact:true}).waitFor()
     await button(page,'添加上下文').click()
     const target = page.getByLabel('助手工程',{exact:true})
@@ -1959,6 +1960,7 @@ async function exerciseMedia() {
     },other)
     await button(page,'文件').click()
     await page.getByRole('menuitem',{name:/打开工程/}).click()
+    await electron.trust(page)
     await page.locator('.project-chip').filter({hasText:'OtherLab'}).waitFor()
     await first.waitFor({state:'detached'})
     const staleRoot = await page.evaluate(async root=>{

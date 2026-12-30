@@ -18,6 +18,7 @@ import { pathToFileURL } from 'node:url'
 import { gitRequest } from './git.cjs'
 import { retireUnusedWorkers } from './webTools.cjs'
 import { generateIarDatabase, iarTargets, isIarProject, type IarTarget } from './iar.cjs'
+import { ProjectTrust } from './projectTrust.cjs'
 import { WindowTerminals } from './terminal.cjs'
 import { Backend } from './backend.cjs'
 import { WindowWorkspace, within } from './workspace.cjs'
@@ -60,6 +61,11 @@ class WindowState {
     backend?: Backend,
   ) {
     this.workspace = new WindowWorkspace(win, join(app.getPath('userData'), 'file-index-v1'), backend)
+    this.workspace.backend.checkLanguage = (path) => {
+      const root = this.workspace.roots.filter(folder => within(folder, path)).sort((a, b) => b.length - a.length)[0]
+      if (root) requireTrusted(this, root)
+      else if (!this.workspace.opened.has(path) || !projectTrust.permitsStandalone(path)) throw Error(limitedMessage)
+    }
     this.terminals = new WindowTerminals(win)
     this.session = new WindowSession(record)
     this.dirty = record.dirty
@@ -125,6 +131,7 @@ async function openRoot(state: WindowState, path: string, append = false) {
   else state.iarEntries.delete(folder)
   state.iarChoices.delete(folder)
   remember(folder)
+  if (state.dialogReady) announceTrust(state)
   return folder
 }
 
@@ -143,6 +150,61 @@ function authorized(event: IpcMainInvokeEvent | IpcMainEvent) {
 function handle(name: string, action: (state: WindowState, ...args: any[]) => unknown) {
   ipcMain.handle('chert:' + name, (event, ...args) => action(authorized(event), ...args))
 }
+
+const projectTrust = new ProjectTrust(app.getPath('userData'))
+const limitedMessage = '工程处于受限模式。请在「文件 → 工程信任」中确认信任后重试。'
+
+function requireTrusted(state: WindowState, root: string) {
+  if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
+  if (!projectTrust.get(root)) throw Error(limitedMessage)
+}
+
+function announceTrust(state: WindowState) {
+  if (!state.win.isDestroyed())
+    state.win.webContents.send('chert:projectTrustChanged', projectTrust.list(state.workspace.roots))
+}
+
+handle('projectTrust', async (state, root: string, intent: 'first' | 'enable' | 'revoke') => {
+  const open = () => !state.closing && !state.win.isDestroyed() && state.workspace.roots.includes(root)
+  if (!open()) throw Error('工程已关闭。')
+  const previous = projectTrust.get(root)
+  const revoke = intent === 'revoke'
+  if ((intent === 'first' && previous !== undefined) || revoke !== (previous === true)) return previous === true
+  if (!state.dialogReady || state.confirmation) throw Error('请先完成当前对话框中的操作。')
+  const affected = () => [...windows.values()].filter(other => other.workspace.roots.some(path => fileKey(path) === fileKey(root)))
+  const accepted = await confirmAction(state, {
+    icon: 'trust', project: root, primary: !revoke,
+    title: revoke ? '撤销对此工程的信任？' : '信任此工程吗？',
+    detail: revoke ? '将关闭此工程在所有窗口中的终端和语言服务，并停用 Git 和助手。已打开的文件和编辑内容会保留。'
+      : '信任后，语言服务、Git、终端和助手可运行工程脚本。\n受限模式下仍可查看、编辑和搜索文件。',
+    confirmLabel: revoke ? '撤销信任' : '信任工程',
+    cancelLabel: revoke ? '取消' : intent === 'first' ? '受限打开' : '保持受限',
+  })
+  if (!open()) return false
+  if (projectTrust.get(root) !== previous) return !!projectTrust.get(root)
+  if (!accepted && previous !== undefined) return previous
+  const trusted = accepted && !revoke
+  const owners = affected()
+  if (revoke && owners.some(other => assistant?.owns(other.win.id, root) && assistant.busy(other.win.id)))
+    throw Error('请先停止该工程中正在运行的助手任务，再撤销信任。')
+  projectTrust.set(root, trusted)
+  for (const other of owners) announceTrust(other)
+  if (revoke) {
+    // Terminals can outlive their project tab in another window.
+    const closing: Promise<unknown>[] = [...windows.values()].map(other => other.terminals.closeProject(root))
+    for (const other of owners) {
+      other.workspace.gitParents.delete(root)
+      other.iarChoices.delete(root)
+      other.iarBuilder = undefined
+      const allowed = other.workspace.roots.filter(folder => projectTrust.get(folder))
+      closing.push(releaseAssistant(other, root),
+        other.workspace.backend.request('retainLanguageRoots', { files: allowed }))
+    }
+    checkWorkerUsage()
+    await Promise.all(closing)
+  }
+  return trusted
+})
 
 let assistant: import('./assistant.cjs').Assistant | undefined
 let assistantPackages: import('./agentPackages.cjs').AgentPackages | undefined
@@ -206,6 +268,7 @@ handle('assistantMedia', async (state, query) => {
     state.imageRequests?.get(id)?.abort()
     return
   }
+  requireTrusted(state, root)
   if (!current()) throw Error('请先打开对应工程。')
   if (action === 'external') {
     const active = state.imageRequests ??= new Map()
@@ -306,7 +369,8 @@ handle('assistant', async (state, query) => {
     return skillStatus(undefined, true)
   }
   const current = () => assistantEnabled && !changingAssistant && !state.closing && !win.isDestroyed() &&
-    workspace.roots.includes(query?.root)
+    workspace.roots.includes(query?.root) && projectTrust.get(query.root) === true
+  requireTrusted(state, query?.root)
   if (!current()) throw Error('请先启用助手并打开工程。')
   if (query.action === 'iarBuildOptions') {
     const { IarBuildTools } = await import('./iarBuild.cjs')
@@ -402,6 +466,7 @@ handle('git', (state, directory: string, action: string, options?: {
   const repositoryRoot = action === 'status' ? options?.parentRoot ?? undefined : approved
   const request = async () => {
     if (state.closing || !workspace.roots.includes(directory)) throw Error('请先打开对应工程。')
+    requireTrusted(state, directory)
     if (action !== 'status' && workspace.gitParents.get(directory)?.root !== approved)
       throw Error('Git 仓库已切换，请刷新后重试。')
     if (repositoryRoot && !within(repositoryRoot, directory)) throw Error('父仓库与工程路径不匹配。')
@@ -414,7 +479,7 @@ handle('git', (state, directory: string, action: string, options?: {
       line: options?.line, contents: options?.contents, expected: options?.expected,
       dirtyPaths: [...windows.values()].flatMap((window) => [...window.dirtyPaths]),
     })
-    if (action === 'status' && workspace.roots.includes(directory)) {
+    if (action === 'status' && workspace.roots.includes(directory) && projectTrust.get(directory)) {
       const repository = result as { root?: string; status?: { entries: { path: string }[] } } | null
       if (repositoryRoot && repository?.root && repository.status &&
           fileKey(repositoryRoot) === fileKey(repository.root) && fileKey(directory) !== fileKey(repository.root)) {
@@ -433,6 +498,7 @@ handle('git', (state, directory: string, action: string, options?: {
 
 handle('gitFile', async (state, directory: string, path: string, reveal = false) => {
   const workspace = state.workspace
+  requireTrusted(state, directory)
   const parent = workspace.gitParents.get(directory)
   if (!parent || !within(parent.root, path) || !parent.files.has(fileKey(path)))
     throw Error('文件不在已启用的父仓库变更中。')
@@ -445,6 +511,7 @@ handle('gitFile', async (state, directory: string, path: string, reveal = false)
 
 handle('openGitWorktree', async (state, directory: string, path: string) => {
   if (!state.workspace.roots.includes(directory)) throw Error('请先打开对应工程。')
+  requireTrusted(state, directory)
   const repositoryRoot = state.workspace.gitParents.get(directory)?.root
   const worktrees = await gitRequest({ directory, repositoryRoot, action: 'worktrees' }) as {
     path: string; prunable?: boolean; bare?: boolean
@@ -460,6 +527,7 @@ handle('openTerminal', async (state, id: number, directory: string, columns: num
   if (!state.workspace.roots.includes(directory)) throw Error('请先打开终端所在的工程。')
   if (!(await stat(directory)).isDirectory()) throw Error('终端的工程目录已移除。')
   if (!state.workspace.roots.includes(directory)) throw Error('终端的工程已关闭。')
+  requireTrusted(state, directory)
   return state.terminals.open(id, directory, columns, rows)
 })
 handle('writeTerminal', (state, id: number, text: string) => state.terminals.write(id, text))
@@ -507,6 +575,7 @@ handle('initial', async (state) => {
     languageState: { ...languageState(), support: supportState() },
     root: state.workspace.roots[0],
     roots: state.workspace.roots,
+    trust: projectTrust.list(state.workspace.roots),
     recent,
     files,
     file: files[0],
@@ -544,13 +613,14 @@ handle('chooseFile', async (state, encoding?: string) => {
   return isIarProject(path) ? { root: await openRoot(state, path) } : state.workspace.open(path, true, encoding)
 })
 handle('iarTargets', async (state, root: string) => {
-  if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
+  requireTrusted(state, root)
   const targets = await iarTargets(root, state.iarEntries.get(root))
-  if (state.workspace.roots.includes(root)) state.iarChoices.set(root, targets)
+  requireTrusted(state, root)
+  state.iarChoices.set(root, targets)
   return targets.map(({ id, project, name }) => ({ id, project, name }))
 })
 handle('generateIarDatabase', async (state, root: string, id: string) => {
-  if (!state.workspace.roots.includes(root)) throw Error('请先打开对应工程。')
+  requireTrusted(state, root)
   const targets = state.iarChoices.get(root) ?? []
   const target = targets.find(item => item.id === id)
   if (!target) throw Error('这个 IAR 构建配置已不可用。请重新加载。')
@@ -831,7 +901,9 @@ function checkWorkerUsage() {
     checkingWorkers = false
     const open = new Set<string>()
     for (const state of windows.values()) {
-      for (const path of state.workspace.opened) open.add(languageOf(path))
+      for (const path of state.workspace.opened) {
+        if (!state.workspace.roots.some(root => within(root, path) && !projectTrust.get(root))) open.add(languageOf(path))
+      }
     }
     retireUnusedWorkers(open)
   })
@@ -1005,6 +1077,7 @@ handle('create', async (state, text: string, name: string, encoding?: string, eo
   return created
 })
 handle('tailwindCompletion', (state, path: string, prefix: string, stylesheet?: string) => {
+  state.workspace.backend.checkLanguage(path)
   if (!state.workspace.opened.has(path) || !/\.(?:html?|vue|css|[jt]sx)$/i.test(path) ||
       typeof prefix !== 'string' || prefix.length > 160 ||
       (stylesheet !== undefined && (typeof stylesheet !== 'string' || stylesheet.length > 262144 || languageOf(path) !== 'css')))
@@ -1075,7 +1148,8 @@ handle('inlayHints', (state, path: string, hint_range: unknown, compilation: Com
 type CompilationOptions = { database?: string; generation?: number }
 for (const method of ['indexCompilation', 'indexProgress', 'stopIndexing']) {
   handle(method, (state, root: string, path: string, compilation?: CompilationOptions) => {
-    if (!state.workspace.roots.includes(root) || !within(root, path)) throw Error('请先打开对应工程。')
+    requireTrusted(state, root)
+    if (!within(root, path)) throw Error('请先打开对应工程。')
     return state.workspace.backend.requestLanguage(method, { target: root, path, compilation })
   })
 }
@@ -1141,11 +1215,14 @@ for (const method of ['prepareRename', 'renameSymbol', 'codeActions', 'formatLan
 handle('formatDocument', async (state, path: string, text: string, indentation: Parameters<typeof formatCppDocument>[2]) => {
   if (!state.workspace.opened.has(path) || relative(path, await realpath(path)) !== '') throw Error('请先打开文件。')
   const language = languageOf(path)
+  state.workspace.backend.checkLanguage(path)
   const formatter = serviceFor(language, 'formatDocument')
   if (formatter === 'prettier' || formatter === 'ruff') return formatWithTool(language, text, indentation)
   if (formatter !== 'clang-format') throw Error('此文件没有可用的格式化工具。')
   if (!cppEnabled()) throw Error('C/C++ 语言服务已停用。')
-  return formatCppDocument(path, text, indentation, await formatterPath())
+  const executable = await formatterPath()
+  state.workspace.backend.checkLanguage(path)
+  return formatCppDocument(path, text, indentation, executable)
 })
 handle('editSnapshots', (state, path: string, files: string[]) =>
   state.workspace.backend.request('editSnapshots', { path, files }),
@@ -1171,7 +1248,8 @@ type Confirmation = {
   detail: string
   confirmLabel: string
   cancelLabel: string
-  icon?: 'trash'
+  icon?: 'trash' | 'trust'
+  project?: string
   primary?: boolean
 }
 

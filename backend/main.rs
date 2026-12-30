@@ -696,7 +696,10 @@ fn main() -> io::Result<()> {
         ) {
             search_generation.store(id, std::sync::atomic::Ordering::Relaxed);
         }
-        if request.method == "stopLanguageServices" {
+        if request.method == "retainLanguageRoots" {
+            services.broadcast(|| LanguageTask::Roots(request.files.clone()));
+            reply(id, Ok(Value::Null))?;
+        } else if request.method == "stopLanguageServices" {
             reply(
                 id,
                 services

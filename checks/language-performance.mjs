@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createInterface } from 'node:readline'
 import executablePath from 'electron'
-import { _electron as electron } from 'playwright-core'
+import { fixtureElectron as electron } from './fixture-electron.mjs'
 import { sourceDirectory } from './bundle-fixtures.mjs'
 
 const [label, studio, uds, rounds = '3', selection = 'edit,iar,python,vue,mixed'] = process.argv.slice(2)

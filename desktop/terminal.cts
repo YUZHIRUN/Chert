@@ -5,6 +5,7 @@ import { spawnTerminal } from './coreProcess.cjs'
 
 const maxSessions = 12
 type Session = {
+  directory: string
   child: ChildProcessWithoutNullStreams
   stopped: Promise<void>
   pendingChunk: number
@@ -14,6 +15,7 @@ type Session = {
 type TerminalEvent =
   | { type: 'output'; text: string; sequence: number }
   | { type: 'exit'; code: number | null; error: string }
+  | { type: 'revoked' }
 
 export class WindowTerminals {
   private readonly sessions = new Map<number, Session>()
@@ -37,7 +39,7 @@ export class WindowTerminals {
     let errorMessage = ''
     let resolveStopped!: () => void
     const stopped = new Promise<void>((resolve) => { resolveStopped = resolve })
-    const session = { child, stopped, pendingChunk: 0, sequence: 0, closing: false }
+    const session = { directory, child, stopped, pendingChunk: 0, sequence: 0, closing: false }
     this.sessions.set(id, session)
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (text: string) => {
@@ -114,6 +116,14 @@ export class WindowTerminals {
       await session.stopped
       clearTimeout(timeout)
     } else await session.stopped
+  }
+
+  async closeProject(root: string) {
+    await Promise.all([...this.sessions].map(async ([id, session]) => {
+      if (session.directory !== root) return
+      await this.close(id)
+      this.send(id, { type: 'revoked' })
+    }))
   }
 
   async shutdown() {
