@@ -223,8 +223,12 @@ handle('projectTrust', async (state, root: string, intent: 'first' | 'enable' | 
 let assistant: import('./assistant.cjs').Assistant | undefined
 let assistantPackages: import('./agentPackages.cjs').AgentPackages | undefined
 let agentLogin: { owner: number; controller: AbortController } | undefined
+const deepSeekChecks = new Map<number, AbortController>()
 
 function cancelAgentSetup(owner?: number) {
+  for (const [id, controller] of deepSeekChecks) {
+    if (owner === undefined || id === owner) controller.abort()
+  }
   assistantPackages?.cancel(owner)
   if (agentLogin && (owner === undefined || agentLogin.owner === owner)) agentLogin.controller.abort()
 }
@@ -315,13 +319,30 @@ handle('assistant', async (state, query) => {
   const enabled = () => assistantEnabled && !changingAssistant && !state.closing && !win.isDestroyed()
   if (!enabled()) throw Error('助手未启用。')
   if (query?.action === 'cancelSetup') return cancelAgentSetup(win.id)
-  if (['setup', 'checkCli', 'installCli', 'removeCli', 'installSkill', 'loginCli'].includes(query?.action)) {
+  if (query?.agent === 'deepseek' && query.action === 'openDeepSeekKeys')
+    return shell.openExternal('https://platform.deepseek.com/api_keys')
+  if (['setup', 'checkCli', 'installCli', 'removeCli', 'installSkill', 'loginCli', 'verifyDeepSeek'].includes(query?.action)) {
     const { AgentPackages, setupInfo, skillStatus, providers, isProvider, supportsChat, locate } = await import('./assistant.cjs')
     if (!enabled()) throw Error('助手未启用。')
     const packages = assistantPackages ??= new AgentPackages(join(app.getPath('userData'), 'agent-cli'))
     const { agent, action } = query
     if (action === 'setup') return setupInfo(workspace.roots, packages)
     if (!isProvider(agent)) throw Error('未知助手。')
+    if (action === 'verifyDeepSeek') {
+      if (agent !== 'deepseek' || packages.changing(agent)) throw Error('请先完成 DeepSeek 安装。')
+      const owner = win.id
+      deepSeekChecks.get(owner)?.abort()
+      const controller = new AbortController()
+      deepSeekChecks.set(owner, controller)
+      try {
+        const cli = await locate(agent, workspace.roots, packages)
+        if (typeof cli === 'string') throw Error('找不到 DeepSeek Harness CLI。')
+        const { verifyDeepSeek } = await import('./deepseekCli.cjs')
+        return await verifyDeepSeek(cli, controller.signal)
+      } finally {
+        if (deepSeekChecks.get(owner) === controller) deepSeekChecks.delete(owner)
+      }
+    }
     if (action === 'checkCli' || action === 'installCli' || action === 'removeCli') {
       if (agentLogin || assistant?.using(agent)) throw Error('请先结束此助手的连接和登录。')
       const provider = providers[agent]

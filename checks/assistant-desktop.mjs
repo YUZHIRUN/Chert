@@ -1710,6 +1710,16 @@ async function exerciseCursorUsage() {
           {agent:'kimi',label:'Kimi Code',chat:true,path:'C:/managed/kimi.exe'},
         ]}
         if (query.action === 'setAccess') return query.access === 'full' ? {cancelled:true} : {access:query.access}
+        if (query.action === 'verifyDeepSeek') return {
+          account:{ok:true,message:'已登录',balances:[{name:'充值余额',currency:'CNY',amount:'7.21'}]},
+          api:globalThis.validKey ? {ok:true,message:'密钥有效',balances:[{name:'可用余额',currency:'CNY',amount:'12.34'}]}
+            : {ok:false,message:'API 密钥无效',balances:[]},
+        }
+        if (query.action === 'loginCli') {
+          emit({type:'cliProgress',stage:'在浏览器中配置 DeepSeek'})
+          return new Promise(resolve => { globalThis.closeConfig = () => resolve({cancelled:true}) })
+        }
+        if (query.action === 'cancelSetup') return globalThis.closeConfig()
         if (query.action !== 'usage') throw Error(query.action)
         const at = Date.now() - 65000
         if (query.agent === 'antigravity') throw Error('Antigravity 暂不支持当前地区。')
@@ -1818,6 +1828,26 @@ async function exerciseCursorUsage() {
     await fold.uncheck()
     assert.equal(await page.evaluate(() => localStorage.getItem('chert.foldProcess')), 'false')
     await fold.check()
+    await wizard.locator('.choice').filter({hasText:'DeepSeek'}).click()
+    const check = wizard.locator('.deepseek-check')
+    await check.getByText('已登录',{exact:true}).waitFor()
+    await check.getByText(/API 密钥无效/).waitFor()
+    assert.doesNotMatch(await check.innerText(),/7\.21/)
+    await button(check,'查看余额').click()
+    await check.getByText(/7\.21/).waitFor()
+    await button(check,'验证连接').click()
+    await check.getByText(/API 密钥无效/).waitFor()
+    await check.screenshot({path:join(output,'deepseek-check.png')})
+    await button(check,'配置 DeepSeek').click()
+    await button(wizard,'关闭配置页').waitFor()
+    await app.evaluate(() => { globalThis.validKey = true })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await check.getByText('密钥有效',{exact:true}).waitFor()
+    await button(wizard,'关闭配置页').click()
+    await button(check,'配置 DeepSeek').waitFor()
+    await button(check,'查看余额').click()
+    await check.getByText(/12\.34/).waitFor()
+    assert.ok(await check.evaluate(node=>node.scrollWidth <= node.clientWidth+1))
     await wizard.locator('.choice').filter({hasText:'Cursor'}).click()
     assert.deepEqual(await wizard.locator('.choice small').allTextContents(), Array(5).fill('已安装'))
     await page.mouse.move(50,50)

@@ -528,7 +528,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
           <div v-for="(item,i) in quota?.balances" :key="i" class="quota">
             <div><span>{{ item.name }}</span><b>{{ item.currency }} {{ item.amount }}</b></div>
           </div>
-          <p v-if="quotaIssue" role="status">{{ quotaIssue }}</p>
+          <p v-if="quotaIssue || quota?.notice" role="status">{{ quotaIssue || quota.notice }}</p>
           <p v-else-if="!quota?.limits.length && !quota?.balances?.length">{{ querying || connecting || (busy && !connected) ? '查询中…' : '暂无额度数据' }}</p>
           <div v-if="quota?.count" class="credits"><Ticket/>重置卡 × {{ quota.count }}
             <button v-if="quota.canUse && connected" :disabled="locked || querying || !!loading" @click="update('resetCredit')">使用 1 张</button>
@@ -621,7 +621,7 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
           <img :data-provider="agent" :src="logos[agent]" alt=""/><span :title="primaryLimit.name">{{ primaryLimit.name.split(' · ').at(-1) }}剩余 {{ primaryLimit.qualifier }}{{ primaryLimit.left }}%</span>
         </template>
         <template v-else-if="quota?.balances?.length">
-          <img :data-provider="agent" :src="logos[agent]" alt=""><span>{{ quota.balances[0].name }} {{ quota.balances[0].currency }} {{ quota.balances[0].amount }}</span>
+          <img :data-provider="agent" :src="logos[agent]" alt=""><span :title="quota.notice">{{ quota.fallback ? '账号 · ' : '' }}{{ quota.balances[0].name }} {{ quota.balances[0].currency }} {{ quota.balances[0].amount }}</span>
         </template>
         <template v-else><Gauge/>{{ agent === 'deepseek' ? '余额' : '使用量' }}</template>
       </button>

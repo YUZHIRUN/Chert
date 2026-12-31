@@ -10,7 +10,7 @@ import childProcess, { execFileSync } from 'node:child_process'
 import { mock } from 'node:test'
 import { readDocument } from '../dist-shell/assistantDocuments.cjs'
 import { AgentLink, agents, launchOptions } from '../dist-shell/agentProtocol.cjs'
-import { deepseekExecutable, deepSeekWallets, readDeepSeekBalance } from '../dist-shell/deepseekCli.cjs'
+import { deepseekExecutable, deepSeekWallets, readDeepSeekBalance, verifyDeepSeek } from '../dist-shell/deepseekCli.cjs'
 import { kimiLimits } from '../dist-shell/kimiCli.cjs'
 import { TurnReview } from '../dist-shell/assistantReview.cjs'
 import { cursorCommand, cursorExecutable, loginAgent } from '../dist-shell/cursorCli.cjs'
@@ -480,10 +480,24 @@ for (const id of ['other', '', undefined, 'x'.repeat(513), 7]) {
       await writeFile(join(folder,'..','dsh-app-boot.js'),'exports.loadLayeredEnv = () => ({})')
       const balance = route => readDeepSeekBalance(process.execPath,cli.args[0],JSON.stringify([route,'model']),
         new AbortController().signal)
-      assert.deepEqual(await balance('deepseek-account'), [
+      assert.deepEqual((await balance('deepseek-account')).balances, [
         {name:'充值余额',currency:'USD',amount:'2.59'}, {name:'赠送余额',currency:'USD',amount:'1'},
       ])
-      assert.deepEqual(await balance('deepseek-official'), [{name:'可用余额',currency:'CNY',amount:'12.34'}])
+      assert.deepEqual((await balance('deepseek-official')).balances, [{name:'可用余额',currency:'CNY',amount:'12.34'}])
+      const verify = () => verifyDeepSeek({...cli,program:process.execPath},new AbortController().signal)
+      assert.equal((await verify()).api.ok,true)
+      await writeFile(join(folder,'profile-boot.js'),`
+        global.fetch = async () => Response.json({error:'sensitive text'},{status:401})
+      `, {flag:'a'})
+      const report = await verify()
+      assert.equal(report.account.ok,true)
+      assert.equal(report.api.ok,false)
+      assert.match(report.api.message,/密钥无效/)
+      assert.doesNotMatch(JSON.stringify(report),/sensitive|fixture/)
+      const fallback = await balance('deepseek-official')
+      assert.equal(fallback.fallback,true)
+      assert.equal(fallback.plan,'账号')
+      assert.match(fallback.notice,/仍使用 API/)
       await assert.rejects(balance('custom'),/仅 DeepSeek 官方/)
     }
     const {link,answer,next,send,events,calls} = fake('deepseek')
@@ -575,7 +589,9 @@ for (const id of ['other', '', undefined, 'x'.repeat(513), 7]) {
     [{name:'可用余额',currency:'CNY',amount:'0.0001'}])
   assert.throws(()=>deepSeekWallets({wallets:[]}), /无法读取/)
   assert.throws(()=>deepSeekWallets({wallets:[{currency:'CNY',amount:'not a number',kind:'normal'}]}),/格式/)
-  assert.throws(()=>deepSeekWallets({error:'login'}), /检查登录/)
+  for (const [error, message] of [['signedOut',/未登录/],['invalidKey',/无效/],['missingKey',/未配置/],
+    ['timeout',/超时/],['unavailable',/网络/],['forbidden',/403/],['rateLimited',/频繁/]])
+    assert.throws(()=>deepSeekWallets({error}), message)
   const sent = []
   const reader = new CursorUsageReader(text => sent.push(text))
   reader.feed('\x1b[6')

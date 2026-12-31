@@ -276,8 +276,8 @@ export class SessionControls {
       return { limits, at:Date.now(), plan:'', count:0, canUse:false }
     }
     if (this.agent === 'deepseek') {
-      const balances = await readDeepSeekBalance(this.file, this.cliEntry, this.model, signal)
-      return { balances, limits:[], at:Date.now(), plan:'', count:0, canUse:false }
+      const balance = await readDeepSeekBalance(this.file, this.cliEntry, this.model, signal)
+      return { ...balance, limits:[], at:Date.now(), count:0, canUse:false }
     }
     if (this.agent === 'antigravity') {
       const limits = await new Promise<Limit[]>((resolve, reject) => {
