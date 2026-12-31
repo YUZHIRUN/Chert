@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type { Agent } from './agentProtocol.cjs'
 import { readCursorUsage } from './cursorUsage.cjs'
+import { readKimiLimits } from './kimiCli.cjs'
+import { readDeepSeekBalance } from './deepseekCli.cjs'
 
 type Packet = Record<string, any>
 type Call = (method: string, params: object, timeout: number) => Promise<Packet>
@@ -82,17 +84,18 @@ export class SessionControls {
   private plan = ''
   private credit?: ReturnType<typeof creditState>
   private reading?: ReturnType<typeof execFile>
-  private cursorUsage?: AbortController
+  private readonly usageController = new AbortController()
   private closed = false
   private resetting = false
   private resetUncertain = false
 
-  constructor(private readonly agent: Agent, private readonly file: string, private readonly root: string, private readonly call: Call) {}
+  constructor(private readonly agent: Agent, private readonly file: string, private readonly root: string,
+      private readonly call: Call, private readonly cliEntry?: string) {}
 
   close() {
     this.closed = true
     this.reading?.kill()
-    this.cursorUsage?.abort()
+    this.usageController.abort()
   }
 
   initialize(session: Packet, plan = '') {
@@ -266,9 +269,15 @@ export class SessionControls {
 
   async usage() {
     if (this.closed) throw Error('助手连接已关闭。')
-    if (this.agent === 'cursor') {
-      this.cursorUsage ??= new AbortController()
-      return readCursorUsage(this.file, this.cursorUsage.signal)
+    const signal = this.usageController.signal
+    if (this.agent === 'cursor') return readCursorUsage(this.file, signal)
+    if (this.agent === 'kimi') {
+      const limits = await readKimiLimits(this.file, signal)
+      return { limits, at:Date.now(), plan:'', count:0, canUse:false }
+    }
+    if (this.agent === 'deepseek') {
+      const balances = await readDeepSeekBalance(this.file, this.cliEntry, this.model, signal)
+      return { balances, limits:[], at:Date.now(), plan:'', count:0, canUse:false }
     }
     if (this.agent === 'antigravity') {
       const limits = await new Promise<Limit[]>((resolve, reject) => {

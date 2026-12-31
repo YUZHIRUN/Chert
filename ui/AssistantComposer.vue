@@ -72,7 +72,8 @@ const preview = ref('')
 const shownLevel = computed(() => preview.value || effort.value)
 const position = computed(() => Math.max(0, strengths.value.indexOf(shownLevel.value)))
 const label = computed(() => current.value?.label || profile.value?.model || names[props.agent])
-const hasQuota = computed(() => ['codex','antigravity','cursor'].includes(props.agent))
+const hasQuota = computed(() => ['codex','antigravity','cursor','kimi','deepseek'].includes(props.agent))
+const queryOnDemand = computed(() => ['cursor','kimi','deepseek'].includes(props.agent))
 const quota = ref(null)
 const querying = ref(false)
 const quotaIssue = ref('')
@@ -98,20 +99,21 @@ async function refreshUsage() {
 function scheduleUsage() {
   if (!hasQuota.value || !props.visible || !props.connected) return
   clearTimeout(usageTimer)
-  const cooldown = props.agent === 'cursor' ? (quota.value?.at || 0) + 60000 - Date.now() : 0
+  const cooldown = queryOnDemand.value ? (quota.value?.at || 0) + 60000 - Date.now() : 0
   usageTimer = setTimeout(refreshUsage, Math.max(350, cooldown))
 }
 async function openCursorUsage() {
   try { await window.chert.markdownLink('', 'https://cursor.com/dashboard?tab=usage') }
   catch (error) { quotaIssue.value = errorText(error) }
 }
-watch([() => props.connected, () => props.agent, () => props.project, () => props.visible], ([version,,,visible], _, dispose) => {
+watch([() => props.connected, () => props.agent, () => props.project, () => props.visible,
+  () => props.agent === 'deepseek' ? profile.value?.model : undefined], ([version,,,visible], _, dispose) => {
   querying.value = false
   quotaIssue.value = ''
   quota.value = null
   if (!visible || !version || !hasQuota.value) return
   refreshUsage()
-  const timer = props.agent === 'cursor' ? undefined : setInterval(refreshUsage,60000)
+  const timer = queryOnDemand.value ? undefined : setInterval(refreshUsage,60000)
   dispose(() => {
     usageEpoch++
     clearInterval(timer)
@@ -523,8 +525,11 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
             </div>
             <div class="meter" :class="{low:item.left<=15}"><i :style="{width:item.left+'%'}"></i></div>
           </div>
+          <div v-for="(item,i) in quota?.balances" :key="i" class="quota">
+            <div><span>{{ item.name }}</span><b>{{ item.currency }} {{ item.amount }}</b></div>
+          </div>
           <p v-if="quotaIssue" role="status">{{ quotaIssue }}</p>
-          <p v-else-if="!quota?.limits.length">{{ querying || connecting || (busy && !connected) ? '查询中…' : '暂无额度数据' }}</p>
+          <p v-else-if="!quota?.limits.length && !quota?.balances?.length">{{ querying || connecting || (busy && !connected) ? '查询中…' : '暂无额度数据' }}</p>
           <div v-if="quota?.count" class="credits"><Ticket/>重置卡 × {{ quota.count }}
             <button v-if="quota.canUse && connected" :disabled="locked || querying || !!loading" @click="update('resetCredit')">使用 1 张</button>
           </div>
@@ -615,7 +620,10 @@ defineExpose({ focus, clear, inspect, restore, attachments, scheduleUsage, loadi
       <button v-if="hasQuota" class="usage" aria-label="查看使用量" :disabled="loading==='resetCredit' || (!ready && !busy)" :aria-expanded="menu==='usage'" @click="toggle('usage')"><template v-if="primaryLimit">
           <img :data-provider="agent" :src="logos[agent]" alt=""/><span :title="primaryLimit.name">{{ primaryLimit.name.split(' · ').at(-1) }}剩余 {{ primaryLimit.qualifier }}{{ primaryLimit.left }}%</span>
         </template>
-        <template v-else><Gauge/>使用量</template>
+        <template v-else-if="quota?.balances?.length">
+          <img :data-provider="agent" :src="logos[agent]" alt=""><span>{{ quota.balances[0].name }} {{ quota.balances[0].currency }} {{ quota.balances[0].amount }}</span>
+        </template>
+        <template v-else><Gauge/>{{ agent === 'deepseek' ? '余额' : '使用量' }}</template>
       </button>
       <button v-if="modes.length" class="mode-label" :disabled="locked || !ready || !!loading"
         aria-label="选择工作模式" @click="toggle('models')">{{ modeLabels[profile.mode] || '工作模式' }} <ChevronDown/></button>

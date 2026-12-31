@@ -145,7 +145,8 @@ export class AgentLink {
   ) {
     if (agent === 'deepseek') this.deepseekTools = new DeepSeekTools()
     const program = typeof file === 'string' ? file : file.program
-    this.controls = new SessionControls(agent, program, root, (method, params, timeout) => this.call(method, params, timeout, true))
+    this.controls = new SessionControls(agent, program, root,
+      (method, params, timeout) => this.call(method, params, timeout, true), typeof file === 'string' ? undefined : file.args[0])
     this.activity = new TurnActivity(root, activity => {
       this.flush()
       this.emit({ type: 'activity', activity })

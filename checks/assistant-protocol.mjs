@@ -10,7 +10,8 @@ import childProcess, { execFileSync } from 'node:child_process'
 import { mock } from 'node:test'
 import { readDocument } from '../dist-shell/assistantDocuments.cjs'
 import { AgentLink, agents, launchOptions } from '../dist-shell/agentProtocol.cjs'
-import { deepseekExecutable } from '../dist-shell/deepseekCli.cjs'
+import { deepseekExecutable, deepSeekWallets, readDeepSeekBalance } from '../dist-shell/deepseekCli.cjs'
+import { kimiLimits } from '../dist-shell/kimiCli.cjs'
 import { TurnReview } from '../dist-shell/assistantReview.cjs'
 import { cursorCommand, cursorExecutable, loginAgent } from '../dist-shell/cursorCli.cjs'
 import { CursorUsageReader } from '../dist-shell/cursorUsage.cjs'
@@ -403,7 +404,7 @@ for (const id of ['other', '', undefined, 'x'.repeat(513), 7]) {
     assert.equal(selection.params.configId,'thinking')
     answer(selection.id,config(mode,'off'))
     assert.equal((await change).effort,'off')
-    await assert.rejects(link.controls.usage(),/未提供/)
+    await assert.rejects(link.controls.usage(),/找不到 Kimi/)
     const task = link.prompt('test',[{mimeType:'image/png',data:'123'}])
     const prompt = await next('session/prompt')
     assert.equal(prompt.params.prompt[1].type,'image')
@@ -458,6 +459,32 @@ for (const id of ['other', '', undefined, 'x'.repeat(513), 7]) {
       assert.equal(cli.program,join(root,'node.exe'))
       assert.deepEqual(cli.args,[join(folder,'lib','bin.js')])
       await assert.rejects(deepseekExecutable([root],[root],''),/找不到/)
+      await writeFile(join(folder,'profile-boot.js'),`
+        exports.runProfile = async () => ({
+          ctx:{
+            deepseekAccount:{getBalance:async () => ({
+              status:'ready',value:[{currency:'USD',balance:'2.59'}],bonusWallets:[{currency:'USD',balance:'1'}],
+            })},
+            deepseekAuth:{authorize:async request => ({
+              endpoint:request.destination.url,headers:{Authorization:'Bearer fixture'},
+            })},
+          },
+          shutdown:{shutdown:async () => process.exit(0)},
+        })
+        global.fetch = async (url, options) => {
+          if (url !== 'https://api.deepseek.com/user/balance' || options.redirect !== 'error' ||
+              options.headers.Authorization !== 'Bearer fixture') throw Error('unexpected request')
+          return Response.json({balance_infos:[{currency:'CNY',total_balance:'12.34'}]})
+        }
+      `)
+      await writeFile(join(folder,'..','dsh-app-boot.js'),'exports.loadLayeredEnv = () => ({})')
+      const balance = route => readDeepSeekBalance(process.execPath,cli.args[0],JSON.stringify([route,'model']),
+        new AbortController().signal)
+      assert.deepEqual(await balance('deepseek-account'), [
+        {name:'充值余额',currency:'USD',amount:'2.59'}, {name:'赠送余额',currency:'USD',amount:'1'},
+      ])
+      assert.deepEqual(await balance('deepseek-official'), [{name:'可用余额',currency:'CNY',amount:'12.34'}])
+      await assert.rejects(balance('custom'),/仅 DeepSeek 官方/)
     }
     const {link,answer,next,send,events,calls} = fake('deepseek')
     const opening = link.connect('session')
@@ -476,7 +503,7 @@ for (const id of ['other', '', undefined, 'x'.repeat(513), 7]) {
     answer(resume.id,config(flash,'high'))
     await opening
     assert.equal(link.controls.snapshot().models.length,2)
-    await assert.rejects(link.controls.usage(),/未提供/)
+    await assert.rejects(link.controls.usage(),/找不到 DeepSeek/)
     await assert.rejects(link.prompt('image',[{mimeType:'image/png',data:'x'}]),/图片/)
     const change = link.controls.select('session',pro)
     const select = await next('session/set_config_option')
@@ -536,6 +563,19 @@ for (const id of ['other', '', undefined, 'x'.repeat(513), 7]) {
 }
 
 {
+  const kimi = usages => kimiLimits({code:0,data:{kind:'ok',quota:{usages}}})
+  const resetAt = '2030-01-01T00:00:00Z'
+  assert.deepEqual(kimi({limit5h:{usedRatio:0.25,resetAt},limit7d:{usedRatio:1},monthTotal:{usedRatio:0}}),[
+    {name:'5 小时',left:75,reset:Date.parse(resetAt)}, {name:'每周',left:0,reset:undefined},
+    {name:'每月',left:100,reset:undefined},
+  ])
+  assert.throws(()=>kimi({limit5h:{usedRatio:null},monthCode:{usedRatio:0.1}}), /未返回/)
+  assert.throws(()=>kimiLimits({code:0,data:{kind:'error',status:401,message:'secret'}}),/^Error: 请重新登录 Kimi Code 后刷新用量。$/)
+  assert.deepEqual(deepSeekWallets({wallets:[{currency:'CNY',amount:'0.0001',kind:'total',private:'secret'}]}),
+    [{name:'可用余额',currency:'CNY',amount:'0.0001'}])
+  assert.throws(()=>deepSeekWallets({wallets:[]}), /无法读取/)
+  assert.throws(()=>deepSeekWallets({wallets:[{currency:'CNY',amount:'not a number',kind:'normal'}]}),/格式/)
+  assert.throws(()=>deepSeekWallets({error:'login'}), /检查登录/)
   const sent = []
   const reader = new CursorUsageReader(text => sent.push(text))
   reader.feed('\x1b[6')
