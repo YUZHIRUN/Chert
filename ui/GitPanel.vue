@@ -229,7 +229,7 @@ function pickEntry(event, group, entry) {
 async function showFileMenu(event, group, entry) {
   const popup = fileMenu.value
   if (popup.matches(':popover-open')) popup.hidePopover()
-  if (selectedGroup.value !== group.id || !selectedPaths.value.includes(entry.path)) {
+  if (!selectedRow(group, entry)) {
     selectedGroup.value = group.id
     selectedPaths.value = [entry.path]
     selectionAnchor = entry.path
@@ -266,6 +266,25 @@ function fileMenuKey(event) {
   buttons[(next + buttons.length) % buttons.length]?.focus()
 }
 
+function selectedRow(group, entry) {
+  return selectedGroup.value === group.id && selectedPaths.value.includes(entry.path)
+}
+
+function rowTitle(action, group, entry) {
+  const count = selectedRow(group, entry) ? menuEntries.value.length : 1
+  return action + (count > 1 ? '所选 ' + count + ' 个文件' : '')
+}
+
+function changeFiles(action, entries) {
+  if (props.busy || !entries.length || entries.some(entry => entry.conflict)) return
+  if (action === 'discard') return openAction(action, entries)
+  return props.run(action, { paths: entries.map(entry => entry.path) })
+}
+
+function rowAction(action, group, entry) {
+  return changeFiles(action, selectedRow(group, entry) ? menuEntries.value : [entry])
+}
+
 function fileAction(action) {
   const entries = menuEntries.value
   const entry = singleEntry.value
@@ -281,7 +300,8 @@ function fileAction(action) {
       break
     case 'stage':
     case 'unstage':
-      return props.run(action, { paths: entries.map((entry) => entry.path) })
+    case 'discard':
+      return changeFiles(action, entries)
     default:
       return openAction(action, entries)
   }
@@ -379,6 +399,13 @@ async function submitAction() {
 }
 
 watch([actionText, selectedStash], () => { actionAttempted.value = false })
+watch(groups, current => {
+  const group = current.find(item => item.id === selectedGroup.value)
+  if (!group || !selectedPaths.value.length) return
+  const present = new Set(group.entries.map(entry => entry.path))
+  selectedPaths.value = selectedPaths.value.filter(path => present.has(path))
+  if (!present.has(selectionAnchor)) selectionAnchor = ''
+})
 watch([() => props.directory, () => repository.value?.root], () => {
   selectedGroup.value = ''
   selectedPaths.value = []
@@ -489,7 +516,7 @@ watch([() => props.directory, () => repository.value?.root], () => {
                 <div v-for="entry in group.entries" :key="entry.path" class="git-row">
                   <button type="button" class="git-file list-row" :title="entry.path"
                     :aria-label="'查看' + group.label + '差异 ' + entry.path"
-                    :aria-pressed="selectedGroup === group.id && selectedPaths.includes(entry.path)"
+                    :aria-pressed="selectedRow(group, entry)"
                     @click="pickEntry($event, group, entry)"
                     @contextmenu.prevent="showFileMenu($event, group, entry)"
                     @keydown.shift.f10.prevent="showFileMenu($event, group, entry)"
@@ -499,14 +526,15 @@ watch([() => props.directory, () => repository.value?.root], () => {
                     <i class="git-mark" :title="labels[group.staged ? entry.index : gitMark(entry)]"
                       :data-kind="group.staged ? entry.index : gitMark(entry)">{{ group.staged ? entry.index : gitMark(entry) }}</i>
                   </button>
-                  <button v-if="!group.staged" type="button" class="git-icon" title="放弃变更…"
-                    :aria-label="'放弃变更 ' + entry.path" :disabled="!!busy || entry.conflict"
-                    @click="openAction('discard', [entry])">
+                  <button v-if="!group.staged" type="button" class="git-icon" :title="rowTitle('放弃变更', group, entry) + '…'"
+                    :aria-label="'放弃变更 ' + entry.path" :aria-description="rowTitle('放弃变更', group, entry)" :disabled="!!busy || entry.conflict"
+                    @click="rowAction('discard', group, entry)">
                     <Undo2 :size="15" />
                   </button>
-                  <button type="button" class="git-icon" :title="group.staged ? '取消暂存' : '暂存'"
+                  <button type="button" class="git-icon" :title="rowTitle(group.staged ? '取消暂存' : '暂存', group, entry)"
+                    :aria-description="rowTitle(group.staged ? '取消暂存' : '暂存', group, entry)"
                     :aria-label="(group.staged ? '取消暂存 ' : '暂存 ') + entry.path" :disabled="!!busy || entry.conflict"
-                    @click="run(group.staged ? 'unstage' : 'stage', { path: entry.path })">
+                    @click="rowAction(group.staged ? 'unstage' : 'stage', group, entry)">
                     <component :is="group.staged ? Minus : Plus" :size="15" />
                   </button>
                 </div>
@@ -595,6 +623,7 @@ watch([() => props.directory, () => repository.value?.root], () => {
           <template v-else>
             <template v-if="actionEntries.length">
               <p class="git-note" v-if="actionMode === 'discard'">
+                <strong v-if="actionEntries.length > 1">将放弃 {{ actionEntries.length }} 个文件的变更。</strong>
                 <span v-if="actionEntries.some((entry) => entry.worktree !== '?')">已修改的文件将恢复到暂存区版本。</span>
                 <span v-if="actionEntries.some((entry) => entry.worktree === '?')">选中的未跟踪文件将被永久删除。</span>
               </p>

@@ -275,6 +275,23 @@ footer,
 .menus > div {
   position: relative;
 }
+.about-chert {
+  width: min(328px, calc(100vw - 40px));
+  padding: 26px 32px 24px;
+  background: var(--popup-bg);
+  color: var(--title);
+  border: 1px solid var(--popup-border);
+  border-radius: 14px;
+  box-shadow: var(--popup-shadow);
+  text-align: center;
+}
+.about-chert::backdrop { background: #0f172a40; }
+.about-chert button { position: absolute; top: 10px; right: 10px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; }
+.about-chert h2 { margin: 4px 0 18px; font-size: 19px; }
+.about-chert dl { display: grid; gap: 10px; margin: 0; padding-top: 16px; border-top: 1px solid var(--fine); }
+.about-chert dl div { display: flex; justify-content: space-between; }
+.about-chert dt { color: var(--muted); }
+.about-chert dd { margin: 0; font-weight: 500; user-select: text; }
 .menu-trigger {
   height: 32px;
   padding: 0 12px;

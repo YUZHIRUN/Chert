@@ -5,6 +5,32 @@
 
 简体中文桌面代码编辑器。Dev 从原生版提交 `b871eb11a0` 分出，使用 Electron、Vue、CodeMirror 6 和 Rust 构建。原生版及完整功能取舍记录位于 master。
 
+## Windows x64 独立版
+
+Chert 0.1.0 正式版，作者 YUZHIRUN。可从应用菜单栏的「关于」查看版本和作者。
+
+安装版按当前用户安装。便携版需完整解压到可写目录，启动 `Chert\Chert.exe`，配置保存在程序旁的 `data`。便携版迁移时请妥善保管该目录，其中可能包含会话和信任记录。安装版升级前先卸载旧版，卸载会保留用户配置。当前验证包未签名。
+
+Windows 发行版的 Electron 主程序和子进程使用 `Chert.exe`，文件服务、内置终端宿主和 Git 辅助进程共用 `resources\tools\chert-core.exe`，各自独立运行。Git 命令仍由用户安装的 `git.exe` 执行。内置 clangd 以独立子进程 `resources\tools\clangd.exe` 运行，文件描述为 Chert C/C++ Language Service (clangd)。手动选择的外部工具沿用原路径。勾选用户 PATH 只会添加安装根目录，可用 `Chert.exe` 启动。
+
+两种版本都包含 Electron 运行时、Release 文件服务、clangd 和内置头文件，用户无需安装 Rust 或 Node.js。Git、clang-format、Python 解释器和 IAR 编译器等按使用的功能另备。
+
+安装向导随 Windows 应用主题选择「柔纸白」或「墨石」，右上角可以临时切换。通过「更多选项」选择桌面快捷方式、资源管理器右键菜单、用户 PATH 和文件关联。注册文件类型后，可从完成页进入 Windows 的「默认应用」逐项选择 Chert。已有的默认应用继续生效，选择 Chert 后对应类型才使用 Chert 的文档图标。便携版不注册系统集成。
+
+「更多选项 → 文件关联」按源码与脚本、配置与工程、文档与表格、图片、固件五组选择。交互安装时，五组文件关联、桌面快捷方式、右键菜单和用户 PATH 均默认勾选，可按需取消。静默安装 `/S` 只添加开始菜单和卸载入口。文件关联清单来自语言定义和工程树的文件类型，包含 IAR 工程入口，不包含压缩包或数据库文件。
+
+### 制作与复验
+
+在 Windows x64 开发环境安装依赖、Visual Studio C++ x86/x64 构建工具、Windows SDK 和 NSIS 3，准备含 `bin/clangd.exe`、`lib/clang/<主版本>/include`、`LICENSE.TXT` 的 LLVM 发行目录。默认读取 `target/tools/clangd` 和系统 NSIS，也可通过 `CHERT_LLVM_DIR` 和 `CHERT_NSIS` 分别指定发行目录、`makensis.exe`。运行 `npm run package:windows` 生成 `artifacts/windows` 下的安装包、便携 ZIP 和 SHA-256 清单。打包时使用开发依赖中的 Electron 离线生成图标和山景，向导运行时只用 NSIS 和 Windows 原生组件。
+
+在未安装 Chert 的 Windows 桌面运行 `powershell.exe -NoProfile -File checks/windows-installer.ps1 -Package "<安装包路径>"`，检查两种主题下按住按钮时的画面和键盘操作。测试结束后自动取消安装。
+
+在全选文件关联的测试安装上运行 `node checks/windows-associations.mjs "<安装目录>\Chert.exe"`，检查注册清单、图标尺寸和独立文件打开。这个命令不会更改 Windows 默认应用。
+
+将两个版本安装或解压到独立测试目录，运行 `npm run test:windows-release -- "<安装目录>\Chert.exe" "<解压目录>\Chert\Chert.exe"`。测试仅写临时样例。首次启动的便携副本会在自身目录创建测试配置，已有配置则另用临时用户目录。在两个路径之前加 `--welcome` 可单测新配置下的欢迎页和随后三次复开。工程复测可为 `checks/language-performance.mjs` 设置 `CHERT_PERF_EXE`，通过 `CHERT_TEST_PYTHON` 和 `CHERT_TEST_GIT` 按需提供解释器和 Git 所在目录。
+
+## 开发版
+
 开发环境需要 Node.js 22.12+、npm、Rust stable 和系统 C/C++ 链接器。Windows 需要 Visual Studio C++ 构建工具。首次运行 `npm ci`，之后运行 `npm start`。Windows 也可双击“启动开发版.cmd”。可在命令行运行 `npm start -- <工程路径> <文件路径>`。源码无变化时启动器会直接打开已构建的开发版。按 F12 查询 C/C++ 定义时使用本机 clangd，可通过 CHERT_CLANGD 指定可执行文件，在开发目录 target/tools/clangd/bin 提供 clangd，或将它加入 PATH；真实工程应提供 compile_commands.json。
 
 打开工程和 C/C++ 文件后，clangd 会自动寻找编译数据库。可在「工作台设置 → C/C++」中选择构建生成的 compile_commands.json，按工程切换或记住配置。设置页显示 clangd 实际加载的文件路径，状态栏显示当前分析结果。

@@ -15,7 +15,7 @@ function run(command, args, options = {}) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
-function buildCore() {
+function buildCore(release = false) {
   if (!windows) return run('cargo', ['build', '--locked'])
   const directories = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
   directories.push(join(process.env.CARGO_HOME || join(homedir(), '.cargo'), 'bin'))
@@ -25,6 +25,14 @@ function buildCore() {
   if (!cargo) {
     console.error('构建 Chert 后端需要 Rust。请安装 Rust stable，或将 cargo.exe 所在的目录加入 PATH 后重试。')
     process.exit(1)
+  }
+  const args = ['build', '--locked']
+  const env = { ...process.env }
+  if (release) {
+    args.push('--release', '--target', 'x86_64-pc-windows-msvc')
+    // Clean Windows installations may not have the Visual C++ redistributable.
+    env.RUSTFLAGS = [env.RUSTFLAGS, '-C target-feature=+crt-static'].filter(Boolean).join(' ')
+    env.CARGO_PROFILE_RELEASE_STRIP = 'symbols'
   }
   if (!process.env.VCToolsInstallDir) {
     const locator = join(
@@ -40,14 +48,14 @@ function buildCore() {
       const architecture = process.arch === 'arm64' ? 'arm64' : 'amd64'
       // VsDevCmd can replace PATH, so keep the resolved Cargo path across the call.
       return run('cmd.exe', ['/d', '/c',
-        'call "%CHERT_BUILD_VS_SETUP%" -no_logo -arch=' + architecture + ' && "%CHERT_BUILD_CARGO%" build --locked',
+        'call "%CHERT_BUILD_VS_SETUP%" -no_logo -arch=' + architecture + ' && "%CHERT_BUILD_CARGO%" ' + args.join(' '),
       ], {
         windowsVerbatimArguments: true,
-        env: { ...process.env, CHERT_BUILD_CARGO: cargo, CHERT_BUILD_VS_SETUP: setup },
+        env: { ...env, CHERT_BUILD_CARGO: cargo, CHERT_BUILD_VS_SETUP: setup },
       })
     }
   }
-  run(cargo, ['build', '--locked'])
+  run(cargo, args, { env })
 }
 
 function newest(path) {
@@ -56,6 +64,18 @@ function newest(path) {
   return readdirSync(path).reduce(
     (last, name) => Math.max(last, newest(join(path, name))), info.mtimeMs,
   )
+}
+
+function buildAssets(shell, ui, manifest) {
+  if (shell) run(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'])
+  if (ui) run(process.execPath, [join(require.resolve('vite/package.json'), '../bin/vite.js'), 'build'])
+  if (manifest) writeLanguageRelease()
+}
+
+export function buildWindowsRelease() {
+  if (!windows || process.arch !== 'x64') throw Error('请在 Windows x64 环境构建发行版。')
+  buildCore(true)
+  buildAssets(true, true, true)
 }
 
 export function buildDevelopmentApp({ onlyIfNeeded = false } = {}) {
@@ -83,9 +103,7 @@ export function buildDevelopmentApp({ onlyIfNeeded = false } = {}) {
     'backend/queries/UPSTREAM.md', 'backend/queries/doxygen/LICENSE'], ['dist/language-packages.json', 'dist/language-core-licenses.txt'])
   if (!core && !manifest) return
   if (core) buildCore()
-  if (shell) run(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'])
-  if (ui) run(process.execPath, [join(require.resolve('vite/package.json'), '../bin/vite.js'), 'build'])
-  if (manifest) writeLanguageRelease()
+  buildAssets(shell, ui, manifest)
   writeFileSync(stamp, '')
   // An input edited during the build must still be newer than the successful build stamp.
   utimesSync(stamp, started, started)

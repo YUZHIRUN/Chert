@@ -10,13 +10,16 @@ import { createInterface } from 'node:readline'
 import executablePath from 'electron'
 import { fixtureElectron as electron } from './fixture-electron.mjs'
 import { sourceDirectory } from './bundle-fixtures.mjs'
+import { quietRelease, releaseEnvironment } from './windows-release.mjs'
 
 const [label, studio, uds, rounds = '3', selection = 'edit,iar,python,vue,mixed'] = process.argv.slice(2)
 assert.ok(process.platform === 'win32' && /^[\w-]+$/.test(label ?? '') && studio && uds && /^[1-9]$/.test(rounds),
   'node checks/language-performance.mjs <label> <MicaStudio> <1_UDS_TOOL> [rounds] [edit,iar,python,vue,mixed | search | updates | windows | large] [--verify-release] [--acceptance]')
 const acceptance = process.argv.includes('--acceptance')
 const output = resolve(acceptance ? 'artifacts/r14' : 'artifacts/r126', label)
-const entry = resolve(process.env.CHERT_PERF_APP ?? '.')
+const packaged = process.env.CHERT_PERF_EXE
+const coreName = 'chert-core'
+const entry = resolve(packaged ?? process.env.CHERT_PERF_APP ?? '.')
 const root = resolve(studio)
 const iar = join(root, 'SampleProject_S32K324/IAR')
 const originalDatabase = join(iar, '.chert/compile/Debug/compile_commands.json')
@@ -26,13 +29,22 @@ const sources = {
   python: resolve(uds, 'CommonClass/CommonFuncs.py'),
   vue: join(root, 'apps/web/src/components/dialogs/AutosarImportDialog.vue'),
 }
-const env = { ...process.env }
-delete env.ELECTRON_RUN_AS_NODE
 const elapsed = start => Math.round(performance.now() - start)
 const profile = await mkdtemp(join(tmpdir(), 'chert-r126-'))
 const database = acceptance ? join(profile, 'compile_commands.json') : originalDatabase
 const generation = acceptance ? 0 : 1
-const launch = async paths => electron.launch({ executablePath, env, args: [entry, '--user-data-dir=' + profile, ...paths] })
+const env = packaged
+  ? await releaseEnvironment(profile, [process.env.CHERT_TEST_GIT, process.env.CHERT_TEST_PYTHON].filter(Boolean))
+  : { ...process.env }
+delete env.ELECTRON_RUN_AS_NODE
+const launch = async paths => {
+  const instance = await electron.launch({
+    executablePath: packaged ? entry : executablePath, env, cwd: packaged ? profile : process.cwd(),
+    args: [...(packaged ? [] : [entry]), '--user-data-dir=' + profile, ...paths],
+  })
+  if (packaged) await quietRelease(instance)
+  return instance
+}
 const choose = (app, path) => app.evaluate(({ dialog }, path) => {
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
 }, path)
@@ -40,6 +52,10 @@ const choose = (app, path) => app.evaluate(({ dialog }, path) => {
 async function prepare() {
   const app = await launch([])
   try {
+    if (packaged) {
+      assert.ok(await app.evaluate(({ app }) => app.isPackaged))
+      assert.equal(await app.evaluate(() => process.execPath.toLowerCase()), entry.toLowerCase())
+    }
     const page = await app.firstWindow()
     await page.waitForFunction(() => !!window.chert)
     await choose(app, sourceDirectory)
@@ -73,11 +89,14 @@ async function counters(pid) {
 }
 
 async function sample(app) {
-  const pid = app.process().pid
+  // Playwright may wrap the installed executable with cmd.exe on Windows.
+  const pid = packaged ? await app.evaluate(() => process.pid) : app.process().pid
   const processes = await counters(pid)
-  assert.ok(processes.some(item => item.pid === pid) && processes.some(item => item.name === 'chert-core'))
+  if (packaged) assert.ok(!processes.some(item => /^(node|npm|rustc|rustup|cargo)$/i.test(item.name)))
+  const core = processes.find(item => item.parent === pid && item.name.toLowerCase() === coreName)
+  assert.ok(processes.some(item => item.pid === pid) && core, '未找到主进程或文件服务')
   assert.ok(processes.every(item => item.privateWorkingSetBytes >= 0 && Number.isFinite(item.cpuMs)), '缺少进程计数器')
-  return { mib: Math.round(processes.reduce((sum, item) => sum + item.privateWorkingSetBytes, 0) / 1048576), processes }
+  return { mib: Math.round(processes.reduce((sum, item) => sum + item.privateWorkingSetBytes, 0) / 1048576), processes, core }
 }
 
 async function ready(page, id) {
@@ -511,10 +530,14 @@ async function measure(id, round) {
     if (acceptance || id !== 'edit') await wait(10000)
     const closed = await sample(app)
     result.closed = closed.mib
-    owned = closed.processes.filter(item => item.name === 'chert-core' || item.name === 'clangd' || item.name === 'node')
+    const core = closed.core
+    owned = closed.processes.filter(item => item === core || item.name === 'clangd' || item.name === 'node' ||
+      (packaged && item.parent === core.pid && /^Chert$/i.test(item.name)))
     if (process.argv.includes('--verify-release')) {
-      assert.ok(active.processes.some(item => item.name === 'chert-core'))
-      assert.deepEqual(owned.filter(item => item.name !== 'chert-core'), [], '关闭后仍有语言服务器')
+      const service = active.core
+      if (packaged && first === 'python')
+        assert.ok(active.processes.some(item => item.parent === service.pid && /^Chert$/i.test(item.name)), '未使用内置运行时')
+      assert.deepEqual(owned.filter(item => item !== core), [], '关闭后仍有语言服务器')
       assert.ok(!await app.evaluate(({ app }) => app.getAppMetrics().some(item =>
         item.name === 'Chert Vue Language Tools' || item.serviceName === 'Chert Vue Language Tools')), 'Vue 未回收')
     }

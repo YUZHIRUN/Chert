@@ -25,7 +25,7 @@ if ($Stream) {
     }
     exit
 }
-$processes=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name)
+$processes=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,ExecutablePath)
 $known=[Collections.Generic.HashSet[int]]::new()
 [void]$known.Add($RootProcess)
 do {
@@ -43,7 +43,7 @@ if (-not $InventoryOnly) {
 $result=@(foreach($process in $processes){
     $number=[int]$process.ProcessId
     if($known.Contains($number)){
-        [pscustomobject]@{name=$process.Name;pid=$number;privateWorkingSetBytes=$memory[$number]}
+        [pscustomobject]@{name=$process.Name;pid=$number;parent=$process.ParentProcessId;path=$process.ExecutablePath;privateWorkingSetBytes=$memory[$number]}
     }
 })
 ConvertTo-Json -InputObject $result -Compress

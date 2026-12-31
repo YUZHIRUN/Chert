@@ -69,6 +69,7 @@ import {
 import { editorCommands } from './editorCommandList.js'
 import { gitProblem, useGitWorkspace } from './gitWorkspace.js'
 import flintMark from './chert-flint.svg'
+import { author, version, productName } from '../package.json'
 import FileTree from './FileTree.vue'
 import ProblemsPanel from './ProblemsPanel.vue'
 import AgentIcon from './AgentIcon.vue'
@@ -220,6 +221,7 @@ const pos = computed(() => focusedGroup.value.position)
 const tabMenu = ref(null)
 const codeMenu = shallowRef(null)
 const switcher = ref(null)
+const aboutDialog = ref(null)
 const switchEntries = ref([])
 const switchIndex = ref(0)
 let releaseToSwitch = false
@@ -3234,6 +3236,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
+        <button class="menu-trigger" type="button" aria-haspopup="dialog"
+          @click="menu = ''; aboutDialog.showModal()">关于</button>
       </nav>
       <div class="drag" @dblclick="api.maximize()"></div>
       <button v-if="root && showProjectTitle" class="project-chip" :title="roots.join('\n')"
@@ -3872,6 +3876,17 @@ onBeforeUnmount(() => {
         </button>
       </template>
     </div>
+    <dialog ref="aboutDialog" class="about-chert" aria-labelledby="about-title">
+      <form method="dialog">
+        <button type="submit" aria-label="关闭关于" autofocus><X :size="16" /></button>
+      </form>
+      <img :src="flintMark" alt="" width="64" height="64" />
+      <h2 id="about-title">关于 {{ productName }}</h2>
+      <dl>
+        <div><dt>版本</dt><dd>{{ version }} · 正式版</dd></div>
+        <div><dt>作者</dt><dd>{{ author }}</dd></div>
+      </dl>
+    </dialog>
     <dialog
       ref="switcher"
       tabindex="-1"

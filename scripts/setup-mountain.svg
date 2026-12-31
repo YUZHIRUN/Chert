@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="615" height="1044" viewBox="0 0 210 354" preserveAspectRatio="xMidYMid slice">
+  <style>
+    svg {
+      --sky:url(#cs-sky);--glow:url(#cs-sun);--lake:url(#cs-lake);--night:0;
+      --orb:#fffdf3;--cloud:#ffffff9c;--snow:#f8fcfa;--far:#adcdda;--mount:#83b1cb;
+      --facet:#e1f3fa;--shade:#6ba0bf;--mount2:#85bad1;--facet2:#ecf7f8;--ridge:#478bb4;
+      --shade2:#72adcb;--haze:#619dbd;--shine:#fcfbeb;--water:#ffffff80;--near:#236996;
+      --near2:#15527b;--cliff:#154f76;--stone:#103859;--front:#103f65;--shadowrock:#0d304f;--inkrock:#0c2944;
+      --wordmark:#0e4368;
+    }
+    svg.night {
+      --sky:url(#cs-dusk);--glow:url(#cs-moon);--lake:url(#cs-nlake);--night:1;
+      --orb:#e5f6ff;--cloud:#acd8f423;--snow:#b7d6ee;--far:#48789c;--mount:#295881;
+      --facet:#77b8db;--shade:#214775;--mount2:#43789f;--facet2:#c4e7f6;--ridge:#1d4d7a;
+      --shade2:#468cbc;--haze:#2e6487;--shine:#caebf6;--water:#91dafa99;--near:#123858;
+      --near2:#092b4a;--cliff:#0c2a49;--stone:#081b30;--front:#0c233d;--shadowrock:#071728;--inkrock:#060f1c;
+      --wordmark:#eef7fe;
+    }
+  </style>
+  <defs>
+    <linearGradient id="cs-sky" x2="0" y2="1"><stop stop-color="#c3dfef"/><stop offset=".45" stop-color="#eaf2f1"/><stop offset=".62" stop-color="#fff5de"/><stop offset="1" stop-color="#bfd8e1"/></linearGradient>
+    <linearGradient id="cs-dusk" x2="0" y2="1"><stop stop-color="#0a203a"/><stop offset=".42" stop-color="#1a4465"/><stop offset=".64" stop-color="#5689a4"/><stop offset="1" stop-color="#15344f"/></linearGradient>
+    <radialGradient id="cs-sun"><stop stop-color="#fffad9" stop-opacity=".86"/><stop offset="1" stop-color="#fffad9" stop-opacity="0"/></radialGradient>
+    <radialGradient id="cs-moon"><stop stop-color="#b6e6ff" stop-opacity=".3"/><stop offset="1" stop-color="#b6e6ff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="cs-lake" x2=".16" y2="1"><stop stop-color="#e4f2f0"/><stop offset=".48" stop-color="#89c3d4"/><stop offset="1" stop-color="#207da9"/></linearGradient>
+    <linearGradient id="cs-nlake" x2=".16" y2="1"><stop stop-color="#9bd7ec"/><stop offset=".42" stop-color="#236899"/><stop offset="1" stop-color="#0e2544"/></linearGradient>
+  </defs>
+  <path fill="var(--sky)" d="M0 0h210v354H0z"/>
+  <circle cx="147" cy="114" r="105" fill="var(--glow)"/>
+  <circle cx="147" cy="114" r="21" fill="var(--orb)"/>
+  <g fill="#dcf3ff" opacity="var(--night)">
+    <circle cx="35" cy="97" r=".8"/><circle cx="114" cy="74" r="1"/><circle cx="177" cy="39" r=".85"/><circle cx="195" cy="94" r=".6"/><circle cx="150" cy="18" r=".65"/><circle cx="81" cy="129" r=".95"/><circle cx="11" cy="142" r=".6"/><circle cx="57" cy="67" r=".7"/><circle cx="108" cy="116" r=".55"/><circle cx="139" cy="51" r=".45"/><circle cx="51" cy="127" r=".7"/><circle cx="13" cy="114" r=".8"/><circle cx="75" cy="105" r=".4"/><circle cx="95" cy="90" r=".5"/>
+    <path d="m76 82 .7 2.4L79 85l-2.3.6L76 88l-.6-2.4L73 85l2.4-.6zm105-18 .6 2.5 2.4.5-2.4.6-.6 2.4-.6-2.4-2.4-.6 2.4-.5z"/>
+  </g>
+  <g fill="var(--cloud)">
+    <path d="M-4 118 18 117l16-4 19 2 30 .4-38 2.3zM88 135l48-3 28-6 12 1 39-7v9l-42 2-31 4z"/>
+    <path opacity=".68" d="M-4 99 15 97l11 1 33-1-63 4zm106 44 71-5 44-7v3l-44 7zM67 152l35-4 25 1-21 1z"/>
+  </g>
+  <path fill="var(--far)" d="m0 185 14-12 30 15 16-2 13-13 12-4 14-11 15 10 7-3 18 14 14-6 12 8 16-18 29-11v96H0Z"/>
+  <path fill="var(--snow)" d="m81 173 18-15 15 10-10-2-3 4-3-5-10 8 2-4zm31 4 9-12 18 14-18-9 1 6-4-3z"/>
+  <path fill="var(--mount)" d="m0 140 19 10 11-3 26 17 11 2 23 24 11 4 25 21 23 10 61 3v35H0Z"/>
+  <path fill="var(--facet)" d="m0 140 19 10 11-3 26 17 11 2 23 24-30-20-14-1-19-14-8 2zm48 29 14 3 24 24-23-15-8-2zm38 24 15 1 25 21-24-16z"/>
+  <path fill="var(--shade)" d="M0 156 45 172 60 201l-32-14-9 6L0 192Zm43 18 43 24 36 28-37-12-18-19z"/>
+  <path fill="var(--mount2)" d="m210 127-19 25-16 9-25 31-16 7-19 18-25 13 120 8Z"/>
+  <path fill="var(--facet2)" d="m210 127-19 25-16 9-25 31-16 7-19 18 24-16 4 1 14-9 21-24-6 10 18-17-6 1 10-7z"/>
+  <path fill="var(--ridge)" d="m210 159-18 24-9 4-17 20-21 9-28 18 93 14Z"/>
+  <path fill="var(--shade2)" d="m210 159-18 24-9 4-17 20-21 9-28 18 24-9 24-14 12-3 20-22-5 10z"/>
+  <path fill="var(--haze)" d="m0 191 17 3 19 4 35 17 34 6 27 10 16 9H0Z"/>
+  <path fill="var(--lake)" d="M0 235h210v119H0z"/>
+  <path fill="var(--shine)" d="m85 236 90 1-22 1-6 2 39 1-67 2 25 1-37 1 32 1 16 2-43 1 28 2-60 1 35-3-19-2 21-3-29-1 36-3-6-2z"/>
+  <path fill="var(--water)" d="m98 255 32-2 22 2-35 1zm-27 9 77-6 10 1-54 4zm53 5 19-2 42 2-53 1zm-102 6 82-3-55 4zm73 7 66-7 7 1-47 6zm-54 8 68-4-61 6zm34 14 81-7-33 5z"/>
+  <path fill="var(--ridge)" d="m0 183 30 13 10 14 15 5 19 10 33 10H0Z"/>
+  <path fill="var(--near)" d="m210 205-18 6-11 8-23 5-12 7-20 5 28 2 56-1ZM0 209l18 6 15 5 19 12 21 5 14 4 20 2-107 3Z"/>
+  <path fill="var(--near2)" d="m210 222-20 7-16 7-24 4 12 2 21-1 11 4-33 9-26 5 41 4 34-3Z"/>
+  <path fill="var(--cliff)" d="m0 220 18 4 14 14 18 3 17 9 22 5-26 1 22 2-45 6 27 6-67-4Z"/>
+  <path fill="var(--ridge)" d="m0 252 28 14 24 4 23 9 21 1 21 8-52 2-65-3Z"/>
+  <path fill="var(--cliff)" d="m210 254-41 15-6 6-28 3-16 8-12 3 22 2-10 4-39 14-63 14L0 354h210Z"/>
+  <path fill="var(--stone)" d="m210 268-34 10-30 16-11 1-27 11-18 12-40 13L0 354h210Z"/>
+  <path fill="var(--front)" d="M0 252 38 277l17 5 20 20 14 3 31 29 43 20H0Z"/>
+  <path fill="var(--shadowrock)" d="m0 273 31 10 33 27 24 12 23 32H0Zm210 24-30 26-25 7-33 24h88Z"/>
+  <path fill="var(--inkrock)" d="m0 308 34 12 27 18 29 16H0Zm210 16-11 5-17 16-24 9h52Z"/>
+  <g transform="translate(20 22) scale(.66)"><!-- flint --></g>
+  <text x="53" y="40.5" fill="var(--wordmark)" font-family="Segoe UI, sans-serif" font-size="14.5" font-weight="700" letter-spacing="1.25">CHERT</text>
+</svg>

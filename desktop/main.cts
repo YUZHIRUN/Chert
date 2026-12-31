@@ -10,7 +10,7 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from 'electron'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { Worker } from 'node:worker_threads'
 import { writeFile, rename, rm, mkdir, realpath, stat, open as openHandle } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -30,6 +30,20 @@ import { formatCppDocument } from './formatting.cjs'
 import { WindowSession, blankWindow, readWindows, type SavedWindow } from './session.cjs'
 
 app.setName('Chert')
+if (app.isPackaged && process.platform === 'win32') {
+  app.setAppUserModelId('Chert.Workbench')
+  if (!app.commandLine.hasSwitch('user-data-dir') && existsSync(join(process.resourcesPath, 'portable'))) {
+    const directory = join(dirname(process.execPath), 'data')
+    try {
+      mkdirSync(directory, { recursive: true })
+      app.setPath('userData', directory)
+      app.setPath('sessionData', directory)
+    } catch (error) {
+      dialog.showErrorBox('无法打开便携版', '请将 Chert 解压到可写目录后再启动。\n' + String(error))
+      app.exit(1)
+    }
+  }
+}
 protocol.registerSchemesAsPrivileged([{
   scheme: 'chert-mode', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
 }])
@@ -1407,7 +1421,9 @@ function makeWindow(record: SavedWindow, paths: string[], files: string[] = [], 
     minWidth: 740,
     minHeight: 480,
     frame: false,
-    icon: join(app.getAppPath(), 'dist', 'chert-window.png'),
+    icon: app.isPackaged && process.platform === 'win32'
+      ? join(process.resourcesPath, 'Chert.ico')
+      : join(app.getAppPath(), 'dist', 'chert-window.png'),
     show: false,
     backgroundColor: '#f3f5f8',
     webPreferences: {

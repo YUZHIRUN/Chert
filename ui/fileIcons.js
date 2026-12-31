@@ -1,6 +1,6 @@
 export const fileGlyphAppearance = Symbol('fileGlyphAppearance')
 
-const fileTypes = [
+export const fileTypes = [
   ['javascript', 'amber', 'JS', 'js mjs cjs'],
   ['typescript', 'blue', 'TS', 'ts mts cts'],
   ['jsx', 'aqua', 'jsx', 'jsx'],
@@ -10,10 +10,10 @@ const fileTypes = [
   ['c', 'aqua', 'C', 'c'],
   ['cpp', 'blue', 'C++', 'cc cpp cxx'],
   ['header', 'lilac', 'H', 'h hh hpp hxx'],
-  ['csharp', 'lilac', 'C#', 'cs'],
+  ['csharp', 'lilac', 'C#', 'cs csx'],
   ['java', 'copper', 'JV', 'java'],
   ['swift', 'copper', 'SW', 'swift'],
-  ['php', 'lilac', 'PH', 'php'],
+  ['php', 'lilac', 'PH', 'php phtml'],
   ['ruby', 'rose', 'RB', 'rb'],
   ['vue', 'mint', 'V', 'vue'],
   ['html', 'copper', 'markup', 'html htm'],
