@@ -54,7 +54,13 @@ export async function deepseekExecutable(paths: string[], roots: string[], roami
 type Packet = Record<string, any>
 
 export function deepSeekWallets(result: Packet) {
-  if (result?.error === 'login') throw Error('请在「配置 DeepSeek」中检查登录或官方 API 密钥。')
+  if (result?.error === 'signedOut') throw Error('未登录或登录已失效')
+  if (result?.error === 'missingKey') throw Error('未配置官方 API 密钥')
+  if (result?.error === 'invalidKey') throw Error('API 密钥无效')
+  if (result?.error === 'forbidden') throw Error('无权查询余额（403）')
+  if (result?.error === 'rateLimited') throw Error('请求过于频繁，请稍后重试')
+  if (result?.error === 'timeout') throw Error('连接超时，请重试')
+  if (result?.error === 'unavailable') throw Error('查询失败，请检查网络或稍后重试')
   if (result?.error === 'unsupported') throw Error('当前 DeepSeek CLI 未提供余额服务，请更新 CLI。')
   if (!Array.isArray(result?.wallets) || !result.wallets.length || result.wallets.length > 12)
     throw Error('无法读取 DeepSeek 余额，请检查网络和 CLI 版本。')
@@ -69,14 +75,10 @@ export function deepSeekWallets(result: Packet) {
   })
 }
 
-export async function readDeepSeekBalance(program: string, entry: string | undefined, model: string, signal: AbortSignal) {
+async function requestBalance(program: string, entry: string | undefined, route: string, signal: AbortSignal) {
   if (!isAbsolute(program) || !entry || !isAbsolute(entry)) throw Error('找不到 DeepSeek Harness CLI。')
   signal.throwIfAborted()
-  let route
-  try { route = JSON.parse(model)?.[0] } catch { route = undefined }
-  if (route !== 'deepseek-account' && route !== 'deepseek-official')
-    throw Error('仅 DeepSeek 官方账户和官方 API 支持查询余额。')
-  const result = await new Promise<Packet>((resolve,reject) => {
+  return new Promise<Packet>((resolve,reject) => {
     const child = fork(join(__dirname, 'deepseekBalance.cjs'), [entry,route], {
       execPath:program, execArgv:[], cwd:homedir(), stdio:['pipe','ignore','ignore','ipc'],
       env:{...process.env, DSH_TELEMETRY_DISABLED:'1', DSH_PERMISSION_MODE:'read-only'},
@@ -107,7 +109,34 @@ export async function readDeepSeekBalance(program: string, entry: string | undef
     child.once('error', () => finish('无法启动 DeepSeek 余额查询。'))
     child.once('exit', () => finish('DeepSeek 余额查询已退出，请检查 CLI 版本。'))
   })
-  return deepSeekWallets(result)
+}
+
+function connection(result: Packet, success: string) {
+  try {
+    return {ok:true, message:success, balances:deepSeekWallets(result), available:result.available === false ? false : undefined}
+  } catch (error) {
+    return {ok:false, message:error instanceof Error ? error.message : '验证失败', balances:[]}
+  }
+}
+
+export async function verifyDeepSeek(cli: DeepSeekCli, signal: AbortSignal) {
+  const result = await requestBalance(cli.program, cli.args[0], 'verify', signal)
+  return {account:connection(result.account ?? result, '已登录'), api:connection(result.api ?? result, '密钥有效')}
+}
+
+export async function readDeepSeekBalance(program: string, entry: string | undefined, model: string, signal: AbortSignal) {
+  let route
+  try { route = JSON.parse(model)?.[0] } catch { route = undefined }
+  if (route !== 'deepseek-account' && route !== 'deepseek-official')
+    throw Error('仅 DeepSeek 官方账户和官方 API 支持查询余额。')
+  const result = await requestBalance(program, entry, route, signal)
+  if (route === 'deepseek-account') return {balances:deepSeekWallets(result), plan:'账号'}
+  const api = connection(result, '密钥有效')
+  if (api.ok) return {balances:api.balances, plan:'API', notice:api.available === false ? 'API 余额不足。' : ''}
+  const account = connection(await requestBalance(program,entry,'deepseek-account',signal), '已登录')
+  if (!account.ok) throw Error(api.message + '。账号查询失败，' + account.message)
+  return {balances:account.balances, plan:'账号', fallback:true,
+    notice:api.message + '。仅显示账号余额，当前模型仍使用 API。'}
 }
 
 const kinds: Record<string,string> = {

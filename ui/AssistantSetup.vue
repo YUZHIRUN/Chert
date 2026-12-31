@@ -3,7 +3,7 @@ import MicaSelect from './MicaSelect.vue'
 import { DEFAULT_CHAT_FONT_SIZE } from './workbenchPreferences.js'
 import { logos } from './assistantAgents.js'
 import MicaCheckbox from './MicaCheckbox.vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowRight, Check, CheckCircle2, ChevronLeft, ChevronRight, Download, ExternalLink, FileCheck2, RefreshCw, Terminal, Trash2, Copy } from '@lucide/vue'
 import { errorText } from './noticeMessage.js'
 
@@ -21,6 +21,13 @@ const info = ref(null)
 const selected = ref(props.agent)
 const choice = computed(() => info.value?.choices.find(item => item.agent === selected.value))
 const configuring = computed(() => selected.value === 'deepseek' && pending.value === 'loginCli')
+const canVerify = computed(() => selected.value === 'deepseek' && !skill.value && choice.value?.path)
+const checks = ref(null)
+const verifying = ref(false)
+const showBalances = ref(false)
+let verification = 0
+let returnTimer
+let disposed = false
 const skill = ref(false)
 const warning = ref('')
 const copied = ref(false)
@@ -35,6 +42,46 @@ const working = computed(() => ['installCli','checkCli','removeCli','loginCli'].
 const percent = computed(() => progress.value?.total ? Math.floor(progress.value.received * 100 / progress.value.total) : null)
 const size = bytes => (bytes / 1048576).toFixed(1) + ' MiB'
 let unsubscribe
+
+function resetChecks() {
+  clearTimeout(returnTimer)
+  verification++
+  verifying.value = false
+  checks.value = null
+  showBalances.value = false
+}
+
+async function verify() {
+  if (disposed || !canVerify.value || (pending.value && !configuring.value)) return
+  resetChecks()
+  const current = verification
+  verifying.value = true
+  warning.value = ''
+  try {
+    const result = await request('verifyDeepSeek')
+    if (verification === current) checks.value = result
+  } catch (error) {
+    if (verification === current) warning.value = errorText(error)
+  } finally {
+    if (verification === current) verifying.value = false
+  }
+}
+
+function returned() {
+  if (!configuring.value) return
+  clearTimeout(returnTimer)
+  returnTimer = setTimeout(verify, 300)
+}
+
+async function openKeys() {
+  try { await request('openDeepSeekKeys') }
+  catch (error) { warning.value = errorText(error) }
+}
+
+watch(canVerify, available => {
+  if (available) verify()
+  else resetChecks()
+})
 
 function select(agent) {
   selected.value = agent
@@ -78,6 +125,7 @@ async function run(action, enterprise = false) {
     } else if (action === 'loginCli') {
       const result = await api.assistant({action, agent:selected.value, enterprise})
       if (result.loggedIn) loggedIn.value = selected.value
+      if (configuring.value && progress.value) verify()
     } else {
       const result = await request(action)
       if (result.cancelled) return
@@ -99,14 +147,18 @@ function cancel() {
   request('cancelSetup').catch(error => { warning.value = errorText(error) })
 }
 onMounted(() => {
+  window.addEventListener('focus', returned)
   unsubscribe = api.onAssistantEvent(event => {
     if (event.type === 'cliProgress' && event.agent === selected.value && working.value) progress.value = event
   })
   run('setup')
 })
 onBeforeUnmount(() => {
+  disposed = true
+  window.removeEventListener('focus', returned)
   unsubscribe?.()
-  if (working.value) cancel()
+  if (working.value || verifying.value) cancel()
+  resetChecks()
 })
 </script>
 
@@ -168,7 +220,7 @@ onBeforeUnmount(() => {
               <span>设备码</span><code>{{ progress.deviceCode }}</code>
               <button @click="copyDeviceCode" :aria-label="copied ? '已复制' : '复制设备码'"><Check v-if="copied"/><Copy v-else/></button>
             </div>
-            <p v-if="configuring && progress" class="hint">首次使用请按网页提示登录或添加 API Key。已有配置可在「设置 → 模型」中更改。</p>
+            <p v-if="configuring && progress" class="hint">在网页的「设置 → 模型」中保存后，切回 Chert 自动验证。网页的绿点只表示已填写。</p>
             <p v-if="pending === 'loginCli' && selected === 'cursor'" class="hint">保留登录页。如需邮件确认，请在同一浏览器窗口的新标签页中打开最新邮件的链接。</p>
             <progress v-if="pending === 'installCli'" :value="percent ?? undefined" max="100" />
           </div>
@@ -185,7 +237,6 @@ onBeforeUnmount(() => {
             <p v-if="selected === 'trae' && !choice.path" class="hint">云端模型需个人 Lite 及以上或企业账号。</p>
             <template v-if="choice.path && selected === 'deepseek'">
               <button v-if="!configured" class="action" @click="skill = true">下一步 <ArrowRight /></button>
-              <button class="sub" @click="run('loginCli')"><ExternalLink/>配置 DeepSeek</button>
             </template>
             <template v-else-if="choice.path && choice.chat">
               <button v-if="!configured && (justInstalled !== selected || loggedIn === selected)" class="action" @click="skill = true">下一步 <ArrowRight /></button>
@@ -205,6 +256,34 @@ onBeforeUnmount(() => {
               <p v-else-if="!info.supported" class="hint">请安装本机 CLI 后重新检测。</p>
             </template>
           </div>
+          <section class="deepseek-check" v-if="canVerify && (!working || configuring)" aria-label="DeepSeek 连接">
+            <div role="status" aria-live="polite">
+              <div v-for="(name,key) in {account:'DeepSeek 账号',api:'DeepSeek API'}" :key="key" class="check-row" :data-route="key">
+                <span>{{ name }}</span>
+                <strong :class="checks && (checks[key].ok ? 'valid' : 'invalid')">{{ verifying ? '验证中…' : checks?.[key].message || '未验证' }}</strong>
+                <small v-if="checks?.[key].available === false">余额不足</small>
+                <template v-if="showBalances">
+                  <small v-for="(wallet,index) in checks?.[key].balances" :key="index">{{ wallet.name }}　{{ wallet.currency }} {{ wallet.amount }}</small>
+                </template>
+              </div>
+            </div>
+            <button v-if="checks?.account.ok || checks?.api.ok" class="link" :aria-expanded="showBalances" @click="showBalances = !showBalances">{{ showBalances ? '收起余额' : '查看余额' }}</button>
+            <div class="hint">
+              账号模型只需登录，无需填写密钥。
+              <details :open="checks?.api.ok === false">
+                <summary>如何配置 API 密钥？</summary>
+                <ol>
+                  <li>打开 <button class="link" @click="openKeys">DeepSeek 开放平台 <ExternalLink/></button>，点击「创建 API key」。名称可填 Chert，创建后复制完整密钥。</li>
+                  <li>在「配置 DeepSeek」网页中打开「设置 → 模型 → DeepSeek API」，点铅笔图标，粘贴密钥并保存。</li>
+                  <li>切回 Chert 查看验证结果。请勿将密钥发到聊天中。</li>
+                </ol>
+              </details>
+            </div>
+            <div class="check-actions">
+              <button v-if="!configuring" :disabled="!!pending" @click="run('loginCli')"><ExternalLink/>配置 DeepSeek</button>
+              <button :disabled="verifying || (!!pending && !configuring)" @click="verify"><RefreshCw/>验证连接</button>
+            </div>
+          </section>
         </template>
         <button v-if="configured && selected !== agent && choice?.path && choice.chat" class="action" :disabled="!!pending"
           @click="emit('finish', selected)">切换到 {{ choice.label }}</button>
@@ -301,4 +380,21 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--canvas); bo
 .cli-actions .login-options { margin-top: 0; }
 .cli-actions .line > button:only-child, .cli-actions > .sub { border: 1px solid var(--fine); color: var(--text); padding: 7px 10px; }
 .agent-preferences .action { margin-top: 8px; }
+.deepseek-check { margin: 10px 0; padding: 12px; border: 1px solid var(--fine); border-radius: 10px; background: var(--canvas); font-size: 12px; }
+.check-row { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 5px 10px; color: var(--text); }
+.check-row + .check-row { margin-top: 10px; }
+.check-row strong { text-align: right; font-weight: 500; color: var(--muted); }
+.check-row .valid { color: light-dark(#187346,#77d79c); }
+.check-row .invalid { color: var(--diagnostic-error); }
+.check-row small { grid-column: 1 / -1; color: var(--muted); font-size: inherit; text-align: right; font-variant-numeric: tabular-nums; }
+.deepseek-check .link { display: inline-flex; gap: 4px; padding: 0; color: var(--accent-text); font-size: inherit; }
+.deepseek-check > .link { margin-top: 8px; }
+.deepseek-check details { margin-top: 4px; }
+.deepseek-check ol { margin: 6px 0; padding-left: 18px; }
+.deepseek-check li + li { margin-top: 5px; }
+.deepseek-check .link svg { width: 12px; height: 12px; }
+.link:hover { text-decoration: underline; background: transparent; }
+.check-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.check-actions button { border: 1px solid var(--fine); color: var(--text); flex: auto; padding: 6px 4px; font-size: 12px; gap: 4px; }
+.check-actions button:last-child { color: var(--accent-text); }
 </style>
