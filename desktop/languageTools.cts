@@ -146,7 +146,11 @@ async function* registeredPython() {
 async function* candidates(name: Tool) {
   if (name === 'clangd') {
     const executable = windows ? 'clangd.exe' : 'clangd'
-    if (process.resourcesPath) yield { path: join(process.resourcesPath, 'tools', executable), source: 'Chert' }
+    if (windows && app?.isPackaged) {
+      yield { path: join(process.resourcesPath, 'clangd', 'code.exe'), source: 'Chert' }
+    } else if (process.resourcesPath) {
+      yield { path: join(process.resourcesPath, 'tools', executable), source: 'Chert' }
+    }
     yield { path: join(__dirname, '../target/tools/clangd/bin', executable), source: 'Chert' }
     if (windows && process.env.ProgramFiles)
       yield { path: join(process.env.ProgramFiles, 'LLVM/bin', executable), source: 'LLVM' }

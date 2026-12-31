@@ -63,12 +63,12 @@ async function verify(executablePath, welcomeOnly) {
   const type = portable ? 'portable' : 'installed'
   const data = join(base, 'data')
   const unseeded = portable && !welcomeOnly && !existsSync(data)
-  assert.equal(basename(executablePath), 'Chert.exe')
-  const corePath = join(base, 'resources/tools/chert-core.exe')
-  const clangdPath = join(base, 'resources/tools/clangd.exe')
+  assert.equal(basename(executablePath), 'main.exe')
+  const corePath = join(base, 'resources/tools/code.exe')
+  const clangdPath = join(base, 'resources/clangd/code.exe')
   for (const path of [corePath, clangdPath]) assert.ok(existsSync(path), path)
-  assert.ok(!existsSync(join(base, 'resources/tools/code.exe')))
-  assert.ok(!existsSync(join(base, 'resources/clangd/code.exe')))
+  assert.ok(!existsSync(join(base, 'resources/tools/chert-core.exe')))
+  assert.ok(!existsSync(join(base, 'resources/tools/clangd.exe')))
   const output = resolve('artifacts/r143')
   await mkdir(output, { recursive: true })
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'chert-release-')))
@@ -108,7 +108,7 @@ async function verify(executablePath, welcomeOnly) {
     result.electron = home.application.electron
     await wait(2000)
     result.idle = processes(home.application.pid)
-    assert.ok(result.idle.rows.some(row => row.pid === home.application.pid && row.name.toLowerCase() === 'chert.exe'))
+    assert.ok(result.idle.rows.some(row => row.pid === home.application.pid && row.name.toLowerCase() === 'main.exe'))
     assert.ok(!result.idle.rows.some(row => /^(code|chert-core|clangd)\.exe$/i.test(row.name)))
     if (!welcomeOnly) await home.page.screenshot({ path: join(output, type + '-welcome.png') })
     await instance.close()
@@ -166,7 +166,7 @@ async function verify(executablePath, welcomeOnly) {
     const servers = result.active.rows.filter(row => row.path?.toLowerCase() === clangdPath.toLowerCase())
     assert.equal(servers.length, 1, '单工程应复用同一个内置 clangd')
     assert.ok(hosts.some(host => host.pid === servers[0].parent), 'clangd 应由文件服务启动')
-    assert.ok(!result.active.rows.some(row => /^code\.exe$/i.test(row.name)))
+    assert.ok(!result.active.rows.some(row => /^clangd\.exe$/i.test(row.name)))
     await page.screenshot({ path: join(output, type + '-workbench.png') })
     await instance.close()
     instance = undefined
@@ -196,6 +196,6 @@ async function verify(executablePath, welcomeOnly) {
 if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const welcomeOnly = process.argv[2] === '--welcome'
   const paths = process.argv.slice(welcomeOnly ? 3 : 2)
-  assert.ok(paths.length, 'node checks/windows-release.mjs [--welcome] <Chert.exe> [...]')
+  assert.ok(paths.length, 'node checks/windows-release.mjs [--welcome] <main.exe> [...]')
   for (const file of paths) await verify(await realpath(file), welcomeOnly)
 }

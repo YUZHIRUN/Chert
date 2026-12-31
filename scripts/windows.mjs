@@ -15,7 +15,7 @@ import { buildWindowsRelease } from './build.mjs'
 const metadata = JSON.parse(readFileSync('package.json', 'utf8'))
 const { version, main, name, productName, author } = metadata
 const platform = 'win-x64'
-const mainExecutable = 'Chert.exe'
+const mainExecutable = 'main.exe'
 const stem = 'Chert-' + version + '-' + platform
 const output = resolve('artifacts/windows')
 const compiler = process.env.CHERT_NSIS || join(process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)', 'NSIS/makensis.exe')
@@ -103,13 +103,14 @@ function stage(root, icon) {
   runtimeModules(app)
   const core = NtExecutable.from(readFileSync('target/x86_64-pc-windows-msvc/release/chert-core.exe'))
   mkdirSync(join(resources, 'tools'), { recursive: true })
-  writeExecutable(join(resources, 'tools/chert-core.exe'), core, NtExecutableResource.from(core),
+  writeExecutable(join(resources, 'tools/code.exe'), core, NtExecutableResource.from(core),
     'Chert File Service', 'chert-core')
   const server = join(clangd, 'bin/clangd.exe')
   const major = /clangd version (\d+)/.exec(execFileSync(server, ['--version'], { encoding: 'utf8', windowsHide: true }))?.[1]
   assert.ok(major, '无法识别 clangd 版本')
   // clangd resolves its built-in headers relative to the parent of its executable directory.
-  const serverDirectory = join(resources, 'tools')
+  const serverDirectory = join(resources, 'clangd')
+  mkdirSync(serverDirectory)
   const serverImage = NtExecutable.from(readFileSync(server))
   const serverResources = NtExecutableResource.from(serverImage)
   const info = Resource.VersionInfo.fromEntries(serverResources.entries)[0] ?? Resource.VersionInfo.createEmpty()
@@ -118,7 +119,7 @@ function stage(root, icon) {
   })
   info.outputToResourceEntries(serverResources.entries)
   serverResources.outputResource(serverImage)
-  writeFileSync(join(serverDirectory, 'clangd.exe'), Buffer.from(serverImage.generate()))
+  writeFileSync(join(serverDirectory, 'code.exe'), Buffer.from(serverImage.generate()))
   const headers = join('lib/clang', major, 'include')
   copy(join(clangd, headers), join(resources, headers))
   copy(join(clangd, 'LICENSE.TXT'), join(resources, 'tools/LLVM-LICENSE.txt'))

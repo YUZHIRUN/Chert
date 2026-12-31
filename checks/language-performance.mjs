@@ -18,7 +18,7 @@ assert.ok(process.platform === 'win32' && /^[\w-]+$/.test(label ?? '') && studio
 const acceptance = process.argv.includes('--acceptance')
 const output = resolve(acceptance ? 'artifacts/r14' : 'artifacts/r126', label)
 const packaged = process.env.CHERT_PERF_EXE
-const coreName = 'chert-core'
+const coreName = packaged ? 'code' : 'chert-core'
 const entry = resolve(packaged ?? process.env.CHERT_PERF_APP ?? '.')
 const root = resolve(studio)
 const iar = join(root, 'SampleProject_S32K324/IAR')
@@ -532,11 +532,11 @@ async function measure(id, round) {
     result.closed = closed.mib
     const core = closed.core
     owned = closed.processes.filter(item => item === core || item.name === 'clangd' || item.name === 'node' ||
-      (packaged && item.parent === core.pid && /^Chert$/i.test(item.name)))
+      (packaged && item.parent === core.pid && /^(main|code)$/i.test(item.name)))
     if (process.argv.includes('--verify-release')) {
       const service = active.core
       if (packaged && first === 'python')
-        assert.ok(active.processes.some(item => item.parent === service.pid && /^Chert$/i.test(item.name)), '未使用内置运行时')
+        assert.ok(active.processes.some(item => item.parent === service.pid && /^main$/i.test(item.name)), '未使用内置运行时')
       assert.deepEqual(owned.filter(item => item !== core), [], '关闭后仍有语言服务器')
       assert.ok(!await app.evaluate(({ app }) => app.getAppMetrics().some(item =>
         item.name === 'Chert Vue Language Tools' || item.serviceName === 'Chert Vue Language Tools')), 'Vue 未回收')

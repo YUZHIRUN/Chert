@@ -9,9 +9,9 @@
 
 Chert 0.1.0 正式版，作者 YUZHIRUN。可从应用菜单栏的「关于」查看版本和作者。
 
-安装版按当前用户安装。便携版需完整解压到可写目录，启动 `Chert\Chert.exe`，配置保存在程序旁的 `data`。便携版迁移时请妥善保管该目录，其中可能包含会话和信任记录。安装版升级前先卸载旧版，卸载会保留用户配置。当前验证包未签名。
+安装版按当前用户安装。便携版需完整解压到可写目录，启动 `Chert\main.exe`，配置保存在程序旁的 `data`。便携版迁移时请妥善保管该目录，其中可能包含会话和信任记录。安装版升级前先卸载旧版，卸载会保留用户配置。当前验证包未签名。
 
-Windows 发行版的 Electron 主程序和子进程使用 `Chert.exe`，文件服务、内置终端宿主和 Git 辅助进程共用 `resources\tools\chert-core.exe`，各自独立运行。Git 命令仍由用户安装的 `git.exe` 执行。内置 clangd 以独立子进程 `resources\tools\clangd.exe` 运行，文件描述为 Chert C/C++ Language Service (clangd)。手动选择的外部工具沿用原路径。勾选用户 PATH 只会添加安装根目录，可用 `Chert.exe` 启动。
+Windows 发行版的 Electron 主程序和子进程使用 `main.exe`，文件服务、内置终端宿主和 Git 辅助进程共用 `resources\tools\code.exe`，各自独立运行。Git 命令仍由用户安装的 `git.exe` 执行。内置 clangd 以独立子进程 `resources\clangd\code.exe` 运行，文件描述为 Chert C/C++ Language Service (clangd)。手动选择的外部工具沿用原路径。与 VS Code 同时运行时，请按完整路径或进程树区分。勾选用户 PATH 只会添加安装根目录，可用 `main.exe` 启动。
 
 两种版本都包含 Electron 运行时、Release 文件服务、clangd 和内置头文件，用户无需安装 Rust 或 Node.js。Git、clang-format、Python 解释器和 IAR 编译器等按使用的功能另备。
 
@@ -25,9 +25,9 @@ Windows 发行版的 Electron 主程序和子进程使用 `Chert.exe`，文件�
 
 在未安装 Chert 的 Windows 桌面运行 `powershell.exe -NoProfile -File checks/windows-installer.ps1 -Package "<安装包路径>"`，检查两种主题下按住按钮时的画面和键盘操作。测试结束后自动取消安装。
 
-在全选文件关联的测试安装上运行 `node checks/windows-associations.mjs "<安装目录>\Chert.exe"`，检查注册清单、图标尺寸和独立文件打开。这个命令不会更改 Windows 默认应用。
+在全选文件关联的测试安装上运行 `node checks/windows-associations.mjs "<安装目录>\main.exe"`，检查注册清单、图标尺寸和独立文件打开。这个命令不会更改 Windows 默认应用。
 
-将两个版本安装或解压到独立测试目录，运行 `npm run test:windows-release -- "<安装目录>\Chert.exe" "<解压目录>\Chert\Chert.exe"`。测试仅写临时样例。首次启动的便携副本会在自身目录创建测试配置，已有配置则另用临时用户目录。在两个路径之前加 `--welcome` 可单测新配置下的欢迎页和随后三次复开。工程复测可为 `checks/language-performance.mjs` 设置 `CHERT_PERF_EXE`，通过 `CHERT_TEST_PYTHON` 和 `CHERT_TEST_GIT` 按需提供解释器和 Git 所在目录。
+将两个版本安装或解压到独立测试目录，运行 `npm run test:windows-release -- "<安装目录>\main.exe" "<解压目录>\Chert\main.exe"`。测试仅写临时样例。首次启动的便携副本会在自身目录创建测试配置，已有配置则另用临时用户目录。在两个路径之前加 `--welcome` 可单测新配置下的欢迎页和随后三次复开。工程复测可为 `checks/language-performance.mjs` 设置 `CHERT_PERF_EXE`，通过 `CHERT_TEST_PYTHON` 和 `CHERT_TEST_GIT` 按需提供解释器和 Git 所在目录。
 
 ## 开发版
 

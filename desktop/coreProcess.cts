@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 const windows = process.platform === 'win32'
 export const coreExecutable = app?.isPackaged
-  ? join(process.resourcesPath, 'tools', windows ? 'chert-core.exe' : 'chert-core')
+  ? join(process.resourcesPath, 'tools', windows ? 'code.exe' : 'chert-core')
   : join(__dirname, '..', 'target', 'debug', windows ? 'chert-core.exe' : 'chert-core')
 
 export function spawnTerminal(directory: string, columns: number, rows: number, env: NodeJS.ProcessEnv,
