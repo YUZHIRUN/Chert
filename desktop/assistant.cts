@@ -128,6 +128,7 @@ type Active = {
   session: string
   owner: number; root: string; agent: Agent; link?: AgentLink
   prompted?: boolean; resetting?: boolean; usage?: ReturnType<AgentLink['controls']['usage']>
+  usageModel?: string
   updating?: boolean; task?: Promise<unknown>; cancelled: boolean; saved: boolean; closing?: Promise<void>
 }
 
@@ -336,7 +337,15 @@ export class Assistant {
     if (action === 'usage') {
       if (!current?.link?.connected || current.closing) throw Error('等待助手就绪。')
       if (current.resetting) throw Error('正在重置用量。')
-      current.usage ??= current.link.controls.usage().finally(() => { current.usage = undefined })
+      // DeepSeek model IDs select the billing account as well as the model.
+      const model = agent === 'deepseek' ? current.link.controls.snapshot().model : undefined
+      if (!current.usage || current.usageModel !== model) {
+        current.usageModel = model
+        const request = current.link.controls.usage().finally(() => {
+          if (current.usage === request) current.usage = undefined
+        })
+        current.usage = request
+      }
       return current.usage
     }
     if (current?.task) throw Error('请先停止当前请求。')

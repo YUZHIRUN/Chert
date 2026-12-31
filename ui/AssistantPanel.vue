@@ -1250,6 +1250,7 @@ onBeforeUnmount(() => {
       <button v-if="before" class="earlier" :disabled="disabled" @click="history(before)">查看更早的消息</button>
       <div v-if="!turns.length && !pending && !loading" class="empty">
         <AgentIcon :size="26" />
+        <span>今天，我们一起构建什么？</span>
         <button v-if="!project" @click="emit('open-project')">打开工程</button>
       </div>
       <AssistantReply :fold-process="foldProcess" v-for="(turn,index) in displayed" :key="turn.localId || turn.key || index" :turn="turn" :agent="turn.agent || logAgent"
@@ -1539,6 +1540,7 @@ button :deep(svg) { width: 15px; height: 15px; }
 .empty { margin: auto 0; padding-bottom: 20px; display: grid; justify-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .empty button { border: 1px solid var(--fine); background: var(--panel); color: var(--text); padding: 7px 12px; }
 .empty > svg { margin-bottom: 7px; }
+.empty > span { font-size: 15px; font-weight: 500; line-height: 1.5; text-align: center; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .status { display: block; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; color: var(--muted); margin: 6px 16px 0; font-size: 12px; }
 .error {

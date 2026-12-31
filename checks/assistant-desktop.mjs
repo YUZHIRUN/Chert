@@ -11,7 +11,7 @@ import { fixtureElectron as electron } from './fixture-electron.mjs'
 import { AgentLink, agents, executable } from '../dist-shell/agentProtocol.cjs'
 
 const live = process.argv.includes('--live')
-const agentLabels = { codex:'Codex', antigravity:'Antigravity', cursor:'Cursor' }
+const agentLabels = { codex:'Codex', antigravity:'Antigravity', cursor:'Cursor', kimi:'Kimi Code', deepseek:'DeepSeek' }
 const temp = await mkdtemp(join(tmpdir(), 'chert-assistant-'))
 const root = join(temp, 'SignalLab')
 const output = resolve('artifacts/r13/chat')
@@ -1706,13 +1706,15 @@ async function exerciseCursorUsage() {
           {agent:'cursor',label:'Cursor',chat:true,path:'C:\\Orca\\agent-runtimes\\cursor.exe'},
           {agent:'antigravity',label:'Antigravity',chat:true,path:'C:/local/agy.exe'},
           {agent:'codex',label:'Codex',chat:true,path:'C:/managed/codex.exe',managed:true,version:'1.2.3'},
-          {agent:'deepseek',label:'DeepSeek Harness'},
-          {agent:'kimi',label:'Kimi Code'},
+          {agent:'deepseek',label:'DeepSeek Harness',chat:true,path:'C:/managed/dsh.exe'},
+          {agent:'kimi',label:'Kimi Code',chat:true,path:'C:/managed/kimi.exe'},
         ]}
         if (query.action === 'setAccess') return query.access === 'full' ? {cancelled:true} : {access:query.access}
         if (query.action !== 'usage') throw Error(query.action)
         const at = Date.now() - 65000
         if (query.agent === 'antigravity') throw Error('Antigravity 暂不支持当前地区。')
+        if (query.agent === 'kimi') return {at,limits:[{name:'5 小时',left:71},{name:'每周',left:43}]}
+        if (query.agent === 'deepseek') return {at,limits:[],balances:[{name:'可用余额',currency:'CNY',amount:'12.34'}]}
         if (globalThis.error) throw Error('Cursor 用量查询失败，请稍后重试。')
         return {at,plan:'Free',resetLabel:'1月2日',limits:[
           {name:'套餐',left:91-globalThis.reads++},
@@ -1729,6 +1731,9 @@ async function exerciseCursorUsage() {
     await button(page,'切换主题').click()
     await page.locator('.theme-menu').getByText('浅色',{exact:true}).click()
     await button(page,'Chert Agent').click()
+    const greeting = panel.getByText('今天，我们一起构建什么？',{exact:true})
+    await greeting.waitFor()
+    await panel.locator('.empty').screenshot({path:join(output,'chat-greeting.png')})
     await input.fill('检查一下采样数据的单位。')
     await usage.click()
     await usage.getByText('套餐剩余 91%').waitFor()
@@ -1775,6 +1780,22 @@ async function exerciseCursorUsage() {
     assert.doesNotMatch(await usage.innerText(), /Cursor|%/)
     await captureComposer(page,'antigravity-usage-unavailable')
     await page.keyboard.press('Escape')
+    for (const agent of ['kimi','deepseek']) {
+      await connect(page,agent)
+      await panel.locator('.model[data-agent="'+agent+'"]').waitFor()
+      await page.getByRole('dialog',{name:'模型与强度'}).waitFor()
+      await page.keyboard.press('Escape')
+      await usage.click()
+      await dialog.getByText(agent === 'kimi' ? '71%' : 'CNY 12.34', {exact:true}).waitFor()
+      assert.match(await usage.innerText(),agent === 'kimi' ? /每周剩余 43%/ : /可用余额 CNY 12.34/)
+      assert.doesNotMatch(await dialog.innerText(),agent === 'kimi' ? /CNY|Cursor/ : /%|Kimi/)
+      await refresh.click()
+      await captureComposer(page,agent+'-usage')
+      await page.keyboard.press('Escape')
+    }
+    await connect(page,'antigravity')
+    await panel.locator('.model[data-agent="antigravity"]').waitFor()
+    await page.keyboard.press('Escape')
     await button(panel,'助手设置').click()
     const wizard = panel.locator('.agent-preferences')
     await wizard.waitFor()
@@ -1798,10 +1819,10 @@ async function exerciseCursorUsage() {
     assert.equal(await page.evaluate(() => localStorage.getItem('chert.foldProcess')), 'false')
     await fold.check()
     await wizard.locator('.choice').filter({hasText:'Cursor'}).click()
-    assert.deepEqual(await wizard.locator('.choice small').allTextContents(), ['已安装','已安装','已安装','未安装','未安装'])
+    assert.deepEqual(await wizard.locator('.choice small').allTextContents(), Array(5).fill('已安装'))
     await page.mouse.move(50,50)
     await wizard.screenshot({path:join(output,'agent-setup-status.png')})
-    console.log('Cursor 用量卡片（模拟数据）、手动和合并刷新、模式、错误恢复与草稿保留通过。')
+    console.log('新对话提示、Cursor 和 Kimi 额度、DeepSeek 余额、刷新、错误恢复与草稿保留通过（模拟数据）。')
   } catch (error) {
     await page.screenshot({path:join(output,'cursor-usage-error.png')})
     throw error
