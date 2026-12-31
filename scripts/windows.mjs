@@ -225,6 +225,8 @@ function installer(root, icon, target) {
   const remove = join(dirname(root), 'remove.nsh')
   writeFileSync(remove, '\uFEFF' + [
     ...files.filter(path => path !== mainExecutable).map(path => 'Delete "$INSTDIR\\' + path + '"'),
+  ].join('\r\n') + '\r\n')
+  writeFileSync(join(directory, 'folders.nsh'), '\uFEFF' + [
     ...folders.map(path => 'RMDir "$INSTDIR\\' + path + '"'),
   ].join('\r\n') + '\r\n')
   run(compiler, [
