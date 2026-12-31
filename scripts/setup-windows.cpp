@@ -41,7 +41,7 @@ struct Arguments {
 };
 
 enum Control { Theme = 10, Close, Location, More, Back, Submit, Associations, Defaults, Launch,
-    Desktop = 20, Menu, PathOption, Source, Configuration, Documents, Images, Firmware };
+    Desktop = 20, Menu, PathOption, Source, Configuration, Documents, Images, Firmware, DeleteProfile };
 enum class Page { Home, Options, Types, Working, Done, Error };
 constexpr UINT updateProgress = WM_APP + 1, writingFile = WM_APP + 2, finish = WM_APP + 3;
 constexpr int width = 620, height = 348;
@@ -118,7 +118,7 @@ void paintPage(Graphics& graphics) {
         text(graphics, view.uninstall ? L"安装目录" : L"安装位置", {235, 136, 352, 24}, 13, heading, true);
         if (view.uninstall) {
             text(graphics, view.folder, {235, 164, 352, 35}, 13, view.body(), false, StringAlignmentNear, true);
-            text(graphics, L"保留用户配置和工程文件", {235, 215, 352, 28}, 13, muted);
+            text(graphics, L"包含设置、会话、助手记录和缓存。工程文件会保留。", {235, 235, 356, 23}, 12, muted);
         }
         break;
     case Page::Options:
@@ -143,7 +143,8 @@ void paintPage(Graphics& graphics) {
         const bool failed = view.page == Page::Error;
         const wchar_t* title = failed ? L"操作未完成" : view.uninstall ? L"卸载完成" : L"安装完成";
         text(graphics, title, {234, 77, 354, 42}, 25, heading, true);
-        text(graphics, failed ? view.error : view.uninstall ? L"已保留用户配置和工程文件" : view.folder,
+        const auto result = view.flags & 256 ? L"已删除个人数据，工程文件已保留" : L"已保留用户配置和工程文件";
+        text(graphics, failed ? view.error : view.uninstall ? result : view.folder,
             {235, 127, 356, 28}, 13, muted, false, StringAlignmentNear, !failed && !view.uninstall);
         break;
     }
@@ -151,12 +152,12 @@ void paintPage(Graphics& graphics) {
 }
 
 bool isCheckbox(int id) {
-    return id == Launch || (id >= Desktop && id <= Firmware);
+    return id == Launch || (id >= Desktop && id <= DeleteProfile);
 }
 
 bool isChecked(int id) {
     if (id == Launch) return view.launch;
-    return id >= Desktop && id <= Firmware && (view.flags & (1 << (id - Desktop))) != 0;
+    return id >= Desktop && id <= DeleteProfile && (view.flags & (1 << (id - Desktop))) != 0;
 }
 
 void paintButton(HWND button, HDC dc) {
@@ -212,7 +213,7 @@ void paintButton(HWND button, HDC dc) {
             graphics.DrawLine(&pen, 7.1f, center+3, 12.8f, center-3);
         }
         text(graphics, label, {23, 0, w-23, h}, 13, ink);
-        if (id >= Source) {
+        if (id >= Source && id <= Firmware) {
             static const wchar_t* examples[] = { L".c   .h   .cpp   .py   .js   …", L".json   .arxml   .ewp   …",
                 L".md   .csv   .pdf   …", L".png   .jpg   .svg   …", L".bin   .hex   .s19   …" };
             text(graphics, examples[id-Source], {143, 0, w-144, h}, 12, muted, false, StringAlignmentFar);
@@ -304,7 +305,9 @@ void button(int id, const wchar_t* title, int x, int y, int w, int h) {
 void layout(Page page) {
     view.page = page;
     while (auto child = GetWindow(view.window, GW_CHILD)) DestroyWindow(child);
-    if (page == Page::Home && !view.uninstall) {
+    if (page == Page::Home && view.uninstall) {
+        button(DeleteProfile, L"同时删除个人配置和本地数据", 237, 201, 351, 33);
+    } else if (page == Page::Home) {
         button(Location, view.folder.c_str(), 237, 166, 351, 38);
         button(Desktop, L"创建桌面快捷方式", 237, 215, 194, 32);
         button(More, L"更多选项", 499, 215, 91, 32);
@@ -567,6 +570,84 @@ void releaseWizard() {
     }
 }
 
+bool absent(DWORD error) {
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+bool profileEntry(const wchar_t* name) {
+    // A user may have placed a separate project or custom installation under this directory.
+    static constexpr const wchar_t* entries[] = {
+        L"recent.json", L"recent.json.tmp", L"project-trust.json", L"language-tools.json", L"cpp-tools.json",
+        L"project-trust.json.tmp", L"language-tools.json.tmp",
+        L"assistant-disabled", L"assistant-v1", L"agent-cli", L"sessions", L"file-index-v1",
+        L"language-packs", L"language-support", L"blob_storage", L"Cache", L"Code Cache",
+        L"DawnGraphiteCache", L"DawnWebGPUCache", L"Extension State", L"GPUCache",
+        L"GPUPersistentCache", L"GrShaderCache", L"Local Storage", L"Network", L"Session Storage",
+        L"ShaderCache", L"Shared Dictionary", L"declarative_performance_observer.db",
+        L"declarative_performance_observer.db-journal", L"DIPS", L"DIPS-journal", L"Local State",
+        L"Preferences", L"Secure Preferences", L"IndexedDB", L"Service Worker", L"WebStorage",
+        L"Crashpad", L"Crash Reports", L"logs", L"SharedStorage", L"SharedStorage-wal",
+        L"SharedStorage-shm", L"SharedStorage-journal", L"Partitions", L"CacheStorage",
+        L"component_crx_cache", L"Local Extension Settings", L"TransportSecurity", L"Network Persistent State",
+    };
+    return std::any_of(std::begin(entries), std::end(entries),
+                       [name](const wchar_t* entry) { return !_wcsicmp(name, entry); });
+}
+
+bool deleteData(const wstring& path, bool root) {
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) return absent(GetLastError());
+    const bool folder = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    const bool link = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (root && (!folder || link)) return false;
+    if (!folder) {
+        if (!link && (attributes & FILE_ATTRIBUTE_READONLY) &&
+            !SetFileAttributesW(path.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY)) return false;
+        return DeleteFileW(path.c_str()) || absent(GetLastError());
+    }
+    // Editor tool packages can contain junctions to locations outside the profile.
+    if (!link) {
+        WIN32_FIND_DATAW entry{};
+        HANDLE search = FindFirstFileW((path + L"\\*").c_str(), &entry);
+        if (search == INVALID_HANDLE_VALUE) {
+            if (!absent(GetLastError())) return false;
+        } else {
+            bool success = true;
+            do {
+                if (wcscmp(entry.cFileName, L".") && wcscmp(entry.cFileName, L"..") &&
+                    (!root || profileEntry(entry.cFileName)) &&
+                    !deleteData(path + L"\\" + entry.cFileName, false)) {
+                    success = false;
+                    break;
+                }
+            } while (FindNextFileW(search, &entry));
+            const auto error = GetLastError();
+            FindClose(search);
+            if (!success || error != ERROR_NO_MORE_FILES) return false;
+        }
+    }
+    if (RemoveDirectoryW(path.c_str())) return true;
+    const auto error = GetLastError();
+    return absent(error) || (root && error == ERROR_DIR_NOT_EMPTY);
+}
+
+bool removeChertProfile() noexcept {
+    try {
+        for (const auto& folder : {FOLDERID_RoamingAppData, FOLDERID_LocalAppData}) {
+            PWSTR location = nullptr;
+            if (FAILED(SHGetKnownFolderPath(folder, KF_FLAG_DONT_VERIFY, nullptr, &location))) return false;
+            std::wstring path(location);
+            CoTaskMemFree(location);
+            if (path.size() < 3 || path[1] != L':' || path[2] != L'\\') return false;
+            path = L"\\\\?\\" + path + L"\\Chert";
+            if (!deleteData(path, true)) return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 // NSIS string variables may truncate an existing PATH. Read and write the full, unexpanded value here.
 int editPath(const wstring& directory, bool remove) {
     if (directory.empty() || directory.find(L';') != wstring::npos) return 0;
@@ -660,4 +741,9 @@ PLUGIN(UserPath) {
     const auto operation = args.read();
     const auto path = args.read();
     args.push(std::to_wstring(editPath(path, operation == L"remove")).c_str());
+}
+
+PLUGIN(DeleteUserData) {
+    Arguments args{capacity, stack};
+    args.push(removeChertProfile() ? L"1" : L"0");
 }

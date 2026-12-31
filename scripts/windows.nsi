@@ -31,6 +31,7 @@ AutoCloseWindow true
 Var Flags
 Var Interactive
 Var Failure
+Var DeleteProfile
 
 !macro Wizard Operation
   StrCpy $Interactive 0
@@ -156,8 +157,13 @@ Function un.onInit
   ReadRegStr $0 HKCU "${KEY}" "InstallLocation"
   StrCmp $0 "$INSTDIR" +2
     Abort
+  StrCpy $Flags 0
   !insertmacro Wizard "remove"
+  IntOp $DeleteProfile $Flags & 256
+  ClearErrors
   ReadRegDWORD $Flags HKCU "${KEY}" "Options"
+  IfErrors 0 +2
+    Abort
 FunctionEnd
 
 Section
@@ -237,6 +243,7 @@ Section
     Delete "$INSTDIR\${MAIN_EXE}"
     Delete "$INSTDIR\Uninstall.exe"
     !include "${REMOVE_FILES}"
+    !include "${SETUP}\folders.nsh"
     StrCpy $Failure "请检查安装位置、剩余空间和写入权限。"
   done:
     !insertmacro Complete
@@ -251,6 +258,14 @@ Section "Uninstall"
     Goto done
   ${EndIf}
   !insertmacro Progress 32
+  ${If} $DeleteProfile != 0
+    ChertSetup::DeleteUserData /NOUNLOAD
+    Pop $0
+    ${If} $0 != 1
+      StrCpy $Failure "个人数据未清理完，请检查文件占用和目录权限后重试。"
+      Goto done
+    ${EndIf}
+  ${EndIf}
   ${If} $Flags & 4
     ChertSetup::UserPath /NOUNLOAD "remove" "$INSTDIR"
     Pop $0
@@ -261,7 +276,13 @@ Section "Uninstall"
   ${EndIf}
   !insertmacro RemoveIntegration
   !insertmacro Progress 55
+  ClearErrors
   !include "${REMOVE_FILES}"
+  ${If} ${Errors}
+    StrCpy $Failure "仍有程序文件被占用，请关闭相关进程后重试。"
+    Goto done
+  ${EndIf}
+  !include "${SETUP}\folders.nsh"
   Delete "$SMPROGRAMS\Chert.lnk"
   ${If} $Flags & 1
     Delete "$DESKTOP\Chert.lnk"
